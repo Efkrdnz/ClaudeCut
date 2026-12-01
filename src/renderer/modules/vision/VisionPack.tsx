@@ -93,7 +93,7 @@ export function VisionPackCard() {
         </p>
       )}
       {running && job ? <JobProgress job={job} /> : null}
-      {job?.status === 'error' && <p className="mt-1.5 rounded-[6px] bg-rec/10 px-2 py-1 text-rec">{job.error}</p>}
+      {job?.status === 'error' && <p className="mt-1.5 whitespace-pre-line rounded-[6px] bg-rec/10 px-2 py-1 text-rec">{job.error}</p>}
       {msg && !running && <p className="mt-1.5 rounded-[6px] bg-payoff/10 px-2 py-1 text-payoff">{msg}</p>}
       <div className="mt-2 flex flex-wrap items-center gap-1.5">
         <Button size="sm" disabled={running} onClick={() => install('lite')}>

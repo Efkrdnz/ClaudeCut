@@ -21,7 +21,8 @@ const script = () => {
 };
 const reqFile = (tier: string) => path.join(path.dirname(script()), `requirements-${tier}.txt`);
 const SAM2_CKPT_URL = 'https://dl.fbaipublicfiles.com/segment_anything_2/092824/sam2.1_hiera_small.pt';
-const SAM2_SRC = 'sam2 @ https://github.com/facebookresearch/sam2/archive/refs/heads/main.zip';
+// The package's own name is SAM-2 (uv rejects any other name for it).
+const SAM2_SRC = 'SAM-2 @ https://github.com/facebookresearch/sam2/archive/refs/heads/main.zip';
 const TORCH_INDEX = 'https://download.pytorch.org/whl/cu124';
 
 export interface PackInfo {
@@ -135,13 +136,22 @@ export async function installPack(tier: 'lite' | 'full', ctx: JobCtx) {
   const step = async (label: string, p: number, to: number, expectMB: number, cmd: string, args: string[], env: Record<string, string> = {}) => {
     ctx.step(label, p);
     const t0 = await dirSize(packDir);
+    const speeds: [number, number][] = [];
     let stop = false;
     const poll = (async () => {
       while (!stop) {
         await new Promise((r) => setTimeout(r, 1500));
         if (stop) break;
         const got = Math.max(0, (await dirSize(packDir)) - t0);
-        ctx.step(`${label} · ${GB(got)}${expectMB ? ` of ~${GB(expectMB * 1e6)}` : ''}`, p + (to - p) * (1 - Math.exp(-got / Math.max(1, expectMB * 1e6))));
+        const now = Date.now();
+        speeds.push([now, got]);
+        while (speeds.length > 1 && now - speeds[0][0] > 10_000) speeds.shift();
+        const [t1, g1] = speeds[0];
+        const rate = now > t1 ? ((got - g1) / (now - t1)) * 1000 : 0;
+        ctx.step(
+          `${label} · ${GB(got)}${expectMB ? ` of ~${GB(expectMB * 1e6)}` : ''}${rate > 50e3 ? ` · ${(rate / 1e6).toFixed(1)} MB/s` : ''}`,
+          p + (to - p) * (1 - Math.exp(-got / Math.max(1, expectMB * 1e6))),
+        );
       }
     })();
     try {
@@ -156,11 +166,15 @@ export async function installPack(tier: 'lite' | 'full', ctx: JobCtx) {
   let r: Awaited<ReturnType<typeof installSteps>>;
   try {
     r = await installSteps(tier, ctx, uv, step);
-  } finally {
+  } catch (e) {
+    // Keep the downloads (inside the pack folder) so pressing Install again continues where it stopped.
     forgetPackInfo();
-    await fs.promises.rm(uvCache, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
     await fs.promises.rm(tmp, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
+    throw new Error(`${(e as Error).message}\n\nPress Install again to continue: what was already downloaded is kept.`);
   }
+  forgetPackInfo();
+  await fs.promises.rm(uvCache, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
+  await fs.promises.rm(tmp, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
   // Size once the download cache is gone
   const bytes = await dirSize(packDir);
   return { ...r, bytes, added: bytes - base };
@@ -179,9 +193,13 @@ async function installSteps(
   const py = venvPython();
   await step('Installing OpenCV', 0.12, tier === 'full' ? 0.2 : 0.9, 280, uv, ['pip', 'install', '--python', py, '-r', reqFile('lite')]);
   if (tier === 'full') {
-    await step('Downloading PyTorch with CUDA', 0.2, 0.72, 5000, uv, ['pip', 'install', '--python', py, 'torch', 'torchvision', '--index-url', TORCH_INDEX]);
+    // Already have the CUDA build of torch (e.g. a retry after a later step failed)? Don't touch it.
+    const tv = await run(py, ['-c', 'import torch, torchvision; print(torch.__version__)'], { timeoutMs: 120_000 }).catch(() => ({ code: 1, stdout: '' }));
+    if (tv.code === 0 && /\+cu\d+/.test(tv.stdout)) ctx.step(`PyTorch ${tv.stdout.trim()} already installed`, 0.72);
+    else await step('Downloading PyTorch with CUDA', 0.2, 0.72, 5000, uv, ['pip', 'install', '--python', py, 'torch', 'torchvision', '--index-url', TORCH_INDEX]);
     await step('Installing SAM 2 dependencies', 0.72, 0.78, 150, uv, ['pip', 'install', '--python', py, '-r', reqFile('full')]);
-    await step('Installing SAM 2', 0.78, 0.84, 50, uv, ['pip', 'install', '--python', py, SAM2_SRC], { SAM2_BUILD_CUDA: '0' });
+    // Build against the torch we just installed: no second torch download into a throwaway build environment.
+    await step('Installing SAM 2', 0.78, 0.84, 50, uv, ['pip', 'install', '--python', py, '--no-build-isolation', SAM2_SRC], { SAM2_BUILD_CUDA: '0' });
     const models = path.join(packDir, 'models');
     fs.mkdirSync(models, { recursive: true });
     const ckpt = path.join(models, 'sam2.1_hiera_small.pt');
