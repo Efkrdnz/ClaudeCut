@@ -105,21 +105,21 @@ Every edit, whether you make it or Claude does, is a pure `op` applied to the ED
 
 Each slice is committed and pushed separately, and comes with screenshots. I stop after **Slice 2** so you can review.
 
-**Slice 1 — Shell, panes and brands**
+**Slice 1 — Shell, panes and brands** ✅ done
 - Style tokens, the brushed-gold button, and the top bar with the brand dropdown, project dropdown and token meter.
 - The collapsible sidebar with all of the §1 groups.
 - The 3-pane workspace, where each pane's module is chosen independently and the layout is stored per project.
 - Brand CRUD, plus the voice editor with **Check Against Voice** and Show/Open Brand.
 - ✅ Done when: switching brands filters the lists, the pane layout survives a restart, and voice-check returns a score and rewrites.
 
-**Slice 2 — Swipe Analyzer**
+**Slice 2 — Swipe Analyzer** ✅ done
 - The URL or file input feeds a job pipeline: yt-dlp → ffprobe → scdet → keyframes → whisper.cpp → Sonnet classification for each shot, in parallel.
 - Stats are computed exactly. The analyzer card is pixel-matched to ref 01.
 - The phase bar handles click-to-seek and arrow-key shot stepping.
 - Swipes are saved to the library with folder, tags, bookmark and kit id.
 - ✅ Done when: a local test reel produces the stats line, a coloured bar and correct seeking. The UI screenshot sits next to ref 01.
 
-**Slice 3 — Scripts and format transfer**
+**Slice 3 — Scripts and format transfer** ✅ done
 - The library list (ref 06) and the editor (ref 02), with the Hook Bank and the live word, read-time and section counts.
 - **Adapt to my topic** returns the script plus a shot list that has the same shot count, durations, role proportions and slot types, with word budgets of about duration × the swipe's own words per second.
 

@@ -2,7 +2,7 @@
 
 A personal AI video studio. You find a reel, analyze its structure, write your own version in your brand voice, film it (or generate it), let Claude edit it, and publish. See `PLAN.md` for the roadmap and `docs/BUILD_PROMPT.md` for the full spec.
 
-**Status:** Slice 1 (shell, three-pane workspace, brands, voice check) and Slice 2 (Swipe Analyzer) are done.
+**Status:** Slices 1–3 are done: the shell, three-pane workspace, brands and voice check; the Swipe Analyzer; and Scripts with format transfer.
 
 ## Setup on Windows
 
@@ -51,8 +51,27 @@ Paste a URL or drop a video. The pipeline then runs these steps:
 
 Downloaded reels are kept for analysis only.
 
+## Scripts and format transfer (Slice 3)
+
+- **Adapt to my topic** is available on a swipe, or from a script's **More** menu.
+  - The **shot structure is fixed by code**: shot count, durations, Hook/Setup/Payoff/CTA order, and slot types (camera, screen recording, b-roll, text card). Claude, running on your subscription, writes only the spoken lines, the on-screen text and the visual direction, in the brand's voice.
+  - Each shot's **word budget** is what the original said in that shot. Silent shots stay silent. Without a transcript the budget falls back to duration × 2.6 words a second.
+  - The answer is checked to have exactly one segment per shot, and is retried once if not.
+- **The editor** has these parts:
+  - The title with its type badge.
+  - **Prompt**: shows the generation prompt and a hand-off prompt for Claude, HeyGen or an editor.
+  - **Film This Reel**: creates a session named after the script, plus its Main timeline.
+  - Tags and quick tags, Save For Later, Folder, Video Type and WPM.
+  - **Hook Bank**: holds your saved hooks, Claude's alternative hooks and the hooks from your swipes. Hooks are inserted at the cursor.
+  - Live word count, read time and section count. **Match pace** sets WPM to the swipe's speaking rate.
+  - A shot plan showing each shot's word count against its budget.
+  - The swipe reference card.
+- **Check Against Voice** works on any script, from its **More** menu.
+
 ## Tests
 
 `npm test` runs the unit tests for the stats line, cut picking and role ordering.
 
 `scripts/make-test-reel.sh` builds a synthetic reel whose cut times are known.
+
+`scripts/apply-fixture-labels.ts <swipe_id>` adds a realistic transcript and labels to that reel. Use it to test format transfer without Gemini or whisper.

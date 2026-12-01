@@ -65,6 +65,19 @@ const MIGRATIONS: string[] = [
   );
   CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
   `,
+  /* 2 — Slice 3: scripts metadata, hook bank, sessions/timelines linkage */ `
+  ALTER TABLE scripts ADD COLUMN topic TEXT;
+  ALTER TABLE scripts ADD COLUMN meta_json TEXT NOT NULL DEFAULT '{}';
+  ALTER TABLE scripts ADD COLUMN updated_at TEXT NOT NULL DEFAULT '';
+  CREATE TABLE hooks (
+    id TEXT PRIMARY KEY, text TEXT NOT NULL, brand_id TEXT REFERENCES brands(id) ON DELETE CASCADE,
+    source TEXT NOT NULL DEFAULT 'saved', created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  ALTER TABLE sessions ADD COLUMN name TEXT NOT NULL DEFAULT '';
+  ALTER TABLE sessions ADD COLUMN mode TEXT NOT NULL DEFAULT 'film';
+  ALTER TABLE sessions ADD COLUMN created_at TEXT NOT NULL DEFAULT '';
+  ALTER TABLE timelines ADD COLUMN session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL;
+  `
 ];
 
 function migrate() {

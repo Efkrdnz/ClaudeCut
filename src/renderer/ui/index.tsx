@@ -38,9 +38,15 @@ export function Select({ className, children, ...p }: SelectHTMLAttributes<HTMLS
   );
 }
 
-export function Pill({ children, className }: { children: ReactNode; className?: string }) {
+export function Pill({ children, className, tone }: { children: ReactNode; className?: string; tone?: 'warn' }) {
   return (
-    <span className={cx('inline-flex h-7 items-center rounded-[7px] border border-line bg-panel-2 px-2.5 text-[12px] text-ink-2', className)}>
+    <span
+      className={cx(
+        'inline-flex h-7 items-center rounded-[7px] border bg-panel-2 px-2.5 text-[12px]',
+        tone === 'warn' ? 'border-gold/60 text-gold' : 'border-line text-ink-2',
+        className,
+      )}
+    >
       {children}
     </span>
   );

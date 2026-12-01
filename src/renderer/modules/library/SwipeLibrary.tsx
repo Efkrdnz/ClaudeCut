@@ -55,7 +55,7 @@ export function SwipeLibrary() {
             selected={s.id === selectedSwipeId}
             onClick={() => {
               selectSwipe(s.id);
-              openModule('swipe');
+              openModule('swipe', { besides: useUi.getState().focusedPane });
             }}
           />
         ))}

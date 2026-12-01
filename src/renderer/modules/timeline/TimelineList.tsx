@@ -1,0 +1,90 @@
+import { useMemo, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { Plus, Search } from 'lucide-react';
+import { api } from '../../lib/api';
+import { useUi } from '../../lib/store';
+import { cx, Empty, Select } from '../../ui';
+
+const fmt = (s: number) => `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, '0')}`;
+
+/** Timelines list (ref 03). The lane editor itself arrives in Slice 5. */
+export function TimelineModule() {
+  const { projectId, selectedTimelineId, selectTimeline } = useUi();
+  const [q, setQ] = useState('');
+  const [sort, setSort] = useState<'newest' | 'oldest' | 'name'>('newest');
+  const { data = [] } = useQuery({ queryKey: ['timelines', projectId], queryFn: () => api.timelines(projectId ?? undefined), enabled: !!projectId });
+  const list = useMemo(() => {
+    const f = data.filter((t) => t.name.toLowerCase().includes(q.toLowerCase()));
+    if (sort === 'oldest') f.reverse();
+    if (sort === 'name') f.sort((a, b) => a.name.localeCompare(b.name));
+    return f;
+  }, [data, q, sort]);
+  const sel = data.find((t) => t.id === selectedTimelineId);
+
+  return (
+    <div className="grid h-full grid-cols-[minmax(220px,300px)_1fr]">
+      <div className="flex min-h-0 flex-col border-r border-line">
+        <div className="flex gap-1.5 p-2.5">
+          <div className="field flex h-9 min-w-0 flex-1 items-center gap-2 px-2.5">
+            <Search size={14} className="text-ink-3" />
+            <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search timelines" className="h-full min-w-0 flex-1 bg-transparent text-[13px] outline-none placeholder:text-ink-3" />
+          </div>
+          <Select className="w-[96px]" value={sort} onChange={(e) => setSort(e.target.value as typeof sort)}>
+            <option value="newest">Newest</option>
+            <option value="oldest">Oldest</option>
+            <option value="name">Name</option>
+          </Select>
+          <button disabled title="New empty timeline arrives in Slice 5" className="btn-gold grid h-9 w-9 shrink-0 place-items-center rounded-[8px] opacity-60">
+            <Plus size={17} />
+          </button>
+        </div>
+        <div className="min-h-0 flex-1 space-y-1 overflow-y-auto px-2 pb-2">
+          {list.length === 0 && <Empty title="No timelines">Press “Film This Reel” on a script.</Empty>}
+          {list.map((t) => (
+            <button
+              key={t.id}
+              onClick={() => selectTimeline(t.id)}
+              className={cx(
+                'w-full rounded-[8px] border px-2.5 py-2 text-left',
+                t.id === selectedTimelineId ? 'gold-outline border-gold bg-raised' : 'border-transparent bg-panel-2 hover:bg-raised',
+              )}
+            >
+              <div className={cx('truncate text-[13px] font-semibold', t.id === selectedTimelineId && 'text-gold')}>{t.name}</div>
+              <div className="mt-0.5 flex items-center gap-2 font-mono text-[11px] text-ink-3">
+                {t.created_at.slice(5, 10).replace('-', '/')} <span className="text-ink-2">{fmt(t.duration)}</span>
+                {t.rec && <span className="rounded-[3px] bg-rec px-1 font-sans text-[10px] font-bold text-white">REC</span>}
+              </div>
+            </button>
+          ))}
+        </div>
+      </div>
+      <div className="min-w-0">
+        {sel ? (
+          <Empty title={sel.name}>
+            <p className="max-w-[320px] text-[12px]">
+              Session created. Target length {fmt(sel.duration)} from the swipe. Recording (Slice 4) and the lane editor with AutoCut (Slice 5) will fill this timeline.
+            </p>
+          </Empty>
+        ) : (
+          <Empty title="Timeline">Pick a timeline.</Empty>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export function FilmQueue() {
+  const { data = [] } = useQuery({ queryKey: ['sessions'], queryFn: api.sessions });
+  return (
+    <div className="h-full space-y-1 overflow-y-auto p-2.5">
+      {data.length === 0 && <Empty title="Film Queue is empty">Press “Film This Reel” on a script to queue it.</Empty>}
+      {data.map((s) => (
+        <div key={s.id} className="flex items-center gap-2 rounded-[8px] bg-panel-2 px-2.5 py-2">
+          <span className="h-2 w-2 rounded-full bg-gold" />
+          <span className="flex-1 truncate text-[13px] font-semibold">{s.name}</span>
+          <span className="text-[11px] text-ink-3">{s.status === 'to_film' ? 'to film' : s.status}</span>
+        </div>
+      ))}
+    </div>
+  );
+}

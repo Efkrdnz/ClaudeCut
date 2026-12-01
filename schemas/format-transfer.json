@@ -1,0 +1,21 @@
+{
+  "type": "object",
+  "properties": {
+    "title": { "type": "string" },
+    "hook_alternatives": { "type": "array", "items": { "type": "string" } },
+    "segments": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "shot_index": { "type": "integer" },
+          "script": { "type": "string" },
+          "on_screen_text": { "type": "string" },
+          "visual": { "type": "string" }
+        },
+        "required": ["shot_index", "script", "on_screen_text", "visual"]
+      }
+    }
+  },
+  "required": ["title", "hook_alternatives", "segments"]
+}

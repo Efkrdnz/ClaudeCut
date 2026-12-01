@@ -1,4 +1,4 @@
-import type { Brand, Job, Project, ProviderStatus, Swipe, UsageSummary, VoiceCheckResult } from '@shared/types';
+import type { Brand, Hook, Job, Project, ProviderStatus, Script, Session, Swipe, TimelineRow, UsageSummary, VideoType, VoiceCheckResult } from '@shared/types';
 
 declare global {
   interface Window {
@@ -56,4 +56,27 @@ export const api = {
   reanalyze: (id: string, threshold?: number) => req<{ id: string; job: Job }>('POST', `/api/swipes/${id}/reanalyze`, { threshold }),
   patchSwipe: (id: string, p: Partial<Swipe>) => req<Swipe>('PATCH', `/api/swipes/${id}`, p),
   deleteSwipe: (id: string) => req('DELETE', `/api/swipes/${id}`),
+
+  scripts: (brand?: string | null, q?: string) => {
+    const p = new URLSearchParams();
+    if (brand) p.set('brand', brand);
+    if (q) p.set('q', q);
+    return req<Script[]>('GET', `/api/scripts?${p}`);
+  },
+  script: (id: string) => req<Script>('GET', `/api/scripts/${id}`),
+  createScript: (s: Partial<Script>) => req<Script>('POST', '/api/scripts', s),
+  patchScript: (id: string, s: Partial<Script>) => req<Script>('PATCH', `/api/scripts/${id}`, s),
+  deleteScript: (id: string) => req('DELETE', `/api/scripts/${id}`),
+  duplicateScript: (id: string) => req<Script>('POST', `/api/scripts/${id}/duplicate`),
+  adapt: (b: { swipe_id: string; topic: string; brand_id: string | null; notes?: string; script_id?: string | null; type?: VideoType }) =>
+    req<{ job: Job }>('POST', '/api/scripts/adapt', b),
+  filmScript: (id: string, project_id: string, mode: 'film' | 'heygen' = 'film') =>
+    req<{ session_id: string; timeline: TimelineRow }>('POST', `/api/scripts/${id}/film`, { project_id, mode }),
+
+  hooks: (brand?: string | null) => req<Hook[]>('GET', `/api/hooks${brand ? `?brand=${brand}` : ''}`),
+  saveHook: (text: string, brand_id: string | null) => req<Hook>('POST', '/api/hooks', { text, brand_id }),
+  deleteHook: (id: string) => req('DELETE', `/api/hooks/${id}`),
+
+  sessions: () => req<Session[]>('GET', '/api/sessions'),
+  timelines: (project?: string) => req<TimelineRow[]>('GET', `/api/timelines${project ? `?project=${project}` : ''}`),
 };

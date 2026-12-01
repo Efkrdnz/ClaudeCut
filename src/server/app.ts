@@ -8,6 +8,7 @@ import { config } from './config';
 import { coreRoutes } from './routes/core';
 import { brandRoutes } from './routes/brands';
 import { swipeRoutes } from './routes/swipes';
+import { scriptRoutes } from './routes/scripts';
 
 export async function buildServer(opts: { rendererDir?: string } = {}) {
   const app = Fastify({ logger: { level: 'warn' }, bodyLimit: 10 * 1024 * 1024 });
@@ -35,6 +36,7 @@ export async function buildServer(opts: { rendererDir?: string } = {}) {
   await app.register(coreRoutes);
   await app.register(brandRoutes);
   await app.register(swipeRoutes);
+  await app.register(scriptRoutes);
 
   if (opts.rendererDir && fs.existsSync(opts.rendererDir)) {
     await app.register(fastifyStatic, { root: opts.rendererDir, prefix: '/', decorateReply: false });

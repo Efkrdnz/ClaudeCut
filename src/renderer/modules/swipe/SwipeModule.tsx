@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Bookmark, RefreshCw } from 'lucide-react';
+import { Bookmark, RefreshCw, Sparkles } from 'lucide-react';
 import type { Swipe } from '@shared/types';
 import { api } from '../../lib/api';
 import { useUi } from '../../lib/store';
@@ -8,6 +8,7 @@ import { useJob } from '../../lib/useJob';
 import { Button, Chip, cx, Empty, Select } from '../../ui';
 import { NewSwipe } from './NewSwipe';
 import { SwipeCard } from './SwipeCard';
+import { AdaptDialog } from '../scripts/AdaptDialog';
 
 const FOLDERS = ['Reels / Reel Kits', 'Reels / Hooks', 'Shorts / Tutorials', 'Inbox'];
 const QUICK_TAGS = ['talking head', 'screen recording', 'b-roll', 'text on screen', 'music'];
@@ -21,6 +22,7 @@ export function SwipeModule() {
     refetchInterval: (query) => (['pending', 'analyzing'].includes(query.state.data?.status ?? '') ? 1500 : false),
   });
   const swipe = q.data;
+  const [adapt, setAdapt] = useState(false);
 
   return (
     <div className="h-full space-y-3 overflow-y-auto p-3">
@@ -29,7 +31,15 @@ export function SwipeModule() {
       {swipe && <SwipeMeta swipe={swipe} />}
       {swipe?.status === 'error' && <p className="rounded-[8px] border border-rec/50 bg-rec/10 p-3 text-[12px] text-rec">{swipe.error}</p>}
       {swipe && ['pending', 'analyzing'].includes(swipe.status) && <p className="text-[12px] text-ink-3">Analyzing… this card fills in when it finishes.</p>}
-      {swipe?.status === 'ready' && <SwipeCard swipe={swipe} />}
+      {swipe?.status === 'ready' && (
+        <>
+          <button onClick={() => setAdapt(true)} className="btn-gold flex h-12 w-full items-center justify-center gap-2 rounded-[8px] text-[15px]">
+            <Sparkles size={16} /> Adapt to my topic
+          </button>
+          <SwipeCard swipe={swipe} />
+          <AdaptDialog open={adapt} onOpenChange={setAdapt} swipeId={swipe.id} />
+        </>
+      )}
     </div>
   );
 }

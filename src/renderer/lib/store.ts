@@ -9,14 +9,21 @@ interface UiState {
   focusedPane: PaneKey;
   selectedSwipeId: string | null;
   selectedBrandId: string | null; // brand open in the Brand module
+  selectedScriptId: string | null;
+  selectedTimelineId: string | null;
+  selectScript(id: string | null): void;
+  selectTimeline(id: string | null): void;
   setBrand(id: string | null): void;
   setProject(id: string | null): void;
   focus(p: PaneKey): void;
   selectSwipe(id: string | null): void;
   openBrand(id: string | null): void;
-  /** Sidebar click: show a module in the focused pane (set by Workspace) */
-  openModule: (m: ModuleId) => void;
-  _setOpenModule(fn: (m: ModuleId) => void): void;
+  /**
+   * Show a module. If it is already in a pane, focus that pane. Otherwise it replaces the focused
+   * pane, or, with `besides`, a pane other than that one (so a list can open its editor next to it).
+   */
+  openModule: (m: ModuleId, opts?: { besides?: PaneKey }) => void;
+  _setOpenModule(fn: (m: ModuleId, opts?: { besides?: PaneKey }) => void): void;
 }
 
 const saved = (() => {
@@ -33,6 +40,10 @@ export const useUi = create<UiState>((set, get) => ({
   focusedPane: 'middle',
   selectedSwipeId: null,
   selectedBrandId: null,
+  selectedScriptId: saved.selectedScriptId ?? null,
+  selectedTimelineId: null,
+  selectScript: (selectedScriptId) => set({ selectedScriptId }),
+  selectTimeline: (selectedTimelineId) => set({ selectedTimelineId }),
   setBrand: (brandId) => set({ brandId }),
   setProject: (projectId) => set({ projectId }),
   focus: (focusedPane) => set({ focusedPane }),
@@ -44,7 +55,7 @@ export const useUi = create<UiState>((set, get) => ({
 
 useUi.subscribe((s) => {
   try {
-    localStorage.setItem('ark.ui', JSON.stringify({ brandId: s.brandId, projectId: s.projectId }));
+    localStorage.setItem('ark.ui', JSON.stringify({ brandId: s.brandId, projectId: s.projectId, selectedScriptId: s.selectedScriptId }));
   } catch {
     /* ignore */
   }

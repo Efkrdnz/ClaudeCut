@@ -4,6 +4,9 @@ import { SwipeModule } from '../modules/swipe/SwipeModule';
 import { SwipeLibrary } from '../modules/library/SwipeLibrary';
 import { BrandModule } from '../modules/brand/BrandModule';
 import { Placeholder } from '../modules/Placeholder';
+import { ScriptLibrary } from '../modules/scripts/ScriptLibrary';
+import { ScriptEditor } from '../modules/scripts/ScriptEditor';
+import { FilmQueue, TimelineModule } from '../modules/timeline/TimelineList';
 
 export interface ModuleDef {
   id: ModuleId;
@@ -17,11 +20,12 @@ export const MODULES: ModuleDef[] = [
   { id: 'library', label: 'Library', component: SwipeLibrary },
   { id: 'swipe', label: 'Viral Studio', component: SwipeModule },
   { id: 'brand', label: 'Brand', component: BrandModule },
-  { id: 'scripts', label: 'Scripts', component: soon('Scripts', 3, 'Script library, editor, Hook Bank and "Adapt to my topic".') },
-  { id: 'timeline', label: 'Timeline', component: soon('Timeline', 5, 'Lanes G1–A3, preview, tools, export.') },
+  { id: 'scripts', label: 'Scripts', component: ScriptLibrary },
+  { id: 'script', label: 'Script Editor', component: ScriptEditor },
+  { id: 'timeline', label: 'Timeline', component: TimelineModule },
   { id: 'studio', label: 'Studio', component: soon('Studio', 4, 'Multiview recorder, mixer and preflight.') },
   { id: 'teleprompter', label: 'Teleprompter', component: soon('Teleprompter', 4, 'Mirrored, shot-aware scroller.') },
-  { id: 'filmqueue', label: 'Film Queue', component: soon('Film Queue', 4, 'Scripts waiting to be filmed, or generated with HeyGen.') },
+  { id: 'filmqueue', label: 'Film Queue', component: FilmQueue },
   { id: 'atem', label: 'ATEM', component: soon('ATEM', 4, 'ATEM program feed as a camera source.') },
   { id: 'intake', label: 'Intake', component: soon('Intake', 8, 'Watch folder that ingests new clips.') },
   { id: 'autocut', label: 'AutoCut', component: soon('AutoCut', 5, 'Claude edits raw takes to the swipe’s pacing.') },

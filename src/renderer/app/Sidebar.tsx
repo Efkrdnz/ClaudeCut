@@ -115,7 +115,7 @@ export function Sidebar({ project }: { project: Project | null }) {
       </div>
       {!collapsed && (
         <div className="flex items-center gap-2 border-t border-line px-4 py-3 text-[11px] text-ink-3">
-          <Clapperboard size={13} /> v0.1 · Slice 1–2
+          <Clapperboard size={13} /> v0.1 · Slices 1–3
         </div>
       )}
     </nav>

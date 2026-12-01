@@ -22,6 +22,8 @@ export interface ClaudeJsonRequest {
   schema: object;
   tier?: ClaudeTier;
   timeoutMs?: number;
+  /** Extra checks beyond the schema. Return an error message to trigger the one retry. */
+  validate?: (r: any) => string | null;
 }
 
 const workDir = path.join(config.dataDir, 'claude-work');
@@ -66,11 +68,20 @@ export function claudeStatus(): { available: boolean; via: 'cli' | 'api' | 'none
 }
 
 export async function claudeJson<T>(req: ClaudeJsonRequest): Promise<T> {
+  const checked = async (r: ClaudeJsonRequest) => {
+    const out = await runOnce<T>(r);
+    const problem = req.validate?.(out);
+    if (problem) throw new Error(problem);
+    return out;
+  };
   // One repair retry, per the build spec.
   try {
-    return await runOnce<T>(req);
+    return await checked(req);
   } catch (e) {
-    return await runOnce<T>({ ...req, prompt: `${req.prompt}\n\n(Previous attempt failed: ${(e as Error).message}. Return valid JSON only.)` });
+    return await checked({
+      ...req,
+      prompt: `${req.prompt}\n\n(Your previous answer was rejected: ${(e as Error).message}. Fix that and answer again.)`,
+    });
   }
 }
 

@@ -73,6 +73,7 @@ export interface Project {
 export type ModuleId =
   | 'swipe'
   | 'scripts'
+  | 'script'
   | 'timeline'
   | 'studio'
   | 'teleprompter'
@@ -146,4 +147,82 @@ export interface ProviderStatus {
   whisper: { available: boolean; detail: string };
   ffmpeg: { available: boolean; path: string };
   ytdlp: { available: boolean; path: string | null };
+}
+
+// ── Slice 3: scripts ─────────────────────────────────────────────
+
+export type VideoType = 'ig_reel' | 'tiktok' | 'yt_short' | 'fb_reel';
+export const VIDEO_TYPES: { id: VideoType; label: string; badge: string }[] = [
+  { id: 'ig_reel', label: 'Instagram Reel', badge: 'IG REEL' },
+  { id: 'tiktok', label: 'TikTok', badge: 'TIKTOK' },
+  { id: 'yt_short', label: 'YouTube Short', badge: 'YT SHORT' },
+  { id: 'fb_reel', label: 'Facebook Reel', badge: 'FB REEL' },
+];
+
+/** What fills a shot slot when filming. */
+export type Slot = 'camera' | 'screen_recording' | 'broll' | 'text_card' | 'product';
+export const SLOT_LABEL: Record<Slot, string> = {
+  camera: 'Camera on you',
+  screen_recording: 'Screen recording',
+  broll: 'B-roll',
+  text_card: 'Text card',
+  product: 'Product',
+};
+
+export interface PlannedShot {
+  index: number;
+  role: ShotRole;
+  slot: Slot;
+  duration: number; // target seconds (from the swipe)
+  word_budget: number;
+  on_screen_text: string;
+  visual: string; // direction for what to show
+}
+
+export interface Script {
+  id: string;
+  title: string;
+  kit_id: string;
+  type: VideoType;
+  body: string;
+  wpm: number;
+  tags: string[];
+  folder: string;
+  saved_for_later: boolean;
+  swipe_id: string | null;
+  brand_id: string | null;
+  topic: string | null;
+  shot_list: PlannedShot[] | null;
+  meta: { prompt?: string; hook_alternatives?: string[]; adapted_by?: string; warnings?: string[] };
+  created_at: string;
+  updated_at: string;
+  // joined for list rows
+  swipe_thumb?: string | null;
+  swipe_creator?: string | null;
+}
+
+export interface Hook {
+  id: string;
+  text: string;
+  brand_id: string | null;
+  source: 'saved' | 'ai' | 'swipe';
+}
+
+export interface Session {
+  id: string;
+  script_id: string;
+  name: string;
+  status: 'to_film' | 'filmed' | 'edited';
+  mode: 'film' | 'heygen';
+  created_at: string;
+}
+
+export interface TimelineRow {
+  id: string;
+  project_id: string;
+  session_id: string | null;
+  name: string;
+  duration: number;
+  rec: boolean;
+  created_at: string;
 }

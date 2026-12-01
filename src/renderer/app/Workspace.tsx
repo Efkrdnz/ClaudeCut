@@ -28,11 +28,14 @@ export function Workspace({ project }: { project: Project }) {
 
   // Sidebar clicks land in the focused pane (or reveal the pane that already shows it).
   useEffect(() => {
-    _setOpenModule((m) => {
+    _setOpenModule((m, opts) => {
       const s = useUi.getState();
       const already = PANES.find((p) => project.layout[p.key] === m);
       if (already) return s.focus(already.key);
-      setPane(s.focusedPane, m);
+      let target = s.focusedPane;
+      if (opts?.besides) target = (['middle', 'right', 'left'] as PaneKey[]).find((k) => k !== opts.besides)!;
+      setPane(target, m);
+      s.focus(target);
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [project.id, project.layout]);

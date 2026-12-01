@@ -1,0 +1,21 @@
+{
+  "title": "Stop prompting Claude like Google",
+  "creator": "@demo.creator",
+  "shots": [
+    { "type": "talking_head", "role": "hook", "words": "Stop using Claude like Google.", "onscreen_text": "STOP DOING THIS", "notes": "punch-in zoom" },
+    { "type": "screen_recording", "role": "hook", "words": "Typing one line and hoping is why your answers feel generic.", "onscreen_text": "", "notes": "fast scroll of chat" },
+    { "type": "talking_head", "role": "setup", "words": "Here are five prompt habits I use every single day to get way better output.", "onscreen_text": "5 HABITS", "notes": "" },
+    { "type": "text_card", "role": "setup", "words": "One.", "onscreen_text": "1. Give it a role", "notes": "flash card" },
+    { "type": "screen_recording", "role": "setup", "words": "Tell it who it is and who the answer is for, like senior editor writing for beginners.", "onscreen_text": "", "notes": "typing in prompt box" },
+    { "type": "talking_head", "role": "payoff", "words": "Two, paste the real context instead of describing it.", "onscreen_text": "2. Paste context", "notes": "" },
+    { "type": "broll", "role": "payoff", "words": "Docs, emails, the messy notes, all of it.", "onscreen_text": "", "notes": "hands on keyboard" },
+    { "type": "talking_head", "role": "payoff", "words": "Three, ask for three options, not one, then pick and push on the best.", "onscreen_text": "3. Ask for options", "notes": "" },
+    { "type": "screen_recording", "role": "payoff", "words": "Four, tell it what good looks like with one example.", "onscreen_text": "4. Show an example", "notes": "highlight example text" },
+    { "type": "talking_head", "role": "payoff", "words": "Five, make it critique its own answer before you use it. This one alone doubled my quality.", "onscreen_text": "5. Self-critique", "notes": "lean in" },
+    { "type": "screen_recording", "role": "payoff", "words": "Watch, it found two mistakes I missed.", "onscreen_text": "", "notes": "zoom on output" },
+    { "type": "broll", "role": "payoff", "words": "", "onscreen_text": "", "notes": "silent beat, coffee cup" },
+    { "type": "talking_head", "role": "payoff", "words": "Use all five together and it stops feeling like a search box.", "onscreen_text": "", "notes": "" },
+    { "type": "talking_head", "role": "cta", "words": "Comment prompt and I'll send you my template.", "onscreen_text": "COMMENT 'PROMPT'", "notes": "point down" },
+    { "type": "text_card", "role": "cta", "words": "Follow for more.", "onscreen_text": "FOLLOW", "notes": "end card" }
+  ]
+}
