@@ -215,6 +215,8 @@ export interface Session {
   status: 'to_film' | 'filmed' | 'edited';
   mode: 'film' | 'heygen';
   created_at: string;
+  takes?: number;
+  timeline_id?: string | null;
 }
 
 export interface TimelineRow {
@@ -225,4 +227,59 @@ export interface TimelineRow {
   duration: number;
   rec: boolean;
   created_at: string;
+}
+
+// ── Slice 4: studio ───────────────────────────────────────────────
+
+export interface CameraConfig {
+  cam: number; // 1-based tile number
+  deviceId: string | null;
+  label: string;
+  look: import('./audio').LookPreset;
+  profile: import('./audio').ColorProfile;
+  correction: import('./audio').ColorCorrection;
+}
+
+export interface StudioSetup {
+  layout: 1 | 2 | 4 | 5; // 5 = one big + strip
+  cameras: CameraConfig[];
+  mixer: import('./audio').MixerSettings;
+  prompterFollowsRecording: boolean;
+}
+
+export interface TakeFile {
+  cam: number;
+  label: string;
+  raw: string; // media URL of the original recording (never modified)
+  mp4: string | null; // processed H.264/AAC
+  width?: number;
+  height?: number;
+}
+
+export interface TakeMarker {
+  t: number; // seconds from take start
+  kind: 'shot' | 'slate' | 'mark';
+  shot?: number;
+  label?: string;
+}
+
+export interface Take {
+  id: string;
+  session_id: string;
+  timeline_id: string | null;
+  idx: number;
+  started_at: string;
+  duration: number;
+  status: 'recording' | 'processing' | 'ready' | 'error';
+  files: TakeFile[];
+  markers: TakeMarker[];
+  settings: Partial<StudioSetup>;
+  error: string | null;
+}
+
+export interface Preflight {
+  diskFreeBytes: number;
+  dataDir: string;
+  ffmpeg: boolean;
+  videoEncoder: string;
 }

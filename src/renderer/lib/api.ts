@@ -1,4 +1,4 @@
-import type { Brand, Hook, Job, Project, ProviderStatus, Script, Session, Swipe, TimelineRow, UsageSummary, VideoType, VoiceCheckResult } from '@shared/types';
+import type { Brand, Hook, Job, Preflight, StudioSetup, Take, TakeMarker, Project, ProviderStatus, Script, Session, Swipe, TimelineRow, UsageSummary, VideoType, VoiceCheckResult } from '@shared/types';
 
 declare global {
   interface Window {
@@ -9,11 +9,12 @@ declare global {
 async function req<T>(method: string, url: string, body?: unknown): Promise<T> {
   const headers: Record<string, string> = {};
   if (window.ark?.token) headers['x-ark-token'] = window.ark.token;
-  if (!(body instanceof FormData) && body !== undefined) headers['content-type'] = 'application/json';
+  if (body instanceof Blob) headers['content-type'] = 'application/octet-stream';
+  else if (!(body instanceof FormData) && body !== undefined) headers['content-type'] = 'application/json';
   const res = await fetch(url, {
     method,
     headers,
-    body: body instanceof FormData ? body : body === undefined ? undefined : JSON.stringify(body),
+    body: body instanceof FormData || body instanceof Blob ? body : body === undefined ? undefined : JSON.stringify(body),
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error((data as any).error ?? `${res.status} ${res.statusText}`);
@@ -78,5 +79,18 @@ export const api = {
   deleteHook: (id: string) => req('DELETE', `/api/hooks/${id}`),
 
   sessions: () => req<Session[]>('GET', '/api/sessions'),
+  session: (id: string) => req<Session>('GET', `/api/sessions/${id}`),
+
+  preflight: () => req<Preflight>('GET', '/api/preflight'),
+  setups: () => req<Record<string, StudioSetup>>('GET', '/api/setups'),
+  saveSetup: (name: string, s: StudioSetup) => req<Record<string, StudioSetup>>('PUT', `/api/setups/${encodeURIComponent(name)}`, s),
+  deleteSetup: (name: string) => req<Record<string, StudioSetup>>('DELETE', `/api/setups/${encodeURIComponent(name)}`),
+  takes: (session: string) => req<Take[]>('GET', `/api/takes?session=${session}`),
+  createTake: (b: { session_id: string; mime: string; cams: { cam: number; label: string }[]; settings: Record<string, unknown>; started_at: string }) =>
+    req<Take>('POST', '/api/takes', b),
+  takeChunk: (id: string, cam: number, seq: number, blob: Blob) => req<{ ok: boolean; bytes: number }>('POST', `/api/takes/${id}/chunk?cam=${cam}&seq=${seq}`, blob),
+  finishTake: (id: string, duration: number, markers: TakeMarker[]) => req<{ job: Job }>('POST', `/api/takes/${id}/finish`, { duration, markers }),
+  reprocessTake: (id: string, mixer?: Record<string, unknown>) => req<{ job: Job }>('POST', `/api/takes/${id}/reprocess`, { mixer }),
+  deleteTake: (id: string) => req('DELETE', `/api/takes/${id}`),
   timelines: (project?: string) => req<TimelineRow[]>('GET', `/api/timelines${project ? `?project=${project}` : ''}`),
 };

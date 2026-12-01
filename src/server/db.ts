@@ -77,6 +77,15 @@ const MIGRATIONS: string[] = [
   ALTER TABLE sessions ADD COLUMN mode TEXT NOT NULL DEFAULT 'film';
   ALTER TABLE sessions ADD COLUMN created_at TEXT NOT NULL DEFAULT '';
   ALTER TABLE timelines ADD COLUMN session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL;
+  `,
+  /* 3 — Slice 4: takes recorded in the Studio */ `
+  CREATE TABLE takes (
+    id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    timeline_id TEXT REFERENCES timelines(id) ON DELETE SET NULL, idx INTEGER NOT NULL,
+    started_at TEXT NOT NULL, duration REAL NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'recording',
+    files_json TEXT NOT NULL DEFAULT '[]', markers_json TEXT NOT NULL DEFAULT '[]', settings_json TEXT NOT NULL DEFAULT '{}',
+    error TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
   `
 ];
 

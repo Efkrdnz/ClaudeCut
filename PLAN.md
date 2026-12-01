@@ -123,7 +123,7 @@ Each slice is committed and pushed separately, and comes with screenshots. I sto
 - The library list (ref 06) and the editor (ref 02), with the Hook Bank and the live word, read-time and section counts.
 - **Adapt to my topic** returns the script plus a shot list that has the same shot count, durations, role proportions and slot types, with word budgets of about duration × the swipe's own words per second.
 
-**Slice 4 — Teleprompter and recorder**
+**Slice 4 — Teleprompter and recorder** ✅ done (hardware checks: `docs/WINDOWS_CHECKLIST.md`)
 - A mirrored, shot-aware prompter that supports keys and a foot pedal.
 - Multiview in 1/2/4-up, using `getUserMedia` (the ATEM shows up as a UVC source).
 - One `MediaRecorder` ISO per camera, remuxed to MP4 by ffmpeg, plus timecode.

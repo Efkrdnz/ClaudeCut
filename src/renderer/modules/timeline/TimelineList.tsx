@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Plus, Search } from 'lucide-react';
 import { api } from '../../lib/api';
 import { useUi } from '../../lib/store';
+import { setSession, useStudio } from '../../lib/studio';
 import { cx, Empty, Select } from '../../ui';
 
 const fmt = (s: number) => `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, '0')}`;
@@ -75,14 +76,32 @@ export function TimelineModule() {
 
 export function FilmQueue() {
   const { data = [] } = useQuery({ queryKey: ['sessions'], queryFn: api.sessions });
+  const { openModule } = useUi();
+  const active = useStudio((s) => s.sessionId);
   return (
     <div className="h-full space-y-1 overflow-y-auto p-2.5">
       {data.length === 0 && <Empty title="Film Queue is empty">Press “Film This Reel” on a script to queue it.</Empty>}
       {data.map((s) => (
-        <div key={s.id} className="flex items-center gap-2 rounded-[8px] bg-panel-2 px-2.5 py-2">
-          <span className="h-2 w-2 rounded-full bg-gold" />
-          <span className="flex-1 truncate text-[13px] font-semibold">{s.name}</span>
-          <span className="text-[11px] text-ink-3">{s.status === 'to_film' ? 'to film' : s.status}</span>
+        <div key={s.id} className={cx('flex items-center gap-2 rounded-[8px] border px-2.5 py-2', s.id === active ? 'gold-outline border-gold bg-raised' : 'border-transparent bg-panel-2')}>
+          <span className={cx('h-2 w-2 rounded-full', s.status === 'to_film' ? 'bg-gold' : 'bg-payoff')} />
+          <div className="min-w-0 flex-1">
+            <div className="truncate text-[13px] font-semibold">{s.name}</div>
+            <div className="text-[11px] text-ink-3">
+              {s.status === 'to_film' ? 'to film' : s.status} · {s.takes ?? 0} take{s.takes === 1 ? '' : 's'}
+            </div>
+          </div>
+          <span className="rounded-[6px] border border-line px-1.5 py-0.5 text-[10px] text-ink-3" title="Generate with HeyGen arrives in Slice 6">
+            Film myself
+          </span>
+          <button
+            onClick={() => {
+              setSession(s.id);
+              openModule('studio', { besides: useUi.getState().focusedPane });
+            }}
+            className="btn-gold h-8 rounded-[7px] px-3 text-[12px]"
+          >
+            Film
+          </button>
         </div>
       ))}
     </div>

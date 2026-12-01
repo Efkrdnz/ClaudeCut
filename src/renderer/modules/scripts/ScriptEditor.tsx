@@ -8,6 +8,7 @@ import { VIDEO_TYPES, SLOT_LABEL } from '@shared/types';
 import { readTime, sectionCount, shotListSummary, spokenWords } from '@shared/script';
 import { api } from '../../lib/api';
 import { useUi } from '../../lib/store';
+import { setSession } from '../../lib/studio';
 import { Button, Chip, cx, Empty, Pill, Select } from '../../ui';
 import { SwipeCard } from '../swipe/SwipeCard';
 import { AdaptDialog } from './AdaptDialog';
@@ -68,6 +69,7 @@ function Editor({ script }: { script: Script }) {
   const film = useMutation({
     mutationFn: () => api.filmScript(script.id, projectId!),
     onSuccess: (r) => {
+      setSession(r.session_id); // the Studio is ready to film this session
       qc.invalidateQueries({ queryKey: ['timelines'] });
       qc.invalidateQueries({ queryKey: ['sessions'] });
       selectTimeline(r.timeline.id);

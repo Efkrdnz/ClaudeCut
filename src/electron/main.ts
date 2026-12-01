@@ -2,7 +2,7 @@
  * Electron main: starts the Fastify backend in-process on a random localhost port with a
  * per-launch token, then opens the UI from that same origin.
  */
-import { app, BrowserWindow, shell } from 'electron';
+import { app, BrowserWindow, session, shell } from 'electron';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import dotenv from 'dotenv';
@@ -42,14 +42,50 @@ async function boot() {
     },
   });
 
-  // External links (Open Original, OAuth pages) go to the system browser.
+  const origin = `http://127.0.0.1:${port}`;
+  const devUrlOrigin = process.env.VITE_DEV_SERVER_URL ? new URL(process.env.VITE_DEV_SERVER_URL).origin : null;
+  const isOwn = (url: string) => {
+    try {
+      const o = new URL(url).origin;
+      return o === origin || o === devUrlOrigin;
+    } catch {
+      return false;
+    }
+  };
+
+  // Camera + mic for our own pages only (Studio, prompter). Windows may also need
+  // Settings → Privacy → Camera/Microphone → "Let desktop apps access…".
+  session.defaultSession.setPermissionRequestHandler((wc, permission, cb) => {
+    cb(['media', 'fullscreen', 'clipboard-sanitized-write'].includes(permission) && isOwn(wc.getURL()));
+  });
+  session.defaultSession.setPermissionCheckHandler((wc, permission) => ['media', 'fullscreen'].includes(permission) && !!wc && isOwn(wc.getURL()));
+
+  // Our own pages (the prompter) open as real windows, e.g. on the prompter monitor;
+  // external links (Open Original, OAuth pages) go to the system browser.
   win.webContents.setWindowOpenHandler(({ url }) => {
+    if (isOwn(url))
+      return {
+        action: 'allow',
+        overrideBrowserWindowOptions: {
+          width: 1280,
+          height: 800,
+          backgroundColor: '#000000',
+          autoHideMenuBar: true,
+          title: 'ARK VIDEO · Prompter',
+          webPreferences: {
+            preload: path.join(__dirname, 'preload.cjs'),
+            contextIsolation: true,
+            sandbox: false,
+            additionalArguments: [`--ark-token=${token}`],
+          },
+        },
+      };
     if (/^https?:/.test(url)) shell.openExternal(url);
     return { action: 'deny' };
   });
 
   const devUrl = process.env.VITE_DEV_SERVER_URL;
-  await win.loadURL(devUrl ?? `http://127.0.0.1:${port}/index.html`);
+  await win.loadURL(devUrl ?? `${origin}/index.html`);
 
   app.on('before-quit', () => server.close());
 }

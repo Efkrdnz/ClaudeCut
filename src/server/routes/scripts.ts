@@ -138,8 +138,23 @@ export async function scriptRoutes(app: FastifyInstance) {
 
   // Sessions (Film Queue) and timelines (list only until Slice 5)
   app.get('/api/sessions', () =>
-    (db.prepare('SELECT * FROM sessions ORDER BY created_at DESC').all() as any[]).map(
-      (r): Session => ({ id: r.id, script_id: r.script_id, name: r.name, status: r.status, mode: r.mode, created_at: r.created_at }),
+    (db
+      .prepare(
+        `SELECT s.*, (SELECT COUNT(*) FROM takes k WHERE k.session_id = s.id) AS takes,
+           (SELECT id FROM timelines t WHERE t.session_id = s.id ORDER BY created_at LIMIT 1) AS timeline_id
+         FROM sessions s ORDER BY s.created_at DESC`,
+      )
+      .all() as any[]).map(
+      (r): Session => ({
+        id: r.id,
+        script_id: r.script_id,
+        name: r.name,
+        status: r.status,
+        mode: r.mode,
+        created_at: r.created_at,
+        takes: r.takes,
+        timeline_id: r.timeline_id,
+      }),
     ),
   );
   app.get<{ Querystring: { project?: string } }>('/api/timelines', (req) =>

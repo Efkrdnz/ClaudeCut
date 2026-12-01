@@ -2,7 +2,7 @@
 
 A personal AI video studio. You find a reel, analyze its structure, write your own version in your brand voice, film it (or generate it), let Claude edit it, and publish. See `PLAN.md` for the roadmap and `docs/BUILD_PROMPT.md` for the full spec.
 
-**Status:** Slices 1–3 are done: the shell, three-pane workspace, brands and voice check; the Swipe Analyzer; and Scripts with format transfer.
+**Status:** Slices 1–4 are done: the shell, three-pane workspace, brands and voice check; the Swipe Analyzer; Scripts with format transfer; and the teleprompter and recorder. Hardware checks for your PC are in `docs/WINDOWS_CHECKLIST.md`.
 
 ## Setup on Windows
 
@@ -67,6 +67,39 @@ Downloaded reels are kept for analysis only.
   - A shot plan showing each shot's word count against its budget.
   - The swipe reference card.
 - **Check Against Voice** works on any script, from its **More** menu.
+
+## Studio: teleprompter and recorder (Slice 4)
+
+**How to film**
+1. In the **Film Queue**, press **Film** on a session. The **Studio** opens with that session selected.
+2. Press **Prompter** to open the prompter window (or show it as a pane).
+3. Press **Record**. The prompter counts down and scrolls.
+4. Each shot the prompter reaches is saved as a marker on the take. AutoCut will use these markers.
+
+**Multiview**
+- Layouts: 1, 2, 4, or one large camera with a strip.
+- Each camera tile has a source, Auto chart (white balance and exposure from a grey card), a look preset and a colour profile.
+- 9:16 guides show the vertical crop.
+- Buttons: Preview, Prompter, Slate (flash and beep sync point).
+- A preflight badge reports problems ("2 To Fix Before You Film, 1 To Check").
+- Setup presets: "Last setup" is saved automatically, and you can save others under a name.
+
+**Recording**
+- Every camera records an ISO file, with the mic as synced scratch audio.
+- Recording uses MediaRecorder and streams 1-second chunks to disk. Chunks are written strictly in order, so a crash loses about one second.
+- Then each camera gets an edit-ready MP4 (H.264 30p, AAC 48 kHz) with time-of-day timecode. It is encoded on the GPU with NVENC, QSV or AMF when available.
+- The raw file is never modified, and any take can be re-processed.
+
+**Mixer**
+- A MIC 1 meter with peak hold and clip warning, plus mute and headphone Listen.
+- Controls: low cut, noise reduction, EQ preset, limiter with ceiling, and "Enhance new takes (studio sound)" with a strength setting.
+- These settings become the ffmpeg chain applied to each take: `highpass`, `afftdn`, EQ, `acompressor`, `deesser`, `loudnorm` and `alimiter`. The exact chain is shown under the mixer.
+
+**Teleprompter**
+- Scroll speed follows each shot's own word count at the script's WPM. Silent shots hold for their length.
+- The current shot is highlighted, with "next: screen recording 3.2 s" shown above.
+- Mirror mode, and a separate window for a prompter monitor.
+- Keys: Space/B play or pause, ↑↓ speed, ←→ or PageUp/PageDown (foot pedals) previous/next shot, Home restart, M mirror, F full screen.
 
 ## Tests
 
