@@ -251,6 +251,10 @@ Drag the bar above the toolbar to make the timeline taller or shorter.
 - **Curves:** RGB, R, G and B curves. Click to add a point, drag to bend, double-click to remove. Presets: S-curve, Soft, Matte, Lift mids, Teal & orange. The curve is a monotone spline (no overshoot), sampled into the same 256-step table for the preview and for the export (a 1D LUT).
 - **Colour wheels:** Shadows (lift), Midtones (gamma) and Highlights (gain). Drag the dot towards a colour to tint that range (Shift for fine moves), use the slider for its brightness, double-click to reset. They work channel by channel, so they fold into the same 256-step table as the curves.
 - **Wheel keyframes:** each wheel has a ◆ button (it keys the colour and brightness together) and ◀ ▶ to jump between its keyframes. Dragging a wheel on an animated clip adds or updates a keyframe at the playhead. The export switches to a fresh tone table every 1/10 s.
+- **Curves, HSL and vignette keyframes:**
+  - Curves and HSL have a ◆ (with ◀ ▶) in their section header. It keyframes the whole setting at the playhead; change it somewhere else and the look blends between the two.
+  - Curves blend through their tone tables. HSL blends its band values and is shown on a 25³ grid while animated; the export streams one table every 1/10 s through ffmpeg's `haldclut`.
+  - The vignette's Amount, Size and Softness are normal keyframe rows; the export renders its mask every frame.
 - **Scopes:** the **Scopes** button under the preview opens waveform (luma), RGB parade, vectorscope (75 % colour targets and a skin-tone line) and histogram. They're read from the preview picture, so they show the grade you see.
 - **HSL:** eight colour bands (red, orange, yellow, green, aqua, blue, purple, magenta), each with hue, saturation and lightness. Greys are left alone.
 - **LUTs:** import any `.cube` file (1D or 3D, e.g. log-to-Rec.709 or film looks) in Inspector → LUT, and set its intensity. Files are checked on import. HSL and the LUT are baked into one 33³ table: the preview applies it with WebGL (trilinear), the export with ffmpeg `lut3d` (trilinear).

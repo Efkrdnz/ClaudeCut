@@ -9,17 +9,27 @@
  */
 import type { Clip } from './edl';
 import { COLOR_INFO, COLOR_KEYS, type ColorAdjust, type ColorKey } from './color';
-import { WHEEL_LABEL, WHEELS, type Wheel, type WheelId, type Wheels } from './lut';
+import { HSL_BANDS, WHEEL_LABEL, WHEELS, type Hsl, type Wheel, type WheelId, type Wheels } from './lut';
+import { curvesLut, VIGNETTE_DEFAULT, type Curves, type Vignette } from './color';
+import { gradeOf, withGrade, type Grade } from './grade';
 
 /** Colour-wheel properties: <wheel>_<x|y|l> (puck position and luminance). */
 export const WHEEL_KEYS = ['lift_x', 'lift_y', 'lift_l', 'gamma_x', 'gamma_y', 'gamma_l', 'gain_x', 'gain_y', 'gain_l'] as const;
 export type WheelKey = (typeof WHEEL_KEYS)[number];
 export const wheelKeys = (w: WheelId) => [`${w}_x`, `${w}_y`, `${w}_l`] as WheelKey[];
 
-export const PROPS = ['x', 'y', 'scale', 'rotation', 'opacity', 'volume', ...COLOR_KEYS, ...WHEEL_KEYS] as const;
+export const PROPS = ['x', 'y', 'scale', 'rotation', 'opacity', 'volume', ...COLOR_KEYS, ...WHEEL_KEYS, 'vig_amount', 'vig_size', 'vig_softness'] as const;
 export type Prop = (typeof PROPS)[number];
 export const isColorProp = (p: Prop): p is ColorKey => (COLOR_KEYS as readonly string[]).includes(p);
 export const isWheelProp = (p: Prop): p is WheelKey => (WHEEL_KEYS as readonly string[]).includes(p);
+type VigKey = 'vig_amount' | 'vig_size' | 'vig_softness';
+const isVigProp = (p: Prop): p is VigKey => p === 'vig_amount' || p === 'vig_size' || p === 'vig_softness';
+const vigBase = (c: Clip): Vignette => (c.fx?.type === 'adjust' ? c.fx.vignette : c.vignette) ?? { ...VIGNETTE_DEFAULT, amount: 0 };
+function withVigProp(c: Clip, p: VigKey, v: number | undefined): Clip {
+  const next = { ...vigBase(c), [p.slice(4)]: v ?? (p === 'vig_amount' ? 0 : VIGNETTE_DEFAULT[p.slice(4) as keyof Vignette]) } as Vignette;
+  if (c.fx?.type === 'adjust') return { ...c, fx: { ...c.fx, vignette: next } };
+  return { ...c, vignette: next };
+}
 const wheelsBase = (c: Clip): Wheels => (c.fx?.type === 'adjust' ? c.fx.wheels : c.wheels) ?? {};
 function withWheel(c: Clip, p: WheelKey, v: number | undefined): Clip {
   const [w, k] = p.split('_') as [WheelId, 'x' | 'y' | 'l'];
@@ -36,7 +46,8 @@ function withColor(c: Clip, p: ColorKey, v: number | undefined): Clip {
   if (c.fx?.type === 'adjust') return { ...c, fx: { ...c.fx, color: next } };
   return { ...c, color: Object.keys(next).length ? next : undefined };
 }
-const withBase = (c: Clip, p: Prop, v: number): Clip => (isColorProp(p) ? withColor(c, p, v) : isWheelProp(p) ? withWheel(c, p, v) : { ...c, tf: { ...(c.tf ?? {}), [p]: v } });
+const withBase = (c: Clip, p: Prop, v: number): Clip =>
+  isColorProp(p) ? withColor(c, p, v) : isWheelProp(p) ? withWheel(c, p, v) : isVigProp(p) ? withVigProp(c, p, v) : { ...c, tf: { ...(c.tf ?? {}), [p]: v } };
 export type Ease = 'linear' | 'ease' | 'hold';
 export interface Keyframe {
   t: number; // seconds from the clip start
@@ -46,7 +57,7 @@ export interface Keyframe {
 
 const colorRec = <T,>(f: (k: ColorKey) => T) => Object.fromEntries(COLOR_KEYS.map((k) => [k, f(k)])) as Record<ColorKey, T>;
 const wheelRec = <T,>(f: (k: WheelKey) => T) => Object.fromEntries(WHEEL_KEYS.map((k) => [k, f(k)])) as Record<WheelKey, T>;
-export const DEFAULTS: Record<Prop, number> = { x: 0, y: 0, scale: 1, rotation: 0, opacity: 1, volume: 0, ...colorRec(() => 0), ...wheelRec(() => 0) };
+export const DEFAULTS: Record<Prop, number> = { x: 0, y: 0, scale: 1, rotation: 0, opacity: 1, volume: 0, ...colorRec(() => 0), ...wheelRec(() => 0), vig_amount: 0, vig_size: 0.75, vig_softness: 0.5 };
 export const LIMITS: Record<Prop, [number, number]> = {
   x: [-2, 2],
   y: [-2, 2],
@@ -56,6 +67,9 @@ export const LIMITS: Record<Prop, [number, number]> = {
   volume: [-60, 12],
   ...colorRec((k) => [COLOR_INFO[k].min, COLOR_INFO[k].max] as [number, number]),
   ...wheelRec(() => [-1, 1] as [number, number]),
+  vig_amount: [-1, 1],
+  vig_size: [0.2, 1.5],
+  vig_softness: [0, 1],
 };
 export const LABELS: Record<Prop, string> = {
   x: 'Position X',
@@ -66,6 +80,9 @@ export const LABELS: Record<Prop, string> = {
   volume: 'Volume',
   ...colorRec((k) => COLOR_INFO[k].label),
   ...wheelRec((k) => `${WHEEL_LABEL[k.split('_')[0] as WheelId]} ${k.endsWith('_l') ? 'brightness' : 'colour'}`),
+  vig_amount: 'Amount',
+  vig_size: 'Size',
+  vig_softness: 'Softness',
 };
 
 const clampP = (p: Prop, v: number) => Math.max(LIMITS[p][0], Math.min(LIMITS[p][1], v));
@@ -98,6 +115,7 @@ export function baseValue(c: Clip, p: Prop): number {
     const [w, k] = p.split('_') as [WheelId, 'x' | 'y' | 'l'];
     return wheelsBase(c)[w]?.[k] ?? 0;
   }
+  if (isVigProp(p)) return vigBase(c)[p.slice(4) as keyof Vignette];
   return (c.tf?.[p as keyof NonNullable<Clip['tf']>] ?? DEFAULTS[p]) as number;
 }
 
@@ -202,6 +220,7 @@ export function resetProps(c: Clip, props: readonly Prop[]): Clip {
     delete tf[p];
     if (isColorProp(p)) out = withColor(out, p, undefined);
     if (isWheelProp(p)) out = withWheel(out, p, undefined);
+    if (isVigProp(p)) out = withVigProp(out, p, undefined);
   }
   return { ...out, kf, tf };
 }
@@ -210,11 +229,13 @@ export function resetProps(c: Clip, props: readonly Prop[]): Clip {
 export function keyTimes(c: Clip): number[] {
   const s = new Set<number>();
   for (const p of PROPS) for (const k of keyframes(c, p)) s.add(k.t);
+  for (const kind of ['curves', 'hsl'] as const) for (const k of c.snaps?.[kind] ?? []) s.add(k.t);
   return [...s].sort((a, b) => a - b);
 }
 
 /** When a clip is trimmed from the left by d seconds, its keyframes shift so animation stays on the same frames. */
-export function shiftKeyframes(c: Clip, d: number): Clip {
+export function shiftKeyframes(c0: Clip, d: number): Clip {
+  const c = mapSnaps(c0, (t) => t - d);
   if (!c.kf) return c;
   const kf: NonNullable<Clip['kf']> = {};
   for (const p of PROPS) {
@@ -293,3 +314,118 @@ export interface TextStyle {
 export const TEXT_DEFAULT: TextStyle = { font: 'Inter ExtraBold', size: 96, color: '#ffffff', stroke: '#000000', strokeWidth: 6, bg: '', align: 'center' };
 /** Free text (a clip with a text style) sits at the frame centre unless moved; legacy titles keep their slot. */
 export const textStyleOf = (c: Clip): TextStyle | null => (c.textStyle ? { ...TEXT_DEFAULT, ...c.textStyle } : null);
+
+// ── Vignette keyframes (plain numbers) ──────────────────────────────────────
+export const VIG_KEYS = ['vig_amount', 'vig_size', 'vig_softness'] as const;
+
+// ── Snapshot keyframes: a whole curves / HSL setting at a time, blended between ──
+export type SnapKind = 'curves' | 'hsl';
+type SnapVal = { curves: Curves; hsl: Hsl };
+export interface Snap<T> {
+  t: number;
+  v: T;
+  ease?: Ease;
+}
+export const snapsOf = <K extends SnapKind>(c: Clip, k: K): Snap<SnapVal[K]>[] => ((c.snaps?.[k] ?? []) as Snap<SnapVal[K]>[]);
+export const snapAnimated = (c: Clip, k: SnapKind) => snapsOf(c, k).length > 0;
+export const snapAt = (c: Clip, k: SnapKind, rel: number) => snapsOf(c, k).find((s) => Math.abs(s.t - rel) < EPS) ?? null;
+
+/** The two snapshots around rel and how far between them (eased). */
+function snapSpan<T>(list: Snap<T>[], rel: number): { a: Snap<T>; b: Snap<T>; u: number } {
+  if (rel <= list[0].t) return { a: list[0], b: list[0], u: 0 };
+  const last = list[list.length - 1];
+  if (rel >= last.t) return { a: last, b: last, u: 0 };
+  for (let i = 0; i < list.length - 1; i++) {
+    if (rel >= list[i].t && rel < list[i + 1].t) {
+      const u = (rel - list[i].t) / Math.max(1e-6, list[i + 1].t - list[i].t);
+      return { a: list[i], b: list[i + 1], u: easeFn(list[i].ease ?? 'ease', u) };
+    }
+  }
+  return { a: last, b: last, u: 0 };
+}
+
+/** HSL at clip-relative time (band values blended between snapshots). */
+export function hslAt(c: Clip, rel: number): Hsl | undefined {
+  const list = snapsOf(c, 'hsl');
+  if (!list.length) return gradeOf(c).hsl;
+  const { a, b, u } = snapSpan(list, rel);
+  if (a === b || u === 0) return a.v;
+  const out: Hsl = {};
+  for (const band of HSL_BANDS.map((x) => x.id)) {
+    const p = a.v[band] ?? { h: 0, s: 0, l: 0 };
+    const q = b.v[band] ?? { h: 0, s: 0, l: 0 };
+    out[band] = { h: p.h + (q.h - p.h) * u, s: p.s + (q.s - p.s) * u, l: p.l + (q.l - p.l) * u };
+  }
+  return out;
+}
+/** Curves to show / edit at rel (the nearer snapshot; blending happens on the tone table). */
+export function curvesAt(c: Clip, rel: number): Curves | undefined {
+  const list = snapsOf(c, 'curves');
+  if (!list.length) return gradeOf(c).curves;
+  const { a, b, u } = snapSpan(list, rel);
+  return u < 0.5 ? a.v : b.v;
+}
+/** The per-channel tone table at rel: curves (blended between snapshots) after the wheels at rel. */
+export function toneTableAt(c: Clip, rel: number): { r: number[]; g: number[]; b: number[] } {
+  const wh = wheelsAnimated(c) ? wheelsAt(c, rel) : gradeOf(c).wheels;
+  const list = snapsOf(c, 'curves');
+  if (!list.length) return curvesLut(gradeOf(c).curves ?? {}, wh);
+  const { a, b, u } = snapSpan(list, rel);
+  const A = curvesLut(a.v ?? {}, wh);
+  if (a === b || u === 0) return A;
+  const B = curvesLut(b.v ?? {}, wh);
+  const mix = (p: number[], q: number[]) => p.map((v, i) => Math.round((v + (q[i] - v) * u) * 1e5) / 1e5);
+  return { r: mix(A.r, B.r), g: mix(A.g, B.g), b: mix(A.b, B.b) };
+}
+export const toneAnimated = (c: Clip) => wheelsAnimated(c) || snapAnimated(c, 'curves');
+
+/** Change curves / HSL at rel: a snapshot there if animated, otherwise the clip's setting. */
+export function setSnap<K extends SnapKind>(c: Clip, k: K, rel: number, v: SnapVal[K]): Clip {
+  const list = snapsOf(c, k);
+  if (!list.length) return withGrade(c, { [k]: v } as Partial<Grade>);
+  const t = r4(Math.max(0, Math.min(c.duration, rel)));
+  const i = list.findIndex((s) => Math.abs(s.t - t) < EPS);
+  const next = i >= 0 ? list.map((s, j) => (j === i ? { ...s, v } : s)) : [...list, { t, v, ease: list[0]?.ease ?? 'ease' }].sort((p, q) => p.t - q.t);
+  return { ...c, snaps: { ...(c.snaps ?? {}), [k]: next } };
+}
+/** ◆ for curves / HSL: add a snapshot of the current setting at rel, or remove the one there. */
+export function toggleSnap(c: Clip, k: SnapKind, rel: number): Clip {
+  const list = snapsOf(c, k);
+  const t = r4(Math.max(0, Math.min(c.duration, rel)));
+  const hit = list.findIndex((s) => Math.abs(s.t - t) < EPS);
+  if (hit >= 0) {
+    const rest = list.filter((_, j) => j !== hit);
+    const snaps = { ...(c.snaps ?? {}), [k]: rest.length ? rest : undefined };
+    const out = { ...c, snaps };
+    return rest.length ? out : withGrade(out, { [k]: list[hit].v } as Partial<Grade>);
+  }
+  const cur = k === 'hsl' ? hslAt(c, t) ?? {} : curvesAt(c, t) ?? {};
+  return { ...c, snaps: { ...(c.snaps ?? {}), [k]: [...list, { t, v: cur, ease: 'ease' as Ease }].sort((p, q) => p.t - q.t) } };
+}
+/** Shift / stretch snapshot times (trim, speed). */
+export function mapSnaps(c: Clip, f: (t: number) => number): Clip {
+  if (!c.snaps) return c;
+  const out: NonNullable<Clip['snaps']> = {};
+  for (const k of ['curves', 'hsl'] as const) {
+    const list = c.snaps[k];
+    if (list?.length) (out as Record<string, unknown>)[k] = list.map((s) => ({ ...s, t: r4(f(s.t)) }));
+  }
+  return { ...c, snaps: out };
+}
+
+/** Vignette at rel (keyframed values over the clip's vignette). */
+export function vignetteAt(c: Clip, rel: number): Vignette | undefined {
+  const base = gradeOf(c).vignette;
+  if (!VIG_KEYS.some((k) => animated(c, k))) return base;
+  const v = { amount: propAt(c, 'vig_amount', rel), size: propAt(c, 'vig_size', rel), softness: propAt(c, 'vig_softness', rel) };
+  return Math.abs(v.amount) > 0.001 ? v : undefined;
+}
+export const vignetteAnimated = (c: Clip) => VIG_KEYS.some((k) => animated(c, k));
+
+/** Split support: add a snapshot at rel holding the value there (HSL exactly; curves the nearer snapshot). */
+export function pinSnaps(c: Clip, rel: number): Clip {
+  let out = c;
+  if (snapAnimated(c, 'hsl') && !snapAt(c, 'hsl', rel)) out = { ...out, snaps: { ...(out.snaps ?? {}), hsl: [...snapsOf(c, 'hsl'), { t: r4(rel), v: hslAt(c, rel) ?? {}, ease: 'ease' as Ease }].sort((p, q) => p.t - q.t) } };
+  if (snapAnimated(c, 'curves') && !snapAt(c, 'curves', rel)) out = { ...out, snaps: { ...(out.snaps ?? {}), curves: [...snapsOf(c, 'curves'), { t: r4(rel), v: curvesAt(c, rel) ?? {}, ease: 'ease' as Ease }].sort((p, q) => p.t - q.t) } };
+  return out;
+}

@@ -5,7 +5,8 @@
  */
 import { z } from 'zod';
 import { ColorAdjustSchema, CurvesSchema, FxSchema, HslSchema, LutRefSchema, VignetteSchema, WheelsSchema } from './fx';
-import { keyframes, PROPS, propAt, shiftKeyframes, type Prop } from './anim';
+const SnapEase = z.enum(['linear', 'ease', 'hold']).optional();
+import { keyframes, mapSnaps, pinSnaps, PROPS, propAt, shiftKeyframes, type Prop } from './anim';
 
 export const LANES = ['X1', 'G1', 'T2', 'T1', 'V2', 'V1', 'A1', 'A2', 'A3'] as const;
 export type LaneId = (typeof LANES)[number];
@@ -51,6 +52,10 @@ const PropNums = {
   gain_x: Num,
   gain_y: Num,
   gain_l: Num,
+  // vignette (keyframeable)
+  vig_amount: Num,
+  vig_size: Num,
+  vig_softness: Num,
 };
 
 export const WordSchema = z.object({ w: z.string(), start: Num, end: Num }); // timeline seconds, relative to the clip start
@@ -88,6 +93,14 @@ export const ClipSchema = z.object({
   wheels: WheelsSchema.optional(), // colour wheels (lift / gamma / gain)
   hsl: HslSchema.optional(), // per colour band
   lut: LutRefSchema.optional(), // imported .cube LUT (media URL) + intensity
+  // snapshot keyframes: a whole curves / HSL setting at clip-relative t (anim.ts)
+  snaps: z
+    .object({
+      curves: z.array(z.object({ t: z.number(), v: CurvesSchema, ease: SnapEase })),
+      hsl: z.array(z.object({ t: z.number(), v: HslSchema, ease: SnapEase })),
+    })
+    .partial()
+    .optional(),
   crop: z.object({ l: Num.min(0).max(0.95), t: Num.min(0).max(0.95), r: Num.min(0).max(0.95), b: Num.min(0).max(0.95) }).optional(), // fractions of the source cut off each side
   transIn: z.object({ type: z.string(), duration: Num.min(0.05).max(5) }).optional(), // transition from the previous clip (transitions.ts)
   speed: Num.min(0.05).max(16).optional(), // playback speed (2 = twice as fast); duration is timeline time
@@ -231,7 +244,8 @@ export function trimClip(e: Edl, id: string, edge: 'left' | 'right', t: number, 
 }
 
 /** Add a keyframe with the current value at rel on every animated property (so a split keeps the motion exact). */
-function pinAt(c: Clip, rel: number): Clip {
+function pinAt(c0: Clip, rel: number): Clip {
+  const c = pinSnaps(c0, rel);
   if (!c.kf) return c;
   const kf: NonNullable<Clip['kf']> = { ...c.kf };
   for (const p of PROPS as readonly Prop[]) {
@@ -306,7 +320,7 @@ export function setSpeed(e: Edl, id: string, speed: number): Edl {
   const stretch = (x: Clip): Clip => {
     const kf = x.kf ? Object.fromEntries(Object.entries(x.kf).map(([p, ks]) => [p, ks!.map((q) => ({ ...q, t: r3(q.t * k) }))])) : undefined;
     return {
-      ...x,
+      ...mapSnaps(x, (t) => t * k),
       speed: ns === 1 ? undefined : r3(ns),
       duration: r3(x.duration * k),
       kf,

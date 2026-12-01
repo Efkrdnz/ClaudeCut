@@ -201,6 +201,12 @@ export function curvesLut(c: Curves, w?: Wheels): { r: number[]; g: number[]; b:
   };
   return { r: make(c.r, 0), g: make(c.g, 1), b: make(c.b, 2) };
 }
+/** A tone table as a .cube 1D LUT. */
+export function cubeFromTable(l: { r: number[]; g: number[]; b: number[] }): string {
+  const lines = [`LUT_1D_SIZE ${l.r.length}`];
+  for (let i = 0; i < l.r.length; i++) lines.push(`${l.r[i].toFixed(5)} ${l.g[i].toFixed(5)} ${l.b[i].toFixed(5)}`);
+  return lines.join('\n') + '\n';
+}
 /** .cube 1D LUT for ffmpeg's lut1d. */
 export function cube1d(c: Curves, w?: Wheels): string {
   const l = curvesLut(c, w);

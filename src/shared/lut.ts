@@ -204,6 +204,15 @@ export function sampleCube(l: CubeLut, rgb: [number, number, number]): [number, 
 
 // ── Baking ───────────────────────────────────────────────────────────────────
 export const BAKE_N = 33;
+/** Grid of animated 3D tables (a Hald CLUT of level 5 = 25³, streamed to ffmpeg's haldclut). */
+export const HALD_LEVEL = 5;
+export const HALD_N = HALD_LEVEL * HALD_LEVEL;
+/** A baked N³ table (N = level²) as Hald CLUT pixels (rgb24, red fastest: the same order as bake3d). */
+export function haldBytes(data: Float32Array): Uint8Array {
+  const out = new Uint8Array(data.length);
+  for (let i = 0; i < data.length; i++) out[i] = Math.round(Math.max(0, Math.min(1, data[i])) * 255);
+  return out;
+}
 /** HSL, then the imported LUT (blended with `intensity`), as one N³ table (red fastest). */
 export function bake3d(o: { hsl?: Hsl; lut?: CubeLut | null; intensity?: number }, n = BAKE_N): Float32Array {
   const out = new Float32Array(n * n * n * 3);

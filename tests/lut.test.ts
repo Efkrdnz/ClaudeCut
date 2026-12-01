@@ -69,3 +69,37 @@ describe('wheel keyframes', () => {
     expect(wheelsAt(c, 4).gain).toEqual({ x: -0.4, y: 0.2, l: 0.5 });
   });
 });
+
+import { curvesAt, hslAt, toggleSnap, setSnap, snapAnimated, toneTableAt, vignetteAt, keyTimes } from '../src/shared/anim';
+import { addClips, emptyEdl, splitAt } from '../src/shared/edl';
+describe('curves / HSL / vignette keyframes', () => {
+  const base: Clip = { id: 'v', lane: 'V1', start: 0, duration: 4, src: '/m/a.mp4', in: 0 };
+  it('HSL snapshots blend band values; curves blend their tables', () => {
+    let c = setSnap(base, 'hsl', 0, { green: { h: 0, s: -1, l: 0 } }); // not animated yet: sets the HSL
+    expect(c.hsl?.green?.s).toBe(-1);
+    c = toggleSnap(c, 'hsl', 0);
+    c = setSnap(c, 'hsl', 4, { green: { h: 0, s: 1, l: 0 } });
+    expect(snapAnimated(c, 'hsl')).toBe(true);
+    expect(hslAt(c, 2)!.green!.s).toBeCloseTo(0); // eased midpoint
+    let d = toggleSnap(base, 'curves', 0); // identity snapshot at 0
+    d = setSnap(d, 'curves', 4, { master: [[0, 0.2], [1, 1]] });
+    const mid = toneTableAt(d, 2).r[0];
+    expect(mid).toBeCloseTo(0.1, 3);
+    expect(curvesAt(d, 3.9)!.master![0][1]).toBe(0.2);
+    expect(keyTimes(d)).toEqual([0, 4]);
+  });
+  it('a split keeps snapshots continuous on both halves', () => {
+    let c = toggleSnap(base, 'hsl', 0);
+    c = setSnap(c, 'hsl', 4, { red: { h: 1, s: 0, l: 0 } });
+    const [a, b] = splitAt(addClips(emptyEdl(), [c]), 2).clips;
+    expect(hslAt(a, 2)!.red!.h).toBeCloseTo(hslAt(c, 2)!.red!.h, 5);
+    expect(hslAt(b, 0)!.red!.h).toBeCloseTo(hslAt(c, 2)!.red!.h, 5);
+  });
+  it('vignette keyframes', () => {
+    let c = setProp(base, 'vig_amount', 0, 0.2);
+    expect(c.vignette?.amount).toBe(0.2);
+    c = toggleKeyframe(c, 'vig_amount', 0);
+    c = setProp(c, 'vig_amount', 4, 0.8);
+    expect(vignetteAt(c, 2)!.amount).toBeCloseTo(0.5);
+  });
+});

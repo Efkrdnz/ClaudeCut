@@ -11,10 +11,10 @@ import { captionStyle, clipWords, GRAPHIC, TITLE } from '@shared/captions';
 import { LOOKS, type LookPreset } from '@shared/audio';
 import { blinkOn, cameraAt, counterValue, floatAlpha, floatDy, popScale } from '@shared/fx';
 import { trackAt, unionBox } from '@shared/track';
-import { colorAnimated, colorAt, wheelsAnimated, wheelsAt, fadeAt, propAt, textStyleOf, transformAt, type TextStyle } from '@shared/anim';
+import { colorAnimated, colorAt, hslAt, snapAnimated, toneAnimated, toneTableAt, vignetteAt, fadeAt, propAt, textStyleOf, transformAt, type TextStyle } from '@shared/anim';
 import { audioLayersAt, laneLayersAt, transLook } from '@shared/transitions';
 import { colorAffine, curvesLut, toneNeutral, isNeutral, svgMatrix, vignetteOn, vignetteRadii, type ColorAdjust, type Curves, type Vignette } from '@shared/color';
-import { bake3d, BAKE_N, parseCube, type CubeLut, type Wheels } from '@shared/lut';
+import { bake3d, BAKE_N, HALD_N, parseCube, type CubeLut, type Wheels } from '@shared/lut';
 import { gradeOf, lut3dKey, needs3d, type Grade } from '@shared/grade';
 import { applyLut3d } from '../../lib/glLut';
 import { apply, preview, setPlayhead, setPlaying, useEdl } from '../../lib/edlStore';
@@ -105,7 +105,7 @@ const baked = new Map<string, Float32Array>();
 let lutOut: HTMLCanvasElement | null = null;
 let lutIn: HTMLCanvasElement | null = null;
 /** The baked 3D table for a grade, or null while its .cube file is still loading. */
-function lut3dFor(gr: Grade): { key: string; data: Float32Array } | null {
+function lut3dFor(gr: Grade, n = BAKE_N): { key: string; data: Float32Array; n: number } | null {
   let cube: CubeLut | null = null;
   if (gr.lut?.src) {
     const st = cubes.get(gr.lut.src);
@@ -120,22 +120,28 @@ function lut3dFor(gr: Grade): { key: string; data: Float32Array } | null {
     if (st === 'loading') return null;
     if (st !== 'error') cube = st;
   }
-  const key = lut3dKey(gr);
+  const key = `${n}:${lut3dKey(gr)}`;
   let data = baked.get(key);
   if (!data) {
-    data = bake3d({ hsl: gr.hsl, lut: cube, intensity: gr.lut?.intensity ?? 1 });
+    data = bake3d({ hsl: gr.hsl, lut: cube, intensity: gr.lut?.intensity ?? 1 }, n);
     if (baked.size > 24) baked.delete(baked.keys().next().value!);
     baked.set(key, data);
   }
-  return { key, data };
+  return { key, data, n };
+}
+/** Grade at time: HSL from its snapshots when animated (baked on the smaller grid the export streams). */
+function gradeAt(c: Clip, rel: number): { gr: Grade; n: number } {
+  const gr = gradeOf(c);
+  if (!snapAnimated(c, 'hsl')) return { gr, n: BAKE_N };
+  return { gr: { ...gr, hsl: hslAt(c, rel) }, n: HALD_N };
 }
 
 /** A clip's picture, centred in the frame: cropped (fits) or not (covers); in crop mode the whole source at a frozen scale. */
 function drawPicture(g: CanvasRenderingContext2D, c: Clip, src: CanvasImageSource, sw: number, sh: number, e: Edl, t = 0) {
   if (!sw || !sh) return;
   // HSL / imported LUT: grade the frame first (colour + tone via the canvas filter, then the 3D LUT on the GPU)
-  const gr = gradeOf(c);
-  const lut3 = needs3d(gr) && useCropUi.getState().id !== c.id ? lut3dFor(gr) : null;
+  const { gr, n: lutN } = gradeAt(c, Math.max(0, Math.min(c.duration, t - c.start)));
+  const lut3 = needs3d(gr) && useCropUi.getState().id !== c.id ? lut3dFor(gr, lutN) : null;
   if (lut3) {
     const k = Math.min(1, 1280 / sw);
     const w = Math.max(2, Math.round(sw * k));
@@ -148,11 +154,11 @@ function drawPicture(g: CanvasRenderingContext2D, c: Clip, src: CanvasImageSourc
     ig.drawImage(src, 0, 0, w, h);
     ig.filter = 'none';
     lutOut ??= document.createElement('canvas');
-    const res = applyLut3d(lutIn, w, h, lut3.key, lut3.data, BAKE_N, lutOut);
+    const res = applyLut3d(lutIn, w, h, lut3.key, lut3.data, lut3.n, lutOut);
     if (res) {
       const prev = g.filter;
       g.filter = 'none';
-      drawPicture(g, { ...c, hsl: undefined, lut: undefined }, res, w, h, e, t);
+      drawPicture(g, { ...c, hsl: undefined, lut: undefined, snaps: c.snaps ? { ...c.snaps, hsl: undefined } : undefined }, res, w, h, e, t);
       g.filter = prev;
       return;
     }
@@ -168,7 +174,8 @@ function drawPicture(g: CanvasRenderingContext2D, c: Clip, src: CanvasImageSourc
   }
   const f = pictureFit(c, sw, sh, e.width, e.height);
   g.drawImage(src, f.sx, f.sy, f.cw, f.ch, CW / 2 - (f.w * S) / 2, CH / 2 - (f.h * S) / 2, f.w * S, f.h * S);
-  if (c.vignette) drawVignette(g, c.vignette, CW / 2 - (f.w * S) / 2, CH / 2 - (f.h * S) / 2, f.w * S, f.h * S);
+  const vg = vignetteAt(c, Math.max(0, Math.min(c.duration, t - c.start)));
+  if (vg) drawVignette(g, vg, CW / 2 - (f.w * S) / 2, CH / 2 - (f.h * S) / 2, f.w * S, f.h * S);
 }
 
 /** Colour adjustments → an SVG colour-matrix filter (same maths as the export), referenced as url(#id). */
@@ -223,9 +230,9 @@ export function colorFilter(a?: ColorAdjust | null, slot?: string): string {
 /** Curves → SVG feComponentTransfer tables (the same 256-entry LUT the export writes). */
 const curveFilters = new Map<string, string>();
 const toneSlots = new Map<string, { funcs: SVGElement[]; key: string }>();
-export function curvesFilter(cv?: Curves | null, wh?: Wheels | null, slot?: string): string {
-  if (toneNeutral(cv, wh)) return '';
-  const key = JSON.stringify([cv ?? null, wh ?? null]);
+export function curvesFilter(cv?: Curves | null, wh?: Wheels | null, slot?: string, table?: { r: number[]; g: number[]; b: number[] }): string {
+  if (!table && toneNeutral(cv, wh)) return '';
+  const key = table ? table.r.join(',') + table.g.join(',') + table.b.join(',') : JSON.stringify([cv ?? null, wh ?? null]);
   // Animated wheels: one filter per clip whose tables are rewritten when the values change
   if (slot) {
     let st = toneSlots.get(slot);
@@ -248,7 +255,7 @@ export function curvesFilter(cv?: Curves | null, wh?: Wheels | null, slot?: stri
       toneSlots.set(slot, st);
     }
     if (st.key !== key) {
-      const lut = curvesLut(cv ?? {}, wh ?? undefined);
+      const lut = table ?? curvesLut(cv ?? {}, wh ?? undefined);
       [lut.r, lut.g, lut.b].forEach((vals, i) => st!.funcs[i].setAttribute('tableValues', vals.join(' ')));
       st.key = key;
     }
@@ -307,7 +314,7 @@ function filterFor(c: Clip, t: number) {
   const parts: string[] = [];
   const cf = colorAnimated(c) ? colorFilter(colorAt(c, Math.max(0, Math.min(c.duration, t - c.start))), c.id) : colorFilter(c.color);
   if (cf) parts.push(cf);
-  const cv = wheelsAnimated(c) ? curvesFilter(c.curves, wheelsAt(c, Math.max(0, Math.min(c.duration, t - c.start))), c.id) : curvesFilter(c.curves, c.wheels);
+  const cv = toneAnimated(c) ? curvesFilter(null, null, c.id, toneTableAt(c, Math.max(0, Math.min(c.duration, t - c.start)))) : curvesFilter(c.curves, c.wheels);
   if (cv) parts.push(cv);
   if (c.correction && c.correction.exposure !== 1) parts.push(`brightness(${c.correction.exposure.toFixed(3)})`);
   const look = c.look ? LOOKS[c.look as LookPreset]?.css : '';
@@ -479,10 +486,11 @@ export function render(out: CanvasRenderingContext2D, e: Edl, t: number, playing
   if (!hidden.has('X1')) {
     for (const c of e.clips) {
       if (c.lane !== 'X1' || c.fx?.type !== 'adjust' || t < c.start || t >= clipEnd(c)) continue;
-      const cf = [colorAnimated(c) ? colorFilter(colorAt(c, t - c.start), c.id) : colorFilter(c.fx.color), wheelsAnimated(c) ? curvesFilter(c.fx.curves, wheelsAt(c, t - c.start), c.id) : curvesFilter(c.fx.curves, c.fx.wheels)].filter(Boolean).join(' ');
-      const g3 = gradeOf(c);
-      const lut3 = needs3d(g3) ? lut3dFor(g3) : null;
-      if (!cf && !vignetteOn(c.fx.vignette) && !lut3) continue;
+      const cf = [colorAnimated(c) ? colorFilter(colorAt(c, t - c.start), c.id) : colorFilter(c.fx.color), toneAnimated(c) ? curvesFilter(null, null, c.id, toneTableAt(c, t - c.start)) : curvesFilter(c.fx.curves, c.fx.wheels)].filter(Boolean).join(' ');
+      const ga = gradeAt(c, t - c.start);
+      const lut3 = needs3d(ga.gr) ? lut3dFor(ga.gr, ga.n) : null;
+      const vga = vignetteAt(c, t - c.start);
+      if (!cf && !vignetteOn(vga) && !lut3) continue;
       adjCanvas ??= document.createElement('canvas');
       if (adjCanvas.width !== CW || adjCanvas.height !== CH) Object.assign(adjCanvas, { width: CW, height: CH });
       const ag = adjCanvas.getContext('2d')!;
@@ -497,7 +505,7 @@ export function render(out: CanvasRenderingContext2D, e: Edl, t: number, playing
       }
       if (lut3) {
         lutOut ??= document.createElement('canvas');
-        const res = applyLut3d(layerCanvas!, CW, CH, lut3.key, lut3.data, BAKE_N, lutOut);
+        const res = applyLut3d(layerCanvas!, CW, CH, lut3.key, lut3.data, lut3.n, lutOut);
         if (res) {
           g.save();
           g.filter = 'none';
@@ -506,7 +514,7 @@ export function render(out: CanvasRenderingContext2D, e: Edl, t: number, playing
           g.restore();
         }
       }
-      if (c.fx.vignette) drawVignette(g, c.fx.vignette, 0, 0, CW, CH);
+      if (vga) drawVignette(g, vga, 0, 0, CW, CH);
     }
   }
   for (const c of v2) {

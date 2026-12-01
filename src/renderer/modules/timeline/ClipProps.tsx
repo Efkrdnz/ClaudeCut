@@ -5,11 +5,11 @@
  */
 import { useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { HSL_BANDS, hslNeutral, WHEEL_LABEL, wheelRgb, WHEELS, wheelsNeutral, type HslBand, type HslShift, type Wheel, type WheelId } from '@shared/lut';
+import { type Hsl, HSL_BANDS, hslNeutral, WHEEL_LABEL, wheelRgb, WHEELS, wheelsNeutral, type HslBand, type HslShift, type Wheel, type WheelId } from '@shared/lut';
 import { gradeOf, withGrade, type Grade } from '@shared/grade';
 import { api } from '../../lib/api';
 import { ChevronLeft, ChevronRight, Diamond, RotateCcw } from 'lucide-react';
-import { animated, FONTS, keyframeAt, keyframes, keyTimes, LABELS, propAt, resetProps, setEase, setProp, TEXT_DEFAULT, textStyleOf, toggleKeyframe, WHEEL_KEYS, wheelKeys, wheelsAnimated, wheelsAt, type Ease, type Prop, type TextStyle, type WheelKey } from '@shared/anim';
+import { animated, curvesAt, hslAt, setSnap, snapAnimated, snapAt, snapsOf, toggleSnap, vignetteAnimated, type SnapKind, FONTS, keyframeAt, keyframes, keyTimes, LABELS, propAt, resetProps, setEase, setProp, TEXT_DEFAULT, textStyleOf, toggleKeyframe, WHEEL_KEYS, wheelKeys, wheelsAnimated, wheelsAt, type Ease, type Prop, type TextStyle, type WheelKey } from '@shared/anim';
 import { cropOf, isCropped, pictureFit, setSpeed, updateClip, type Clip, type Edl } from '@shared/edl';
 import { startCrop, stopCrop, useCropUi } from '../../lib/fxUi';
 import { mediaSize } from './Preview';
@@ -31,6 +31,9 @@ const UNITS: Record<Prop, { min: number; max: number; step: number; show(v: numb
       return [k, { min: i.min, max: i.max, step: i.step, show: (v: number) => Math.round(v * i.scale * 10) / 10, read: (n: number) => n / i.scale, unit: i.unit }];
     }),
   ) as Record<ColorKey, { min: number; max: number; step: number; show(v: number): number; read(n: number): number; unit: string }>),
+  vig_amount: { min: -1, max: 1, step: 0.01, show: (v) => Math.round(v * 100), read: (n) => n / 100, unit: '' },
+  vig_size: { min: 0.2, max: 1.5, step: 0.01, show: (v) => Math.round(v * 100), read: (n) => n / 100, unit: '' },
+  vig_softness: { min: 0, max: 1, step: 0.01, show: (v) => Math.round(v * 100), read: (n) => n / 100, unit: '' },
   ...(Object.fromEntries(WHEEL_KEYS.map((k) => [k, { min: -1, max: 1, step: 0.01, show: (v: number) => Math.round(v * 100), read: (n: number) => n / 100, unit: '' }])) as Record<
     WheelKey,
     { min: number; max: number; step: number; show(v: number): number; read(n: number): number; unit: string }
@@ -611,11 +614,12 @@ export function CurvesSection({ ids }: { ids: string[] }) {
   const live = useEdl((s) => s.live)!;
   const [ch, setCh] = useState<CurveChannel>('master');
   const box = useRef<SVGSVGElement>(null);
+  const playhead = useEdl((s) => s.playhead);
   const first = live.clips.find((c) => ids.includes(c.id));
   if (!first) return null;
-  const cv = curvesOf(first) ?? {};
+  const cv = curvesAt(first, Math.max(0, Math.min(first.duration, playhead - first.start))) ?? {};
   const pts: [number, number][] = cv[ch]?.length ? cv[ch]! : [[0, 0], [1, 1]];
-  const all = (fn: (cv: Curves) => Curves) => (e: Edl) => ({ ...e, clips: e.clips.map((c) => (ids.includes(c.id) ? withCurves(c, fn(curvesOf(c) ?? {})) : c)) });
+  const all = (fn: (cv: Curves) => Curves) => snapEdit(ids, 'curves', playhead, fn);
   const setPts = (p: [number, number][]) => (x: Curves) => ({ ...x, [ch]: p.map(([a, b]) => [Math.round(a * 1000) / 1000, Math.round(b * 1000) / 1000] as [number, number]) });
   const S = 168;
   const toXY = (ev: { clientX: number; clientY: number }) => {
@@ -654,13 +658,19 @@ export function CurvesSection({ ids }: { ids: string[] }) {
   }).join(' ');
   return (
     <Section
-      title={`Curves${curvesNeutral(cv) ? '' : ' · on'}`}
+      title={`Curves${curvesNeutral(cv) && !snapAnimated(first, 'curves') ? '' : ' · on'}${snapAnimated(first, 'curves') ? ' · animated' : ''}`}
       right={
-        !curvesNeutral(cv) ? (
-          <button onClick={() => apply(all(() => ({})), 'Reset curves')} className="flex items-center gap-1 text-[11px] text-ink-3 hover:text-ink">
-            <RotateCcw size={11} /> Reset
-          </button>
-        ) : undefined
+        <span className="flex items-center gap-1">
+          {ids.length === 1 && <SnapKeys c={first} kind="curves" />}
+          {!curvesNeutral(cv) || snapAnimated(first, 'curves') ? (
+            <button
+              onClick={() => apply((e) => ({ ...e, clips: e.clips.map((c) => (ids.includes(c.id) ? withCurves({ ...c, snaps: { ...(c.snaps ?? {}), curves: undefined } }, undefined) : c)) }), 'Reset curves')}
+              className="flex items-center gap-1 text-[11px] text-ink-3 hover:text-ink"
+            >
+              <RotateCcw size={11} /> Reset
+            </button>
+          ) : null}
+        </span>
       }
     >
       <div className="flex gap-1">
@@ -743,14 +753,22 @@ export function VignetteSection({ ids }: { ids: string[] }) {
   );
   return (
     <Section
-      title={`Vignette${vignetteOn(v) ? ' · on' : ''}`}
+      title={`Vignette${vignetteOn(v) || vignetteAnimated(first) ? ' · on' : ''}${vignetteAnimated(first) ? ' · animated' : ''}`}
       right={
         <button onClick={() => apply(all((x) => (vignetteOn(x) ? undefined : VIGNETTE_DEFAULT)), vignetteOn(v) ? 'Remove vignette' : 'Add vignette')} className="text-[11px] text-ink-3 underline hover:text-ink" data-testid="vignette-toggle">
-          {vignetteOn(v) ? 'Remove' : 'Add'}
+          {vignetteOn(v) || vignetteAnimated(first) ? 'Remove' : 'Add'}
         </button>
       }
     >
-      {vignetteOn(v) && (
+      {(vignetteOn(v) || vignetteAnimated(first)) && ids.length === 1 && (
+        <>
+          <PropRow c={first} p="vig_amount" />
+          <PropRow c={first} p="vig_size" />
+          <PropRow c={first} p="vig_softness" />
+          <p className="text-[10px] text-ink-3">Positive darkens the edges, negative brightens them. ◆ keyframes it (e.g. close in on the subject).</p>
+        </>
+      )}
+      {vignetteOn(v) && ids.length > 1 && (
         <>
           {slider('amount', 'Amount', -1, 1)}
           {slider('size', 'Size', 0.2, 1.5)}
@@ -900,21 +918,29 @@ export function HslSection({ ids }: { ids: string[] }) {
   const live = useEdl((s) => s.live)!;
   const [band, setBand] = useState<HslBand>('red');
   const drag = useRef<HslShift | null>(null);
+  const playhead = useEdl((s) => s.playhead);
   const first = live.clips.find((c) => ids.includes(c.id));
   if (!first) return null;
-  const hsl = gradeOf(first).hsl ?? {};
+  const hsl = hslAt(first, Math.max(0, Math.min(first.duration, playhead - first.start))) ?? {};
   const cur = hsl[band] ?? { h: 0, s: 0, l: 0 };
-  const set = (v: HslShift) => (g: Grade) => ({ hsl: { ...(g.hsl ?? {}), [band]: v } });
+  const gradeEditH = (_ids: string[], fn: (h: Hsl) => Hsl) => snapEdit(ids, 'hsl', playhead, fn);
+  const set = (v: HslShift) => (h: Hsl) => ({ ...h, [band]: v });
   const info = HSL_BANDS.find((b) => b.id === band)!;
   return (
     <Section
-      title={`HSL${hslNeutral(hsl) ? '' : ' · on'}`}
+      title={`HSL${hslNeutral(hsl) && !snapAnimated(first, 'hsl') ? '' : ' · on'}${snapAnimated(first, 'hsl') ? ' · animated' : ''}`}
       right={
-        !hslNeutral(hsl) ? (
-          <button onClick={() => apply(gradeEdit(ids, () => ({ hsl: undefined })), 'Reset HSL')} className="flex items-center gap-1 text-[11px] text-ink-3 hover:text-ink">
-            <RotateCcw size={11} /> Reset
-          </button>
-        ) : undefined
+        <span className="flex items-center gap-1">
+          {ids.length === 1 && <SnapKeys c={first} kind="hsl" />}
+          {!hslNeutral(hsl) || snapAnimated(first, 'hsl') ? (
+            <button
+              onClick={() => apply((e) => ({ ...e, clips: e.clips.map((c) => (ids.includes(c.id) ? withGrade({ ...c, snaps: { ...(c.snaps ?? {}), hsl: undefined } }, { hsl: undefined }) : c)) }), 'Reset HSL')}
+              className="flex items-center gap-1 text-[11px] text-ink-3 hover:text-ink"
+            >
+              <RotateCcw size={11} /> Reset
+            </button>
+          ) : null}
+        </span>
       }
     >
       <div className="flex justify-between">
@@ -945,10 +971,10 @@ export function HslSection({ ids }: { ids: string[] }) {
             value={cur[k]}
             onChange={(e) => {
               drag.current = { ...cur, [k]: Number(e.target.value) };
-              preview(gradeEdit(ids, set(drag.current)));
+              preview(gradeEditH(ids, set(drag.current)));
             }}
-            onPointerUp={() => drag.current && apply(gradeEdit(ids, set(drag.current)), `HSL ${info.label}`)}
-            onDoubleClick={() => apply(gradeEdit(ids, set({ ...cur, [k]: 0 })), `HSL ${info.label}`)}
+            onPointerUp={() => drag.current && apply(gradeEditH(ids, set(drag.current)), `HSL ${info.label}`)}
+            onDoubleClick={() => apply(gradeEditH(ids, set({ ...cur, [k]: 0 })), `HSL ${info.label}`)}
             className="w-full accent-[var(--color-gold,#d4a72c)]"
             aria-label={`${info.label} ${k}`}
           />
@@ -1042,3 +1068,49 @@ export function LutSection({ ids }: { ids: string[] }) {
     </Section>
   );
 }
+
+/** ◀ ◆ ▶ for snapshot keyframes (curves / HSL) of one clip at the playhead. */
+function SnapKeys({ c, kind }: { c: Clip; kind: SnapKind }) {
+  const playhead = useEdl((s) => s.playhead);
+  const inside = playhead >= c.start - 1e-3 && playhead <= c.start + c.duration + 1e-3;
+  const rel = Math.max(0, Math.min(c.duration, playhead - c.start));
+  const on = !!snapAt(c, kind, rel);
+  const anim = snapAnimated(c, kind);
+  const times = snapsOf(c, kind).map((x) => c.start + x.t);
+  const prev = [...times].reverse().find((x) => x < playhead - 1e-3);
+  const next = times.find((x) => x > playhead + 1e-3);
+  const jump = (t?: number) => t != null && (setPlaying(false), setPlayhead(t));
+  return (
+    <span className="flex items-center">
+      <button onClick={() => jump(prev)} disabled={prev == null} className="text-ink-3 hover:text-ink disabled:opacity-20" title="Previous keyframe">
+        <ChevronLeft size={13} />
+      </button>
+      <button
+        disabled={!inside}
+        onClick={() => apply(edit(c.id, (x) => toggleSnap(x, kind, rel)), on ? 'Remove keyframe' : 'Add keyframe')}
+        className={cx('grid h-5 w-5 place-items-center rounded', on ? 'text-gold' : anim ? 'text-gold/60 hover:text-gold' : 'text-ink-3 hover:text-ink', !inside && 'opacity-30')}
+        title={on ? 'Remove the keyframe here' : `Keyframe the whole ${kind === 'hsl' ? 'HSL' : 'curves'} setting here, then change it elsewhere to animate`}
+        aria-label={`${kind} keyframe`}
+      >
+        <Diamond size={12} fill={on ? 'currentColor' : 'none'} />
+      </button>
+      <button onClick={() => jump(next)} disabled={next == null} className="text-ink-3 hover:text-ink disabled:opacity-20" title="Next keyframe">
+        <ChevronRight size={13} />
+      </button>
+    </span>
+  );
+}
+/** Edit curves / HSL on every id at the playhead: a snapshot when animated, otherwise the setting. */
+const snapEdit =
+  <K extends SnapKind>(ids: string[], kind: K, playhead: number, fn: (cur: K extends 'hsl' ? Hsl : Curves) => K extends 'hsl' ? Hsl : Curves) =>
+  (e: Edl) => ({
+    ...e,
+    clips: e.clips.map((c) => {
+      if (!ids.includes(c.id)) return c;
+      const rel = Math.max(0, Math.min(c.duration, playhead - c.start));
+      const cur = (kind === 'hsl' ? hslAt(c, rel) : curvesAt(c, rel)) ?? {};
+      const next = fn(cur as never);
+      if (snapAnimated(c, kind)) return setSnap(c, kind, rel, next as never);
+      return kind === 'hsl' ? withGrade(c, { hsl: hslNeutral(next as Hsl) ? undefined : (next as Hsl) }) : withCurves(c, next as Curves);
+    }),
+  });

@@ -13,11 +13,11 @@ import { clipEnd, cropOf, edlDuration, isCropped, normaliseEdl, pictureFit, spd,
 import { correctionToFfmpeg, LOOKS, type LookPreset } from '../../shared/audio';
 import { blinkRanges, POP_EXPR, type Fx } from '../../shared/fx';
 import { trackExpr, unionBox, type Track } from '../../shared/track';
-import { animated, baseValue, colorAnimated, colorAt, hasTransform, propExpr, wheelsAnimated, wheelsAt } from '../../shared/anim';
+import { animated, baseValue, colorAnimated, colorAt, hasTransform, hslAt, propExpr, snapAnimated, toneAnimated, toneTableAt, vignetteAnimated } from '../../shared/anim';
 import { audioWindow, dipColor, isDip, layerWindow, transOf } from '../../shared/transitions';
-import { bake3d, cube3d, parseCube, type CubeLut } from '../../shared/lut';
+import { bake3d, cube3d, HALD_LEVEL, HALD_N, haldBytes, parseCube, type CubeLut } from '../../shared/lut';
 import { gradeOf, needs3d } from '../../shared/grade';
-import { colorAffine, cube1d, toneNeutral, isNeutral, mixerPass, mixerPasses, vignetteOn, vignetteRadii, type Affine, type ColorAdjust, type Vignette } from '../../shared/color';
+import { colorAffine, cube1d, cubeFromTable, toneNeutral, VIGNETTE_DEFAULT, isNeutral, mixerPass, mixerPasses, vignetteOn, vignetteRadii, type Affine, type ColorAdjust, type Vignette } from '../../shared/color';
 
 const IMAGE = /\.(png|jpe?g|webp)$/i;
 
@@ -42,7 +42,7 @@ const f3 = (n: number) => n.toFixed(3);
 /** Build the ffmpeg arguments for an EDL. Exported for tests. */
 export function buildRender(e: Edl, opts: { assName: string; fontsDir: string; encoder: string[]; out: string; dims?: Map<string, { w: number; h: number }> }) {
   /** Extra files the graph reads (curve LUTs, colour keyframe commands), written next to it. */
-  const files: Record<string, string> = {};
+  const files: Record<string, string | Uint8Array> = {};
   let fileN = 0;
   const W = e.width;
   const H = e.height;
@@ -79,8 +79,7 @@ export function buildRender(e: Edl, opts: { assName: string; fontsDir: string; e
    * Colour filters for a clip (or adjustment layer): the colour transform (keyframed ones get a sendcmd file that
    * updates two mixer passes 15× a second), then curves through a 1D LUT. `o` = chain time of the clip start.
    */
-  const colorFilters = (c: Clip, o: number, tag: string, enable = ''): string[] => {
-    const out: string[] = [];
+  const colorFilters = (c: Clip, o: number, tag: string, enable: string, out: string[], span: number) => {
     const gr = gradeOf(c);
     const base = gr.color ?? {};
     const curves = gr.curves;
@@ -109,14 +108,14 @@ export function buildRender(e: Edl, opts: { assName: string; fontsDir: string; e
       const first = pass(colorAffine(colorAt(c, 0)));
       out.push('format=rgba', `sendcmd=f=${name}`, mixerPass(first.a, `${tag}a`) + en, `colorchannelmixer@${tag}b=rr=${first.k.toFixed(4)}:gg=${first.k.toFixed(4)}:bb=${first.k.toFixed(4)}${en}`);
     } else if (!isNeutral(base)) out.push('format=rgba', ...mixerPasses(colorAffine(base)).map((x) => mixerPass(x) + en));
-    if (wheelsAnimated(c)) {
-      // Keyframed wheels: a tone table every 1/10 s (identical ones shared), switched with timed commands
+    if (toneAnimated(c)) {
+      // Keyframed wheels / curves: a tone table every 1/10 s (identical ones shared), switched with timed commands
       const step = 0.1;
       const byContent = new Map<string, string>();
       const lines: string[] = [];
       let firstName = '';
       for (let t = 0; t <= c.duration + step / 2; t += step) {
-        const content = cube1d(curves ?? {}, wheelsAt(c, Math.min(t, c.duration)));
+        const content = cubeFromTable(toneTableAt(c, Math.min(t, c.duration)));
         let name = byContent.get(content);
         if (!name) {
           name = `tone_${fileN++}.cube`;
@@ -135,7 +134,8 @@ export function buildRender(e: Edl, opts: { assName: string; fontsDir: string; e
       out.push('format=rgba', `lut1d=file=${name}:interp=linear${en}`);
     }
     // HSL bands + imported LUT, baked into one 3D table (same table the preview uses)
-    if (needs3d(gr)) {
+    const hslAnim = snapAnimated(c, 'hsl');
+    if (needs3d(gr) || hslAnim) {
       let cube: CubeLut | null = null;
       if (gr.lut?.src) {
         try {
@@ -144,11 +144,43 @@ export function buildRender(e: Edl, opts: { assName: string; fontsDir: string; e
           cube = null; // missing/broken LUT file: HSL still applies
         }
       }
-      const name = `lut3d_${fileN++}.cube`;
-      files[name] = cube3d(bake3d({ hsl: gr.hsl, lut: cube, intensity: gr.lut?.intensity ?? 1 }));
-      out.push('format=rgba', `lut3d=file=${name}:interp=trilinear${en}`);
+      if (!hslAnim) {
+        const name = `lut3d_${fileN++}.cube`;
+        files[name] = cube3d(bake3d({ hsl: gr.hsl, lut: cube, intensity: gr.lut?.intensity ?? 1 }));
+        out.push('format=rgba', `lut3d=file=${name}:interp=trilinear${en}`);
+      } else {
+        // Keyframed HSL: a Hald CLUT per 1/10 s, streamed as a second input to haldclut (25³ like the preview)
+        const frames = Math.ceil(span / 0.1) + 2;
+        const one = HALD_LEVEL ** 3 * HALD_LEVEL ** 3 * 3;
+        const buf = new Uint8Array(frames * one);
+        for (let i = 0; i < frames; i++) {
+          const rel = Math.max(0, Math.min(c.duration, i * 0.1 - o));
+          buf.set(haldBytes(bake3d({ hsl: hslAt(c, rel), lut: cube, intensity: gr.lut?.intensity ?? 1 }, HALD_N)), i * one);
+        }
+        const name = `hald_${fileN++}.rgb`;
+        files[name] = buf;
+        const side = HALD_LEVEL ** 3;
+        inputs.push('-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', `${side}x${side}`, '-framerate', '10', '-i', name);
+        const m = n++;
+        graph.push(`${out.join(',')}[${tag}ha]`);
+        graph.push(`[${m}:v]format=rgb24[${tag}hc]`);
+        out.length = 0;
+        out.push(`[${tag}ha][${tag}hc]haldclut=interp=trilinear:shortest=0:repeatlast=1${en}`);
+      }
     }
-    return out;
+  };
+  /** A vignette mask that follows keyframes (rendered small each frame, scaled up). `o` = chain time of the clip start. */
+  const vignetteMaskAnimated = (c: Clip, o: number, w: number, h: number, total: number, label: string) => {
+    const mw = 480;
+    const mh = Math.max(2, Math.round((mw * h) / w / 2) * 2);
+    const A = propExpr(c, 'vig_amount', (v) => v, o, 'T');
+    const size = propExpr(c, 'vig_size', (v) => v, o, 'T');
+    const soft = propExpr(c, 'vig_softness', (v) => v, o, 'T');
+    const r0 = `max(0,(${size})-(${soft})*0.6)`;
+    const r1 = `max(${r0}+0.02,(${size})+(${soft})*0.6)`;
+    const sm = `clip((hypot((X-W/2)/(W/2),(Y-H/2)/(H/2))-${r0})/(${r1}-${r0}),0,1)`;
+    const col = `if(gt(${A},0),0,255)`;
+    return `color=c=black:s=${mw}x${mh}:r=30:d=${f3(total)},format=rgba,geq=r='${col}':g='${col}':b='${col}':a='255*abs(${A})*${sm}*${sm}*(3-2*${sm})',scale=${w}:${h}[${label}]`;
   };
   /** A still vignette mask (rendered once, then repeated) of w×h. */
   const vignetteMask = (v: Vignette, w: number, h: number, label: string) => {
@@ -178,7 +210,8 @@ export function buildRender(e: Edl, opts: { assName: string; fontsDir: string; e
     // Cropped pictures fit inside the frame; others cover it (see pictureFit). With a vignette on a moved layer,
     // scale to the exact size so the vignette mask fits it.
     const sd = opts.dims?.get(c.src!);
-    const vig = vignetteOn(c.vignette) ? c.vignette! : null;
+    const vigAnim = vignetteAnimated(c);
+    const vig = vignetteOn(c.vignette) || vigAnim ? (c.vignette ?? VIGNETTE_DEFAULT) : null;
     const exact = moved && vig && sd ? pictureFit(c, sd.w, sd.h, W, H) : null;
     const PW = exact ? Math.max(2, Math.round(exact.w / 2) * 2) : W;
     const PH = exact ? Math.max(2, Math.round(exact.h / 2) * 2) : H;
@@ -191,10 +224,10 @@ export function buildRender(e: Edl, opts: { assName: string; fontsDir: string; e
     const look = c.look ? LOOKS[c.look as LookPreset]?.ffmpeg : '';
     if (look) f.push(look);
     // Colour (static, or keyframed via timed commands), curves, vignette
-    f.push(...colorFilters(c, o, `c${k}`));
+    colorFilters(c, o, `c${k}`, '', f, o + c.duration + w.post);
     if (vig && (!moved || exact)) {
       graph.push(`${f.join(',')}[vg${k}a]`);
-      graph.push(vignetteMask(vig, PW, PH, `vg${k}m`));
+      graph.push(vigAnim ? vignetteMaskAnimated(c, o, PW, PH, o + c.duration + w.post + 0.5, `vg${k}m`) : vignetteMask(vig, PW, PH, `vg${k}m`));
       f.length = 0;
       f.push(`[vg${k}a][vg${k}m]overlay=0:0:format=auto:shortest=1`);
     }
@@ -288,13 +321,14 @@ export function buildRender(e: Edl, opts: { assName: string; fontsDir: string; e
     for (const [i, c] of e.clips.filter((x) => x.lane === 'X1' && x.fx?.type === 'adjust').entries()) {
       const fx = c.fx as { color: ColorAdjust; vignette?: Vignette };
       const en = `between(t,${f3(c.start)},${f3(clipEnd(c))})`;
-      const cf = colorFilters(c, c.start, `adj${i}`, en);
-      if (cf.length) {
-        graph.push(`[${last}]${cf.join(',')},format=yuv420p[adj${i}]`);
+      const cf: string[] = [`[${last}]null`];
+      colorFilters(c, c.start, `adj${i}`, en, cf, clipEnd(c));
+      if (cf.length > 1 || cf[0] !== `[${last}]null`) {
+        graph.push(`${cf.join(',')},format=yuv420p[adj${i}]`);
         last = `adj${i}`;
       }
-      if (vignetteOn(fx.vignette)) {
-        graph.push(vignetteMask(fx.vignette!, W, H, `adjv${i}m`));
+      if (vignetteOn(fx.vignette) || vignetteAnimated(c)) {
+        graph.push(vignetteAnimated(c) ? vignetteMaskAnimated(c, c.start, W, H, D + 0.5, `adjv${i}m`) : vignetteMask(fx.vignette!, W, H, `adjv${i}m`));
         graph.push(`[${last}][adjv${i}m]overlay=0:0:format=auto:shortest=1:enable='${en}'[adjv${i}]`);
         last = `adjv${i}`;
       }
