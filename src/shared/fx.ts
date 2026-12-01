@@ -18,10 +18,23 @@ export const ColorAdjustSchema = z
 const Pt = z.tuple([CN, CN]);
 export const CurvesSchema = z.object({ master: z.array(Pt), r: z.array(Pt), g: z.array(Pt), b: z.array(Pt) }).partial();
 export const VignetteSchema = z.object({ amount: CN, size: CN, softness: CN });
+const WheelSchema = z.object({ x: CN, y: CN, l: CN });
+export const WheelsSchema = z.object({ lift: WheelSchema, gamma: WheelSchema, gain: WheelSchema }).partial();
+const HslShiftSchema = z.object({ h: CN, s: CN, l: CN });
+export const HslSchema = z.object({ red: HslShiftSchema, orange: HslShiftSchema, yellow: HslShiftSchema, green: HslShiftSchema, aqua: HslShiftSchema, blue: HslShiftSchema, purple: HslShiftSchema, magenta: HslShiftSchema }).partial();
+export const LutRefSchema = z.object({ src: z.string(), name: z.string().optional(), intensity: CN });
 
 export const FxSchema = z.discriminatedUnion('type', [
   // Adjustment layer: colours everything below it while it's on the timeline
-  z.object({ type: z.literal('adjust'), color: ColorAdjustSchema, curves: CurvesSchema.optional(), vignette: VignetteSchema.optional() }),
+  z.object({
+    type: z.literal('adjust'),
+    color: ColorAdjustSchema,
+    curves: CurvesSchema.optional(),
+    vignette: VignetteSchema.optional(),
+    wheels: WheelsSchema.optional(),
+    hsl: HslSchema.optional(),
+    lut: LutRefSchema.optional(),
+  }),
   z.object({
     type: z.literal('sticker'),
     image: z.string(),

@@ -1,3 +1,4 @@
+import { wheelsFn, wheelsNeutral, type Wheels } from './lut';
 /**
  * Colour adjustments (CapCut-style "Adjust"): exposure, brightness, contrast, saturation, hue, temperature,
  * tint, fade. All of them combine into ONE affine colour transform (3×3 matrix + offset, in 0..1 sRGB), so the
@@ -139,6 +140,8 @@ export type CurveChannel = (typeof CURVE_CHANNELS)[number];
 
 const isIdentityCurve = (p?: [number, number][]) => !p || p.length < 2 || p.every(([x, y]) => Math.abs(x - y) < 1e-4);
 export const curvesNeutral = (c?: Curves | null) => !c || CURVE_CHANNELS.every((k) => isIdentityCurve(c[k]));
+/** Curves and wheels together form the per-channel tone table. */
+export const toneNeutral = (c?: Curves | null, w?: Wheels | null) => curvesNeutral(c) && wheelsNeutral(w);
 
 /** Monotone cubic (Fritsch–Carlson) through the points: no overshoot. Returns f(x) for x in 0..1. */
 export function curveFn(points?: [number, number][]): (x: number) => number {
@@ -185,18 +188,22 @@ export function curveFn(points?: [number, number][]): (x: number) => number {
 }
 
 export const LUT_N = 256;
-/** Per-channel lookup table (LUT_N entries each): master(channel(x)). Preview and export both use exactly these. */
-export function curvesLut(c: Curves): { r: number[]; g: number[]; b: number[] } {
+/**
+ * Per-channel tone table (LUT_N entries each): master curve(channel curve(wheels(x))). Preview and export both
+ * use exactly these.
+ */
+export function curvesLut(c: Curves, w?: Wheels): { r: number[]; g: number[]; b: number[] } {
   const M = curveFn(c.master);
-  const make = (ch?: [number, number][]) => {
+  const make = (ch: [number, number][] | undefined, i: number) => {
     const f = curveFn(ch);
-    return Array.from({ length: LUT_N }, (_, i) => Math.round(M(f(i / (LUT_N - 1))) * 1e5) / 1e5);
+    const lgg = wheelsFn(w, i);
+    return Array.from({ length: LUT_N }, (_, k) => Math.round(M(f(lgg(k / (LUT_N - 1)))) * 1e5) / 1e5);
   };
-  return { r: make(c.r), g: make(c.g), b: make(c.b) };
+  return { r: make(c.r, 0), g: make(c.g, 1), b: make(c.b, 2) };
 }
 /** .cube 1D LUT for ffmpeg's lut1d. */
-export function cube1d(c: Curves): string {
-  const l = curvesLut(c);
+export function cube1d(c: Curves, w?: Wheels): string {
+  const l = curvesLut(c, w);
   const lines = [`LUT_1D_SIZE ${LUT_N}`];
   for (let i = 0; i < LUT_N; i++) lines.push(`${l.r[i].toFixed(5)} ${l.g[i].toFixed(5)} ${l.b[i].toFixed(5)}`);
   return lines.join('\n') + '\n';

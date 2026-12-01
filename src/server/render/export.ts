@@ -15,7 +15,9 @@ import { blinkRanges, POP_EXPR, type Fx } from '../../shared/fx';
 import { trackExpr, unionBox, type Track } from '../../shared/track';
 import { animated, baseValue, colorAnimated, colorAt, hasTransform, propExpr } from '../../shared/anim';
 import { audioWindow, dipColor, isDip, layerWindow, transOf } from '../../shared/transitions';
-import { colorAffine, cube1d, curvesNeutral, isNeutral, mixerPass, mixerPasses, vignetteOn, vignetteRadii, type Affine, type ColorAdjust, type Vignette } from '../../shared/color';
+import { bake3d, cube3d, parseCube, type CubeLut } from '../../shared/lut';
+import { gradeOf, needs3d } from '../../shared/grade';
+import { colorAffine, cube1d, toneNeutral, isNeutral, mixerPass, mixerPasses, vignetteOn, vignetteRadii, type Affine, type ColorAdjust, type Vignette } from '../../shared/color';
 
 const IMAGE = /\.(png|jpe?g|webp)$/i;
 
@@ -79,8 +81,9 @@ export function buildRender(e: Edl, opts: { assName: string; fontsDir: string; e
    */
   const colorFilters = (c: Clip, o: number, tag: string, enable = ''): string[] => {
     const out: string[] = [];
-    const base = (c.fx?.type === 'adjust' ? c.fx.color : c.color) ?? {};
-    const curves = c.fx?.type === 'adjust' ? c.fx.curves : c.curves;
+    const gr = gradeOf(c);
+    const base = gr.color ?? {};
+    const curves = gr.curves;
     const en = enable ? `:enable='${enable}'` : '';
     if (colorAnimated(c)) {
       const step = 1 / 15;
@@ -106,10 +109,24 @@ export function buildRender(e: Edl, opts: { assName: string; fontsDir: string; e
       const first = pass(colorAffine(colorAt(c, 0)));
       out.push('format=rgba', `sendcmd=f=${name}`, mixerPass(first.a, `${tag}a`) + en, `colorchannelmixer@${tag}b=rr=${first.k.toFixed(4)}:gg=${first.k.toFixed(4)}:bb=${first.k.toFixed(4)}${en}`);
     } else if (!isNeutral(base)) out.push('format=rgba', ...mixerPasses(colorAffine(base)).map((x) => mixerPass(x) + en));
-    if (!curvesNeutral(curves)) {
+    if (!toneNeutral(curves, gr.wheels)) {
       const name = `curves_${fileN++}.cube`;
-      files[name] = cube1d(curves!);
+      files[name] = cube1d(curves ?? {}, gr.wheels);
       out.push('format=rgba', `lut1d=file=${name}:interp=linear${en}`);
+    }
+    // HSL bands + imported LUT, baked into one 3D table (same table the preview uses)
+    if (needs3d(gr)) {
+      let cube: CubeLut | null = null;
+      if (gr.lut?.src) {
+        try {
+          cube = parseCube(fs.readFileSync(mediaPath(gr.lut.src), 'utf8'));
+        } catch {
+          cube = null; // missing/broken LUT file: HSL still applies
+        }
+      }
+      const name = `lut3d_${fileN++}.cube`;
+      files[name] = cube3d(bake3d({ hsl: gr.hsl, lut: cube, intensity: gr.lut?.intensity ?? 1 }));
+      out.push('format=rgba', `lut3d=file=${name}:interp=trilinear${en}`);
     }
     return out;
   };

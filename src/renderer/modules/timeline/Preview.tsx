@@ -13,7 +13,10 @@ import { blinkOn, cameraAt, counterValue, floatAlpha, floatDy, popScale } from '
 import { trackAt, unionBox } from '@shared/track';
 import { colorAnimated, colorAt, fadeAt, propAt, textStyleOf, transformAt, type TextStyle } from '@shared/anim';
 import { audioLayersAt, laneLayersAt, transLook } from '@shared/transitions';
-import { colorAffine, curvesLut, curvesNeutral, isNeutral, svgMatrix, vignetteOn, vignetteRadii, type ColorAdjust, type Curves, type Vignette } from '@shared/color';
+import { colorAffine, curvesLut, toneNeutral, isNeutral, svgMatrix, vignetteOn, vignetteRadii, type ColorAdjust, type Curves, type Vignette } from '@shared/color';
+import { bake3d, BAKE_N, parseCube, type CubeLut, type Wheels } from '@shared/lut';
+import { gradeOf, lut3dKey, needs3d, type Grade } from '@shared/grade';
+import { applyLut3d } from '../../lib/glLut';
 import { apply, preview, setPlayhead, setPlaying, useEdl } from '../../lib/edlStore';
 import { setProp, type Prop } from '@shared/anim';
 import { updateClip } from '@shared/edl';
@@ -96,9 +99,64 @@ function drawCover(g: CanvasRenderingContext2D, src: CanvasImageSource, sw: numb
   g.drawImage(src, box.x + (box.w - w) / 2, box.y + (box.h - h) / 2, w, h);
 }
 
+// ── 3D LUT stage (HSL bands, imported .cube) ──
+const cubes = new Map<string, CubeLut | 'loading' | 'error'>();
+const baked = new Map<string, Float32Array>();
+let lutOut: HTMLCanvasElement | null = null;
+let lutIn: HTMLCanvasElement | null = null;
+/** The baked 3D table for a grade, or null while its .cube file is still loading. */
+function lut3dFor(gr: Grade): { key: string; data: Float32Array } | null {
+  let cube: CubeLut | null = null;
+  if (gr.lut?.src) {
+    const st = cubes.get(gr.lut.src);
+    if (!st) {
+      cubes.set(gr.lut.src, 'loading');
+      fetch(gr.lut.src)
+        .then((r) => r.text())
+        .then((txt) => cubes.set(gr.lut!.src, parseCube(txt)))
+        .catch(() => cubes.set(gr.lut!.src, 'error'));
+      return null;
+    }
+    if (st === 'loading') return null;
+    if (st !== 'error') cube = st;
+  }
+  const key = lut3dKey(gr);
+  let data = baked.get(key);
+  if (!data) {
+    data = bake3d({ hsl: gr.hsl, lut: cube, intensity: gr.lut?.intensity ?? 1 });
+    if (baked.size > 24) baked.delete(baked.keys().next().value!);
+    baked.set(key, data);
+  }
+  return { key, data };
+}
+
 /** A clip's picture, centred in the frame: cropped (fits) or not (covers); in crop mode the whole source at a frozen scale. */
-function drawPicture(g: CanvasRenderingContext2D, c: Clip, src: CanvasImageSource, sw: number, sh: number, e: Edl) {
+function drawPicture(g: CanvasRenderingContext2D, c: Clip, src: CanvasImageSource, sw: number, sh: number, e: Edl, t = 0) {
   if (!sw || !sh) return;
+  // HSL / imported LUT: grade the frame first (colour + tone via the canvas filter, then the 3D LUT on the GPU)
+  const gr = gradeOf(c);
+  const lut3 = needs3d(gr) && useCropUi.getState().id !== c.id ? lut3dFor(gr) : null;
+  if (lut3) {
+    const k = Math.min(1, 1280 / sw);
+    const w = Math.max(2, Math.round(sw * k));
+    const h = Math.max(2, Math.round(sh * k));
+    lutIn ??= document.createElement('canvas');
+    if (lutIn.width !== w || lutIn.height !== h) Object.assign(lutIn, { width: w, height: h });
+    const ig = lutIn.getContext('2d')!;
+    ig.filter = filterFor(c, t);
+    ig.clearRect(0, 0, w, h);
+    ig.drawImage(src, 0, 0, w, h);
+    ig.filter = 'none';
+    lutOut ??= document.createElement('canvas');
+    const res = applyLut3d(lutIn, w, h, lut3.key, lut3.data, BAKE_N, lutOut);
+    if (res) {
+      const prev = g.filter;
+      g.filter = 'none';
+      drawPicture(g, { ...c, hsl: undefined, lut: undefined }, res, w, h, e, t);
+      g.filter = prev;
+      return;
+    }
+  }
   const cr = useCropUi.getState();
   if (cr.id === c.id) {
     const k = cr.kv * S;
@@ -164,9 +222,9 @@ export function colorFilter(a?: ColorAdjust | null, slot?: string): string {
 
 /** Curves → SVG feComponentTransfer tables (the same 256-entry LUT the export writes). */
 const curveFilters = new Map<string, string>();
-export function curvesFilter(cv?: Curves | null): string {
-  if (curvesNeutral(cv)) return '';
-  const key = JSON.stringify(cv);
+export function curvesFilter(cv?: Curves | null, wh?: Wheels | null): string {
+  if (toneNeutral(cv, wh)) return '';
+  const key = JSON.stringify([cv ?? null, wh ?? null]);
   let id = curveFilters.get(key);
   if (!id) {
     colorFilter({ brightness: 0.0001 });
@@ -176,7 +234,7 @@ export function curvesFilter(cv?: Curves | null): string {
     f.setAttribute('id', id);
     f.setAttribute('color-interpolation-filters', 'sRGB');
     const ct = document.createElementNS(NS, 'feComponentTransfer');
-    const lut = curvesLut(cv!);
+    const lut = curvesLut(cv ?? {}, wh ?? undefined);
     for (const [tag, vals] of [
       ['feFuncR', lut.r],
       ['feFuncG', lut.g],
@@ -220,7 +278,7 @@ function filterFor(c: Clip, t: number) {
   const parts: string[] = [];
   const cf = colorAnimated(c) ? colorFilter(colorAt(c, Math.max(0, Math.min(c.duration, t - c.start))), c.id) : colorFilter(c.color);
   if (cf) parts.push(cf);
-  const cv = curvesFilter(c.curves);
+  const cv = curvesFilter(c.curves, c.wheels);
   if (cv) parts.push(cv);
   if (c.correction && c.correction.exposure !== 1) parts.push(`brightness(${c.correction.exposure.toFixed(3)})`);
   const look = c.look ? LOOKS[c.look as LookPreset]?.css : '';
@@ -356,12 +414,12 @@ export function render(out: CanvasRenderingContext2D, e: Edl, t: number, playing
     }
     if (IMAGE.test(c.src)) {
       const im = imageFor(c.src);
-      if (im.complete) box ? drawCover(g, im, im.naturalWidth, im.naturalHeight, c.punchIn ?? 1, box) : drawPicture(g, c, im, im.naturalWidth, im.naturalHeight, e);
+      if (im.complete) box ? drawCover(g, im, im.naturalWidth, im.naturalHeight, c.punchIn ?? 1, box) : drawPicture(g, c, im, im.naturalWidth, im.naturalHeight, e, t);
     } else {
       const v = videoFor(c.src, slot);
       usedVideos.add(slot ? `${c.src}#${slot}` : c.src);
       sync(v, c, t, playing);
-      if (v.readyState >= 2) box ? drawCover(g, v, v.videoWidth, v.videoHeight, c.punchIn ?? 1, box) : drawPicture(g, c, v, v.videoWidth, v.videoHeight, e);
+      if (v.readyState >= 2) box ? drawCover(g, v, v.videoWidth, v.videoHeight, c.punchIn ?? 1, box) : drawPicture(g, c, v, v.videoWidth, v.videoHeight, e, t);
     }
     g.restore();
   };
@@ -392,8 +450,10 @@ export function render(out: CanvasRenderingContext2D, e: Edl, t: number, playing
   if (!hidden.has('X1')) {
     for (const c of e.clips) {
       if (c.lane !== 'X1' || c.fx?.type !== 'adjust' || t < c.start || t >= clipEnd(c)) continue;
-      const cf = [colorAnimated(c) ? colorFilter(colorAt(c, t - c.start), c.id) : colorFilter(c.fx.color), curvesFilter(c.fx.curves)].filter(Boolean).join(' ');
-      if (!cf && !vignetteOn(c.fx.vignette)) continue;
+      const cf = [colorAnimated(c) ? colorFilter(colorAt(c, t - c.start), c.id) : colorFilter(c.fx.color), curvesFilter(c.fx.curves, c.fx.wheels)].filter(Boolean).join(' ');
+      const g3 = gradeOf(c);
+      const lut3 = needs3d(g3) ? lut3dFor(g3) : null;
+      if (!cf && !vignetteOn(c.fx.vignette) && !lut3) continue;
       adjCanvas ??= document.createElement('canvas');
       if (adjCanvas.width !== CW || adjCanvas.height !== CH) Object.assign(adjCanvas, { width: CW, height: CH });
       const ag = adjCanvas.getContext('2d')!;
@@ -405,6 +465,17 @@ export function render(out: CanvasRenderingContext2D, e: Edl, t: number, playing
         g.globalCompositeOperation = 'copy';
         g.drawImage(adjCanvas, 0, 0);
         g.restore();
+      }
+      if (lut3) {
+        lutOut ??= document.createElement('canvas');
+        const res = applyLut3d(layerCanvas!, CW, CH, lut3.key, lut3.data, BAKE_N, lutOut);
+        if (res) {
+          g.save();
+          g.filter = 'none';
+          g.globalCompositeOperation = 'copy';
+          g.drawImage(res, 0, 0);
+          g.restore();
+        }
       }
       if (c.fx.vignette) drawVignette(g, c.fx.vignette, 0, 0, CW, CH);
     }

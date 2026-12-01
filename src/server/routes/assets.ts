@@ -11,8 +11,9 @@ import { mediaPath } from '../media/paths';
 import { peaks } from '../media/peaks';
 import { mediaUrl } from '../swipe/repo';
 import type { Asset, AssetKind } from '../../shared/types';
+import { parseCube } from '../../shared/lut';
 
-const KINDS = ['broll', 'screen', 'music', 'sfx', 'image', 'take'] as const;
+const KINDS = ['broll', 'screen', 'music', 'sfx', 'image', 'take', 'lut'] as const;
 
 export function rowToAsset(r: any): Asset {
   const m = JSON.parse(r.meta_json || '{}');
@@ -60,6 +61,7 @@ export async function assetRoutes(app: FastifyInstance) {
     if (!part) return reply.code(400).send({ error: 'No file' });
     const ext = path.extname(part.filename).toLowerCase();
     let kind = ((part.fields.kind as any)?.value as AssetKind) || null;
+    if (ext === '.cube') kind = 'lut';
     if (!kind || !KINDS.includes(kind)) {
       kind = ['.mp3', '.wav', '.m4a', '.aac', '.ogg', '.flac'].includes(ext) ? 'music' : ['.png', '.jpg', '.jpeg', '.webp'].includes(ext) ? 'image' : 'broll';
     }
@@ -68,7 +70,18 @@ export async function assetRoutes(app: FastifyInstance) {
     fs.mkdirSync(dir, { recursive: true });
     const dest = path.join(dir, `${id}${ext || '.bin'}`);
     await pipeline(part.file, fs.createWriteStream(dest));
-    const meta = { name: path.parse(part.filename).name, ...(await describe(dest, kind)) };
+    let lutInfo: Record<string, unknown> = {};
+    if (kind === 'lut') {
+      // Check it parses before keeping it
+      try {
+        const l = parseCube(fs.readFileSync(dest, 'utf8'));
+        lutInfo = { lut: `${l.kind.toUpperCase()} ${l.size}${l.kind === '3d' ? '³' : ''}`, ...(l.title ? { title: l.title } : {}) };
+      } catch (e) {
+        fs.rmSync(dest, { force: true });
+        return reply.code(400).send({ error: `That .cube file can’t be used: ${(e as Error).message}` });
+      }
+    }
+    const meta = { name: path.parse(part.filename).name, ...lutInfo, ...(kind === 'lut' ? {} : await describe(dest, kind)) };
     db.prepare('INSERT INTO assets (id,path,kind,meta_json) VALUES (?,?,?,?)').run(id, dest, kind, JSON.stringify(meta));
     return rowToAsset(db.prepare('SELECT * FROM assets WHERE id=?').get(id));
   });

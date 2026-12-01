@@ -4,6 +4,10 @@
  * When a property is animated, changing it at the playhead adds/updates a keyframe there.
  */
 import { useRef, useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { HSL_BANDS, hslNeutral, WHEEL_LABEL, wheelRgb, WHEELS, wheelsNeutral, type HslBand, type HslShift, type Wheel, type WheelId } from '@shared/lut';
+import { gradeOf, withGrade, type Grade } from '@shared/grade';
+import { api } from '../../lib/api';
 import { ChevronLeft, ChevronRight, Diamond, RotateCcw } from 'lucide-react';
 import { animated, FONTS, keyframeAt, keyframes, keyTimes, LABELS, propAt, resetProps, setEase, setProp, TEXT_DEFAULT, textStyleOf, toggleKeyframe, type Ease, type Prop, type TextStyle } from '@shared/anim';
 import { cropOf, isCropped, pictureFit, setSpeed, updateClip, type Clip, type Edl } from '@shared/edl';
@@ -12,7 +16,7 @@ import { mediaSize } from './Preview';
 import { prevOnLane, TRANSITIONS, type TransType } from '@shared/transitions';
 import { COLOR_INFO, COLOR_KEYS, COLOR_PRESETS, CURVE_CHANNELS, CURVE_PRESETS, curveFn, curvesNeutral, isNeutral, VIGNETTE_DEFAULT, vignetteOn, type ColorAdjust, type ColorKey, type CurveChannel, type Curves, type Vignette } from '@shared/color';
 import { apply, preview, setPlayhead, setPlaying, useEdl } from '../../lib/edlStore';
-import { cx } from '../../ui';
+import { Button, cx } from '../../ui';
 
 const UNITS: Record<Prop, { min: number; max: number; step: number; show(v: number): number; read(n: number): number; unit: string }> = {
   x: { min: -1, max: 1, step: 0.001, show: (v) => Math.round(v * 1000) / 10, read: (n) => n / 100, unit: '%' },
@@ -750,6 +754,249 @@ export function VignetteSection({ ids }: { ids: string[] }) {
           <p className="text-[10px] text-ink-3">Positive darkens the edges, negative brightens them.</p>
         </>
       )}
+    </Section>
+  );
+}
+
+// ── Colour wheels / HSL / LUT ────────────────────────────────────────────────
+/** Edit a grade field on every id (live while dragging, one undo step on release). */
+const gradeEdit = (ids: string[], fn: (g: Grade) => Partial<Grade>) => (e: Edl) => ({ ...e, clips: e.clips.map((c) => (ids.includes(c.id) ? withGrade(c, fn(gradeOf(c))) : c)) });
+
+function WheelPad({ w, label, onLive, onCommit }: { w: Wheel; label: string; onLive(w: Wheel): void; onCommit(w: Wheel): void }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const R = 42;
+  const drag = (ev: React.PointerEvent) => {
+    ev.preventDefault();
+    const box = ref.current!.getBoundingClientRect();
+    const at = (m: { clientX: number; clientY: number }, fine: boolean) => {
+      let x = (m.clientX - box.left - box.width / 2) / R;
+      let y = (m.clientY - box.top - box.height / 2) / R;
+      if (fine) (x *= 0.3), (y *= 0.3);
+      const d = Math.hypot(x, y);
+      if (d > 1) (x /= d), (y /= d);
+      return { ...w, x: Math.round(x * 1000) / 1000, y: Math.round(y * 1000) / 1000 };
+    };
+    let cur = at(ev, ev.shiftKey);
+    onLive(cur);
+    const move = (m: PointerEvent) => onLive((cur = at(m, m.shiftKey)));
+    const up = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      onCommit(cur);
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+  };
+  const [lr, lg, lb] = wheelRgb({ ...w, l: 0 });
+  return (
+    <div className="flex flex-col items-center gap-1" data-testid={`wheel-${label}`}>
+      <span className="text-[11px] text-ink-2">{label}</span>
+      <div
+        ref={ref}
+        onPointerDown={drag}
+        onDoubleClick={() => onCommit({ x: 0, y: 0, l: w.l })}
+        className="relative cursor-crosshair touch-none rounded-full border border-line"
+        style={{ width: R * 2, height: R * 2, background: 'radial-gradient(circle, #777 0%, transparent 70%), conic-gradient(from 0deg, #ff3b30, #ffcc00, #34c759, #32ade6, #007aff, #af52de, #ff3b30)' }}
+        title="Drag the dot to tint; Shift for fine moves; double-click to reset"
+      >
+        <span
+          className="pointer-events-none absolute h-3 w-3 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white shadow"
+          style={{ left: R + w.x * R, top: R + w.y * R, background: `rgb(${[lr, lg, lb].map((v) => Math.round(128 + v * 100)).join(',')})` }}
+        />
+      </div>
+      <input
+        type="range"
+        min={-1}
+        max={1}
+        step={0.01}
+        value={w.l}
+        onChange={(e) => onLive({ ...w, l: Number(e.target.value) })}
+        onPointerUp={(e) => onCommit({ ...w, l: Number((e.target as HTMLInputElement).value) })}
+        onDoubleClick={() => onCommit({ ...w, l: 0 })}
+        className="w-[84px] accent-[var(--color-gold,#d4a72c)]"
+        aria-label={`${label} brightness`}
+        title="Brightness of this range (double-click to reset)"
+      />
+    </div>
+  );
+}
+
+export function WheelsSection({ ids }: { ids: string[] }) {
+  const live = useEdl((s) => s.live)!;
+  const first = live.clips.find((c) => ids.includes(c.id));
+  if (!first) return null;
+  const wh = gradeOf(first).wheels ?? {};
+  const set = (k: WheelId, w: Wheel) => (g: Grade) => ({ wheels: { ...(g.wheels ?? {}), [k]: w } });
+  return (
+    <Section
+      title={`Colour wheels${wheelsNeutral(wh) ? '' : ' · on'}`}
+      right={
+        !wheelsNeutral(wh) ? (
+          <button onClick={() => apply(gradeEdit(ids, () => ({ wheels: undefined })), 'Reset wheels')} className="flex items-center gap-1 text-[11px] text-ink-3 hover:text-ink">
+            <RotateCcw size={11} /> Reset
+          </button>
+        ) : undefined
+      }
+    >
+      <div className="flex justify-between">
+        {WHEELS.map((k) => (
+          <WheelPad
+            key={k}
+            label={WHEEL_LABEL[k]}
+            w={wh[k] ?? { x: 0, y: 0, l: 0 }}
+            onLive={(w) => preview(gradeEdit(ids, set(k, w)))}
+            onCommit={(w) => apply(gradeEdit(ids, set(k, w)), `${WHEEL_LABEL[k]} wheel`)}
+          />
+        ))}
+      </div>
+      <p className="text-[10px] text-ink-3">Shadows (lift), midtones (gamma) and highlights (gain): drag a dot towards a colour to tint that range.</p>
+    </Section>
+  );
+}
+
+export function HslSection({ ids }: { ids: string[] }) {
+  const live = useEdl((s) => s.live)!;
+  const [band, setBand] = useState<HslBand>('red');
+  const drag = useRef<HslShift | null>(null);
+  const first = live.clips.find((c) => ids.includes(c.id));
+  if (!first) return null;
+  const hsl = gradeOf(first).hsl ?? {};
+  const cur = hsl[band] ?? { h: 0, s: 0, l: 0 };
+  const set = (v: HslShift) => (g: Grade) => ({ hsl: { ...(g.hsl ?? {}), [band]: v } });
+  const info = HSL_BANDS.find((b) => b.id === band)!;
+  return (
+    <Section
+      title={`HSL${hslNeutral(hsl) ? '' : ' · on'}`}
+      right={
+        !hslNeutral(hsl) ? (
+          <button onClick={() => apply(gradeEdit(ids, () => ({ hsl: undefined })), 'Reset HSL')} className="flex items-center gap-1 text-[11px] text-ink-3 hover:text-ink">
+            <RotateCcw size={11} /> Reset
+          </button>
+        ) : undefined
+      }
+    >
+      <div className="flex justify-between">
+        {HSL_BANDS.map((b) => {
+          const on = !!hsl[b.id] && (hsl[b.id]!.h || hsl[b.id]!.s || hsl[b.id]!.l);
+          return (
+            <button
+              key={b.id}
+              onClick={() => setBand(b.id)}
+              title={b.label}
+              className={cx('relative h-6 w-6 rounded-full border-2', band === b.id ? 'border-white' : 'border-transparent')}
+              style={{ background: b.swatch }}
+              data-testid={`hsl-${b.id}`}
+            >
+              {on ? <span className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-white" /> : null}
+            </button>
+          );
+        })}
+      </div>
+      {(['h', 's', 'l'] as const).map((k) => (
+        <label key={k} className="grid grid-cols-[70px_1fr_36px] items-center gap-1.5 text-[12px] text-ink-2">
+          {info.label} {k === 'h' ? 'hue' : k === 's' ? 'sat.' : 'light'}
+          <input
+            type="range"
+            min={-1}
+            max={1}
+            step={0.01}
+            value={cur[k]}
+            onChange={(e) => {
+              drag.current = { ...cur, [k]: Number(e.target.value) };
+              preview(gradeEdit(ids, set(drag.current)));
+            }}
+            onPointerUp={() => drag.current && apply(gradeEdit(ids, set(drag.current)), `HSL ${info.label}`)}
+            onDoubleClick={() => apply(gradeEdit(ids, set({ ...cur, [k]: 0 })), `HSL ${info.label}`)}
+            className="w-full accent-[var(--color-gold,#d4a72c)]"
+            aria-label={`${info.label} ${k}`}
+          />
+          <span className="text-right font-mono text-[11px]">{Math.round(cur[k] * 100)}</span>
+        </label>
+      ))}
+      <p className="text-[10px] text-ink-3">Change one colour only: e.g. make the greens deeper, turn the sky more teal.</p>
+    </Section>
+  );
+}
+
+export function LutSection({ ids }: { ids: string[] }) {
+  const live = useEdl((s) => s.live)!;
+  const qc = useQueryClient();
+  const luts = useQuery({ queryKey: ['assets', 'lut'], queryFn: () => api.assets('lut') });
+  const file = useRef<HTMLInputElement>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const drag = useRef<number | null>(null);
+  const first = live.clips.find((c) => ids.includes(c.id));
+  if (!first) return null;
+  const cur = gradeOf(first).lut;
+  const pick = (src: string | null, name?: string) =>
+    apply(gradeEdit(ids, (g) => ({ lut: src ? { src, name, intensity: g.lut?.intensity ?? 1 } : undefined })), src ? `LUT: ${name}` : 'Remove LUT');
+  const importLut = async (f: File) => {
+    setErr(null);
+    try {
+      const a = await api.uploadAsset(f, 'lut');
+      await qc.invalidateQueries({ queryKey: ['assets', 'lut'] });
+      pick(a.url, a.name);
+    } catch (e) {
+      setErr((e as Error).message);
+    }
+  };
+  return (
+    <Section title={`LUT${cur ? ` · ${cur.name ?? 'on'}` : ''}`}>
+      <div className="flex gap-1.5">
+        <select
+          value={cur?.src ?? ''}
+          onChange={(e) => {
+            const a = luts.data?.find((x) => x.url === e.target.value);
+            pick(e.target.value || null, a?.name);
+          }}
+          className="field h-7 flex-1 px-1 text-[12px]"
+          aria-label="LUT"
+        >
+          <option value="">None</option>
+          {luts.data?.map((a) => (
+            <option key={a.id} value={a.url}>
+              {a.name}
+            </option>
+          ))}
+        </select>
+        <Button size="sm" onClick={() => file.current?.click()}>
+          Import .cube
+        </Button>
+        <input
+          ref={file}
+          type="file"
+          accept=".cube"
+          className="hidden"
+          data-testid="lut-input"
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            e.target.value = '';
+            if (f) importLut(f);
+          }}
+        />
+      </div>
+      {cur && (
+        <label className="grid grid-cols-[70px_1fr_36px] items-center gap-1.5 text-[12px] text-ink-2">
+          Intensity
+          <input
+            type="range"
+            min={0}
+            max={1}
+            step={0.01}
+            value={cur.intensity}
+            onChange={(e) => {
+              drag.current = Number(e.target.value);
+              preview(gradeEdit(ids, (g) => ({ lut: g.lut ? { ...g.lut, intensity: drag.current! } : undefined })));
+            }}
+            onPointerUp={() => drag.current != null && apply(gradeEdit(ids, (g) => ({ lut: g.lut ? { ...g.lut, intensity: drag.current! } : undefined })), 'LUT intensity')}
+            className="w-full accent-[var(--color-gold,#d4a72c)]"
+            aria-label="LUT intensity"
+          />
+          <span className="text-right font-mono text-[11px]">{Math.round(cur.intensity * 100)}</span>
+        </label>
+      )}
+      {err && <p className="text-[11px] text-rec">{err}</p>}
+      <p className="text-[10px] text-ink-3">Any .cube LUT (1D or 3D), e.g. camera log-to-Rec.709 or film looks. Applied after the other colour settings.</p>
     </Section>
   );
 }

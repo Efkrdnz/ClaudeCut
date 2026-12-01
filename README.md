@@ -249,6 +249,9 @@ Drag the bar above the toolbar to make the timeline taller or shorter.
 - **Matching:** every adjustment combines into one colour transform, applied the same way in the preview and the export.
 - **Keyframes:** every colour slider has a ◆ button like the transform controls, so colour can change over a shot (e.g. fade to black & white, warm up). The export updates the colour 15 times a second to follow the keyframes.
 - **Curves:** RGB, R, G and B curves. Click to add a point, drag to bend, double-click to remove. Presets: S-curve, Soft, Matte, Lift mids, Teal & orange. The curve is a monotone spline (no overshoot), sampled into the same 256-step table for the preview and for the export (a 1D LUT).
+- **Colour wheels:** Shadows (lift), Midtones (gamma) and Highlights (gain). Drag the dot towards a colour to tint that range (Shift for fine moves), use the slider for its brightness, double-click to reset. They work channel by channel, so they fold into the same 256-step table as the curves.
+- **HSL:** eight colour bands (red, orange, yellow, green, aqua, blue, purple, magenta), each with hue, saturation and lightness. Greys are left alone.
+- **LUTs:** import any `.cube` file (1D or 3D, e.g. log-to-Rec.709 or film looks) in Inspector → LUT, and set its intensity. Files are checked on import. HSL and the LUT are baked into one 33³ table: the preview applies it with WebGL (trilinear), the export with ffmpeg `lut3d` (trilinear).
 - **Vignette:** amount (dark or light edges), size and softness. It's elliptical with a smooth falloff, and the export renders the same mask.
 - **Adjustment layer:** **Adjust** in the toolbar adds one on X1. It colours everything underneath for as long as it's on the timeline.
 

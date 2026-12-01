@@ -6,7 +6,7 @@ import type { Asset, AssetKind } from '@shared/types';
 import { api } from '../../lib/api';
 import { apply, useEdl } from '../../lib/edlStore';
 import { Button, cx } from '../../ui';
-import { AudioSection, ColorSection, CropSection, CurvesSection, VignetteSection, SpeedSection, TextSection, TransformSection, TransitionSection } from './ClipProps';
+import { AudioSection, ColorSection, CropSection, CurvesSection, HslSection, LutSection, VignetteSection, WheelsSection, SpeedSection, TextSection, TransformSection, TransitionSection } from './ClipProps';
 
 type PanelTab = 'decisions' | 'media' | 'inspector';
 
@@ -331,7 +331,10 @@ function Inspector() {
         {pics.length > 0 && (
           <>
             <ColorSection ids={pics.map((x) => x.id)} />
+            <WheelsSection ids={pics.map((x) => x.id)} />
             <CurvesSection ids={pics.map((x) => x.id)} />
+            <HslSection ids={pics.map((x) => x.id)} />
+            <LutSection ids={pics.map((x) => x.id)} />
             <VignetteSection ids={pics.map((x) => x.id)} />
           </>
         )}
@@ -375,7 +378,10 @@ function Inspector() {
       {(((c.lane === 'V1' || c.lane === 'V2') && c.src) || c.fx?.type === 'adjust') && (
         <>
           <ColorSection ids={[c.id]} />
+          <WheelsSection ids={[c.id]} />
           <CurvesSection ids={[c.id]} />
+          <HslSection ids={[c.id]} />
+          <LutSection ids={[c.id]} />
           <VignetteSection ids={[c.id]} />
         </>
       )}

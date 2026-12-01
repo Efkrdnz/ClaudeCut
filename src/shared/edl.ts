@@ -4,7 +4,7 @@
  * only ever referenced, never modified.
  */
 import { z } from 'zod';
-import { ColorAdjustSchema, CurvesSchema, FxSchema, VignetteSchema } from './fx';
+import { ColorAdjustSchema, CurvesSchema, FxSchema, HslSchema, LutRefSchema, VignetteSchema, WheelsSchema } from './fx';
 import { keyframes, PROPS, propAt, shiftKeyframes, type Prop } from './anim';
 
 export const LANES = ['X1', 'G1', 'T2', 'T1', 'V2', 'V1', 'A1', 'A2', 'A3'] as const;
@@ -75,6 +75,9 @@ export const ClipSchema = z.object({
   color: ColorAdjustSchema.optional(), // colour adjustments (color.ts); keyframes in kf
   curves: CurvesSchema.optional(),
   vignette: VignetteSchema.optional(),
+  wheels: WheelsSchema.optional(), // colour wheels (lift / gamma / gain)
+  hsl: HslSchema.optional(), // per colour band
+  lut: LutRefSchema.optional(), // imported .cube LUT (media URL) + intensity
   crop: z.object({ l: Num.min(0).max(0.95), t: Num.min(0).max(0.95), r: Num.min(0).max(0.95), b: Num.min(0).max(0.95) }).optional(), // fractions of the source cut off each side
   transIn: z.object({ type: z.string(), duration: Num.min(0.05).max(5) }).optional(), // transition from the previous clip (transitions.ts)
   speed: Num.min(0.05).max(16).optional(), // playback speed (2 = twice as fast); duration is timeline time
