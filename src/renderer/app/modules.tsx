@@ -30,7 +30,7 @@ export const MODULES: ModuleDef[] = [
   { id: 'filmqueue', label: 'Film Queue', component: FilmQueue },
   { id: 'atem', label: 'ATEM', component: soon('ATEM', 8, 'ATEM switcher control (cuts, macros). Today: pick “Blackmagic Design” as a camera source in Studio to record the program feed.') },
   { id: 'intake', label: 'Intake', component: soon('Intake', 8, 'Watch folder that ingests new clips.') },
-  { id: 'autocut', label: 'AutoCut', component: soon('AutoCut', 5, 'Claude edits raw takes to the swipe’s pacing.') },
+  { id: 'autocut', label: 'AutoCut', component: TimelineModule },
   { id: 'thumbnail', label: 'Thumbnail', component: soon('Thumbnail', 8, 'Cover frames and templates.') },
   { id: 'deliver', label: 'Deliver', component: soon('Deliver', 7, 'Publish or schedule, always with confirmation.') },
   { id: 'avatar', label: 'Avatar', component: soon('Avatar', 6, 'HeyGen avatars and voices.') },

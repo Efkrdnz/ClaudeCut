@@ -1,0 +1,112 @@
+import type { FastifyInstance } from 'fastify';
+import fs from 'node:fs';
+import path from 'node:path';
+import { pipeline } from 'node:stream/promises';
+import { nanoid } from 'nanoid';
+import { z } from 'zod';
+import { db } from '../db';
+import { config } from '../config';
+import { extractFrame, probeMedia } from '../media/ffmpeg';
+import { mediaPath } from '../media/paths';
+import { peaks } from '../media/peaks';
+import { mediaUrl } from '../swipe/repo';
+import type { Asset, AssetKind } from '../../shared/types';
+
+const KINDS = ['broll', 'screen', 'music', 'sfx', 'image', 'take'] as const;
+
+export function rowToAsset(r: any): Asset {
+  const m = JSON.parse(r.meta_json || '{}');
+  return {
+    id: r.id,
+    kind: r.kind,
+    url: mediaUrl(r.path)!,
+    name: m.name ?? path.basename(r.path),
+    duration: m.duration ?? null,
+    width: m.width ?? null,
+    height: m.height ?? null,
+    hasAudio: m.has_audio ?? false,
+    thumb: m.thumb ? mediaUrl(m.thumb) : null,
+    note: m.note ?? '',
+    builtin: !!m.builtin,
+  };
+}
+
+async function describe(file: string, kind: AssetKind) {
+  const meta: Record<string, unknown> = {};
+  try {
+    const p = await probeMedia(file);
+    Object.assign(meta, { duration: p.duration || null, width: p.width, height: p.height, has_audio: p.hasAudio });
+    if (kind !== 'music' && kind !== 'sfx' && p.hasVideo) {
+      const thumb = `${file}.thumb.jpg`;
+      await extractFrame(file, Math.min(1, (p.duration || 0) / 3), thumb, 240);
+      meta.thumb = thumb;
+    }
+  } catch {
+    /* unreadable: keep the file, without metadata */
+  }
+  return meta;
+}
+
+export async function assetRoutes(app: FastifyInstance) {
+  app.get<{ Querystring: { kind?: string } }>('/api/assets', (req) => {
+    const kinds = req.query.kind ? req.query.kind.split(',') : KINDS.filter((k) => k !== 'take');
+    const rows = db.prepare(`SELECT * FROM assets WHERE kind IN (${kinds.map(() => '?').join(',')}) ORDER BY rowid DESC`).all(...kinds);
+    return rows.map(rowToAsset);
+  });
+
+  // Multipart upload (field "file", optional field "kind")
+  app.post('/api/assets/upload', async (req, reply) => {
+    const part = await req.file();
+    if (!part) return reply.code(400).send({ error: 'No file' });
+    const ext = path.extname(part.filename).toLowerCase();
+    let kind = ((part.fields.kind as any)?.value as AssetKind) || null;
+    if (!kind || !KINDS.includes(kind)) {
+      kind = ['.mp3', '.wav', '.m4a', '.aac', '.ogg', '.flac'].includes(ext) ? 'music' : ['.png', '.jpg', '.jpeg', '.webp'].includes(ext) ? 'image' : 'broll';
+    }
+    const id = nanoid(10);
+    const dir = path.join(config.mediaDir, 'assets');
+    fs.mkdirSync(dir, { recursive: true });
+    const dest = path.join(dir, `${id}${ext || '.bin'}`);
+    await pipeline(part.file, fs.createWriteStream(dest));
+    const meta = { name: path.parse(part.filename).name, ...(await describe(dest, kind)) };
+    db.prepare('INSERT INTO assets (id,path,kind,meta_json) VALUES (?,?,?,?)').run(id, dest, kind, JSON.stringify(meta));
+    return rowToAsset(db.prepare('SELECT * FROM assets WHERE id=?').get(id));
+  });
+
+  app.patch<{ Params: { id: string } }>('/api/assets/:id', (req, reply) => {
+    const r = db.prepare('SELECT * FROM assets WHERE id=?').get(req.params.id) as any;
+    if (!r) return reply.code(404).send({ error: 'Not found' });
+    const b = z.object({ name: z.string().max(120), note: z.string().max(500), kind: z.enum(KINDS) }).partial().parse(req.body);
+    const meta = { ...JSON.parse(r.meta_json), ...(b.name != null ? { name: b.name } : {}), ...(b.note != null ? { note: b.note } : {}) };
+    db.prepare('UPDATE assets SET meta_json=?, kind=? WHERE id=?').run(JSON.stringify(meta), b.kind ?? r.kind, r.id);
+    return rowToAsset(db.prepare('SELECT * FROM assets WHERE id=?').get(r.id));
+  });
+
+  app.delete<{ Params: { id: string } }>('/api/assets/:id', (req) => {
+    const r = db.prepare('SELECT * FROM assets WHERE id=?').get(req.params.id) as any;
+    if (r && !JSON.parse(r.meta_json).builtin && r.kind !== 'take') {
+      for (const f of [r.path, `${r.path}.thumb.jpg`, `${r.path}.peaks.json`]) fs.rmSync(f, { force: true });
+      db.prepare('DELETE FROM assets WHERE id=?').run(r.id);
+    }
+    return { ok: true };
+  });
+
+  // Waveform peaks for any media URL
+  app.get<{ Querystring: { src: string } }>('/api/media/peaks', async (req, reply) => {
+    const file = mediaPath(req.query.src);
+    if (!fs.existsSync(file)) return reply.code(404).send({ error: 'Not found' });
+    reply.header('cache-control', 'max-age=3600');
+    return peaks(file);
+  });
+
+  // A frame of any media URL, for clip thumbnails
+  app.get<{ Querystring: { src: string; t?: string } }>('/api/media/frame', async (req, reply) => {
+    const file = mediaPath(req.query.src);
+    if (!fs.existsSync(file)) return reply.code(404).send({ error: 'Not found' });
+    const t = Math.max(0, Number(req.query.t ?? 0) || 0);
+    const out = `${file}.f${Math.round(t * 10)}.jpg`;
+    if (!fs.existsSync(out)) await extractFrame(file, t, out, 160);
+    reply.header('content-type', 'image/jpeg').header('cache-control', 'max-age=86400');
+    return fs.createReadStream(out);
+  });
+}

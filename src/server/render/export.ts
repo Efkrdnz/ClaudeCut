@@ -1,0 +1,224 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { nanoid } from 'nanoid';
+import { config } from '../config';
+import { db } from '../db';
+import { ffmpegPath, probe, run } from '../media/ffmpeg';
+import { encoderArgs, videoEncoder } from '../media/encoder';
+import { mediaPath } from '../media/paths';
+import { mediaUrl } from '../swipe/repo';
+import type { JobCtx } from '../jobs';
+import { buildAss, buildSrt } from '../../shared/captions';
+import { clipEnd, edlDuration, normaliseEdl, type Clip, type Edl } from '../../shared/edl';
+import { correctionToFfmpeg, LOOKS, type LookPreset } from '../../shared/audio';
+
+const IMAGE = /\.(png|jpe?g|webp)$/i;
+const f3 = (n: number) => n.toFixed(3);
+
+/** Build the ffmpeg arguments for an EDL. Exported for tests. */
+export function buildRender(e: Edl, opts: { assName: string; fontsDir: string; encoder: string[]; out: string }) {
+  const W = e.width;
+  const H = e.height;
+  const D = edlDuration(e);
+  const hidden = new Set(e.lanes.filter((l) => l.hidden).map((l) => l.id));
+  const mutedLanes = new Set(e.lanes.filter((l) => l.muted).map((l) => l.id));
+  const inputs: string[] = [];
+  const graph: string[] = [];
+  let n = 0;
+  const addInput = (c: Clip, kind: 'v' | 'a') => {
+    const file = mediaPath(c.src!);
+    if (kind === 'v' && IMAGE.test(file)) inputs.push('-loop', '1', '-framerate', '30', '-t', f3(c.duration), '-i', file);
+    else inputs.push('-ss', f3(c.in ?? 0), '-t', f3(c.duration), '-i', file);
+    return n++;
+  };
+
+  graph.push(`color=c=black:s=${W}x${H}:r=30:d=${f3(D)},format=yuv420p[base]`);
+  let last = 'base';
+  const v2 = e.clips.filter((c) => c.lane === 'V2' && c.src && !hidden.has('V2')).sort((a, b) => a.start - b.start);
+  const v2Active = v2.map((c) => `between(t,${f3(c.start)},${f3(clipEnd(c))})`).join('+') || '0';
+  const pip = e.mode === 'pip' && v2.length > 0;
+
+  const videoChain = (c: Clip, k: number, label: string) => {
+    const p = c.punchIn && c.punchIn > 1 ? c.punchIn : 1;
+    const f = [`[${k}:v]setpts=PTS-STARTPTS`, 'fps=30', `scale=${Math.ceil(W * p)}:${Math.ceil(H * p)}:force_original_aspect_ratio=increase`, `crop=${W}:${H}`, 'setsar=1'];
+    if (c.correction) {
+      const cc = correctionToFfmpeg(c.correction);
+      if (cc) f.push(cc);
+    }
+    const look = c.look ? LOOKS[c.look as LookPreset]?.ffmpeg : '';
+    if (look) f.push(look);
+    f.push('format=yuv420p', `setpts=PTS+${f3(c.start)}/TB[${label}]`);
+    graph.push(f.join(','));
+  };
+
+  const v1 = e.clips.filter((c) => c.lane === 'V1' && c.src && !hidden.has('V1')).sort((a, b) => a.start - b.start);
+  const pipJobs: { label: string; c: Clip }[] = [];
+  for (const c of v1) {
+    const k = addInput(c, 'v');
+    const lbl = `v${k}`;
+    videoChain(c, k, pip ? `${lbl}pre` : lbl);
+    if (pip) {
+      graph.push(`[${lbl}pre]split[${lbl}][${lbl}p]`);
+      pipJobs.push({ label: `${lbl}p`, c });
+    }
+    graph.push(`[${last}][${lbl}]overlay=eof_action=pass:enable='between(t,${f3(c.start)},${f3(clipEnd(c))})'[o${k}]`);
+    last = `o${k}`;
+  }
+  for (const c of v2) {
+    const k = addInput(c, 'v');
+    videoChain(c, k, `v${k}`);
+    graph.push(`[${last}][v${k}]overlay=eof_action=pass:enable='between(t,${f3(c.start)},${f3(clipEnd(c))})'[o${k}]`);
+    last = `o${k}`;
+  }
+  // PiP: face cam in a corner while b-roll / screen recording is up.
+  if (pip) {
+    const pw = Math.round((W * e.pip.size) / 2) * 2;
+    const m = 48;
+    const x = e.pip.corner.endsWith('l') ? `${m}` : `W-w-${m}`;
+    const y = e.pip.corner.startsWith('t') ? `${m + 120}` : `H-h-${m + 260}`;
+    pipJobs.forEach(({ label, c }, i) => {
+      graph.push(`[${label}]scale=${pw}:-2[pp${i}]`);
+      graph.push(`[${last}][pp${i}]overlay=x=${x}:y=${y}:eof_action=pass:enable='between(t,${f3(c.start)},${f3(clipEnd(c))})*gt(${v2Active},0)'[po${i}]`);
+      last = `po${i}`;
+    });
+  }
+  graph.push(`[${last}]ass=${opts.assName}:fontsdir=${opts.fontsDir},format=yuv420p[vout]`);
+
+  // Audio
+  const groups: Record<'A1' | 'A2' | 'A3', string[]> = { A1: [], A2: [], A3: [] };
+  for (const lane of ['A1', 'A2', 'A3'] as const) {
+    if (mutedLanes.has(lane) || hidden.has(lane)) continue;
+    for (const c of e.clips.filter((x) => x.lane === lane && x.src && !x.muted).sort((a, b) => a.start - b.start)) {
+      const k = addInput(c, 'a');
+      const ms = Math.round(c.start * 1000);
+      graph.push(`[${k}:a]asetpts=PTS-STARTPTS,aresample=48000,aformat=channel_layouts=stereo,volume=${(c.gain ?? 0).toFixed(1)}dB,adelay=${ms}:all=1[a${k}]`);
+      groups[lane].push(`a${k}`);
+    }
+  }
+  const mix = (labels: string[], out: string) => {
+    if (labels.length === 1) graph.push(`[${labels[0]}]anull[${out}]`);
+    else graph.push(`${labels.map((l) => `[${l}]`).join('')}amix=inputs=${labels.length}:normalize=0:duration=longest[${out}]`);
+  };
+  const present: string[] = [];
+  if (groups.A1.length) mix(groups.A1, 'voice');
+  if (groups.A2.length) mix(groups.A2, 'music');
+  if (groups.A3.length) mix(groups.A3, 'sfx');
+  const ducked = groups.A2.length && groups.A1.length && e.clips.some((c) => c.lane === 'A2' && c.duck !== false);
+  if (ducked) {
+    graph.push('[voice]asplit[voice][vsc]');
+    graph.push('[music][vsc]sidechaincompress=threshold=0.02:ratio=10:attack=15:release=350[musicd]');
+  }
+  if (groups.A1.length) present.push('voice');
+  if (groups.A2.length) present.push(ducked ? 'musicd' : 'music');
+  if (groups.A3.length) present.push('sfx');
+  if (present.length) {
+    const mixed = present.length === 1 ? `[${present[0]}]anull` : `${present.map((l) => `[${l}]`).join('')}amix=inputs=${present.length}:normalize=0:duration=longest`;
+    graph.push(`${mixed},apad=whole_dur=${f3(D)},atrim=0:${f3(D)},loudnorm=I=-14:TP=-1:LRA=11,aresample=48000[aout]`);
+  } else {
+    graph.push(`anullsrc=r=48000:cl=stereo,atrim=0:${f3(D)}[aout]`);
+  }
+
+  const args = [
+    '-hide_banner',
+    '-y',
+    ...inputs,
+    '-filter_complex_script',
+    'graph.txt',
+    '-map',
+    '[vout]',
+    '-map',
+    '[aout]',
+    ...opts.encoder,
+    '-pix_fmt',
+    'yuv420p',
+    '-r',
+    '30',
+    '-t',
+    f3(D),
+    '-c:a',
+    'aac',
+    '-b:a',
+    '192k',
+    '-movflags',
+    '+faststart',
+    opts.out,
+  ];
+  return { args, graph: graph.join(';\n'), duration: D };
+}
+
+export async function exportTimeline(timelineId: string, ctx: JobCtx) {
+  const tl = db.prepare('SELECT * FROM timelines WHERE id=?').get(timelineId) as any;
+  if (!tl) throw new Error('Timeline not found');
+  const e = normaliseEdl(JSON.parse(tl.edl_json));
+  if (edlDuration(e) <= 0) throw new Error('The timeline is empty');
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+  const safe = String(tl.name).replace(/[^a-z0-9]+/gi, '_').replace(/^_|_$/g, '').slice(0, 60) || 'reel';
+  const work = path.join(config.mediaDir, 'exports', timelineId, stamp);
+  fs.mkdirSync(path.join(work, 'fonts'), { recursive: true });
+  // Fonts + subtitles live in the working dir so filter paths need no escaping (Windows drive colons).
+  const fontSrc = path.join(config.resourcesDir, 'resources', 'fonts');
+  const fontDir = fs.existsSync(fontSrc) ? fontSrc : path.join(config.resourcesDir, 'fonts');
+  for (const f of fs.existsSync(fontDir) ? fs.readdirSync(fontDir) : []) if (/\.(otf|ttf)$/i.test(f)) fs.copyFileSync(path.join(fontDir, f), path.join(work, 'fonts', f));
+  fs.writeFileSync(path.join(work, 'captions.ass'), buildAss(e));
+  const out = path.join(work, `${safe}.mp4`);
+  const srt = path.join(work, `${safe}.srt`);
+  fs.writeFileSync(srt, buildSrt(e));
+
+  const enc = await videoEncoder();
+  const { args, graph, duration } = buildRender(e, { assName: 'captions.ass', fontsDir: 'fonts', encoder: [...encoderArgs(enc)], out: path.basename(out) });
+  fs.writeFileSync(path.join(work, 'graph.txt'), graph);
+  ctx.step('Rendering', 0.02);
+  const r = await run(ffmpegPath, args, {
+    timeoutMs: 2 * 60 * 60_000,
+    cwd: work,
+    onStderr: (s) => {
+      const m = s.match(/time=(\d+):(\d+):([\d.]+)/);
+      if (m) ctx.step('Rendering', Math.min(0.98, (Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3])) / duration));
+    },
+  });
+  if (r.code !== 0) {
+    fs.writeFileSync(path.join(work, 'ffmpeg.log'), r.stderr);
+    throw new Error(`Export failed: ${r.stderr.split('\n').filter(Boolean).slice(-4).join(' ')}`);
+  }
+  // One-pass loudnorm can land a few LU off on short reels. Second pass: measure the render, then
+  // apply loudnorm with the measured values (linear when possible). Video is stream-copied.
+  ctx.step('Checking loudness', 0.99);
+  let lufs = await measureLufs(out);
+  if (lufs != null && Math.abs(-14 - lufs) > 0.5) {
+    const m = await loudnormMeasure(out);
+    if (m) {
+      const tmp = path.join(work, `${safe}.fixed.mp4`);
+      const af = `loudnorm=I=-14:TP=-1:LRA=11:measured_I=${m.input_i}:measured_TP=${m.input_tp}:measured_LRA=${m.input_lra}:measured_thresh=${m.input_thresh}:offset=${m.target_offset}:linear=true,aresample=48000`;
+      const g = await run(ffmpegPath, ['-hide_banner', '-y', '-i', out, '-c:v', 'copy', '-af', af, '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', tmp], {
+        timeoutMs: 30 * 60_000,
+      });
+      if (g.code === 0) {
+        fs.renameSync(tmp, out);
+        lufs = await measureLufs(out);
+      }
+    }
+  }
+  const q = await probe(out);
+  const id = nanoid(10);
+  const meta = { duration: q.duration, encoder: enc, bytes: fs.statSync(out).size, lufs: lufs ?? undefined };
+  db.prepare('INSERT INTO exports (id,timeline_id,path,srt_path,meta_json) VALUES (?,?,?,?,?)').run(id, timelineId, out, srt, JSON.stringify(meta));
+  return { id, url: mediaUrl(out), srt: mediaUrl(srt), ...meta };
+}
+
+async function measureLufs(file: string): Promise<number | null> {
+  const r = await run(ffmpegPath, ['-hide_banner', '-nostats', '-i', file, '-vn', '-af', 'ebur128', '-f', 'null', '-'], { timeoutMs: 10 * 60_000 });
+  const m = [...r.stderr.matchAll(/^\s+I:\s+(-?[\d.]+) LUFS/gm)].pop();
+  return m ? Number(m[1]) : null;
+}
+
+async function loudnormMeasure(file: string): Promise<Record<string, string> | null> {
+  const r = await run(ffmpegPath, ['-hide_banner', '-nostats', '-i', file, '-vn', '-af', 'loudnorm=I=-14:TP=-1:LRA=11:print_format=json', '-f', 'null', '-'], {
+    timeoutMs: 10 * 60_000,
+  });
+  const m = r.stderr.match(/\{[\s\S]*?"target_offset"[\s\S]*?\}/);
+  try {
+    return m ? JSON.parse(m[0]) : null;
+  } catch {
+    return null;
+  }
+}

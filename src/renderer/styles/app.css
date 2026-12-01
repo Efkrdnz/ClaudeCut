@@ -24,6 +24,18 @@
   --font-mono: 'JetBrains Mono', 'Cascadia Mono', Consolas, ui-monospace, monospace;
 }
 
+/* Same files the export uses (served from resources/fonts) */
+@font-face {
+  font-family: 'Inter ExtraBold';
+  src: url('/fonts/Inter-ExtraBold.otf') format('opentype');
+  font-display: block;
+}
+@font-face {
+  font-family: 'Inter Bold';
+  src: url('/fonts/Inter-Bold.otf') format('opentype');
+  font-display: block;
+}
+
 html,
 body,
 #root {

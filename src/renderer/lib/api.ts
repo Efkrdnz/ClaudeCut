@@ -1,4 +1,4 @@
-import type { Brand, Hook, Job, Preflight, StudioSetup, Take, TakeMarker, Project, ProviderStatus, Script, Session, Swipe, TimelineRow, UsageSummary, VideoType, VoiceCheckResult } from '@shared/types';
+import type { Asset, AssetKind, AutoCutReport, ExportRow, Brand, Hook, Job, Preflight, StudioSetup, Take, TakeMarker, Project, ProviderStatus, Script, Session, Swipe, TimelineRow, UsageSummary, VideoType, VoiceCheckResult } from '@shared/types';
 
 declare global {
   interface Window {
@@ -92,5 +92,26 @@ export const api = {
   finishTake: (id: string, duration: number, markers: TakeMarker[]) => req<{ job: Job }>('POST', `/api/takes/${id}/finish`, { duration, markers }),
   reprocessTake: (id: string, mixer?: Record<string, unknown>) => req<{ job: Job }>('POST', `/api/takes/${id}/reprocess`, { mixer }),
   deleteTake: (id: string) => req('DELETE', `/api/takes/${id}`),
+  timeline: (id: string) =>
+    req<{ id: string; name: string; project_id: string; session_id: string | null; script_id: string | null; takes: number; rec: boolean; edl: unknown; exports: ExportRow[] }>(
+      'GET',
+      `/api/timelines/${id}`,
+    ),
+  saveEdl: (id: string, edl: unknown) => req<{ ok: boolean; duration: number }>('PUT', `/api/timelines/${id}/edl`, { edl }),
+  renameTimeline: (id: string, name: string) => req('PATCH', `/api/timelines/${id}`, { name }),
+  createTimeline: (project_id: string, name: string, session_id?: string | null) => req<{ id: string }>('POST', '/api/timelines', { project_id, name, session_id }),
+  deleteTimeline: (id: string) => req('DELETE', `/api/timelines/${id}`),
+  autocut: (id: string, useClaude = true) => req<{ job: Job }>('POST', `/api/timelines/${id}/autocut`, { useClaude }),
+  exportTimeline: (id: string) => req<{ job: Job }>('POST', `/api/timelines/${id}/export`),
+  assets: (kind?: string) => req<Asset[]>('GET', `/api/assets${kind ? `?kind=${kind}` : ''}`),
+  uploadAsset: (file: File, kind?: AssetKind) => {
+    const fd = new FormData();
+    if (kind) fd.append('kind', kind);
+    fd.append('file', file);
+    return req<Asset>('POST', '/api/assets/upload', fd);
+  },
+  patchAsset: (id: string, p: { name?: string; note?: string; kind?: AssetKind }) => req<Asset>('PATCH', `/api/assets/${id}`, p),
+  deleteAsset: (id: string) => req('DELETE', `/api/assets/${id}`),
+  peaks: (src: string) => req<{ rate: number; peaks: number[] }>('GET', `/api/media/peaks?src=${encodeURIComponent(src)}`),
   timelines: (project?: string) => req<TimelineRow[]>('GET', `/api/timelines${project ? `?project=${project}` : ''}`),
 };

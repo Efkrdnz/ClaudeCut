@@ -27,3 +27,27 @@ These depend on real hardware, so they could not be tested in the build containe
 
 **Endurance**
 - [ ] Record a 10-minute take with every camera you have. There should be no dropped chunks: the recording strip shows chunk failures in red if there are any.
+
+## Slice 5: Timeline, AutoCut, export
+
+**AutoCut**
+- [ ] Set up whisper.cpp first: the cuBLAS build plus `WHISPER_CPP_PATH` and `WHISPER_MODEL_PATH` in `.env`. Without it, AutoCut cuts from the prompter's shot markers, which is fine for a rough cut but not word-accurate.
+- [ ] Film a short script with a few deliberate retakes ("Seven reels… no wait. Seven reels. One afternoon."). Leave an "um" and a long pause in one line.
+- [ ] Open the timeline and press **AutoCut**. Expect:
+  - the latest clean delivery of each line is used;
+  - the um and the pause are cut out as jump cuts;
+  - the report bar counts the dropped deliveries, fillers and seconds of pauses removed;
+  - Claude's decisions explain the choices.
+- [ ] Press Ctrl+Z: the whole AutoCut should undo in one step.
+
+**Media**
+- [ ] Import a real screen recording, named by what it shows. Re-run AutoCut: it should land on the shot whose direction matches, instead of a placeholder.
+- [ ] Import a music track. It should sit on A2 and duck under the voice. Listen in the preview, then in the export.
+
+**Export**
+- [ ] Press **Export**. Preflight should already have shown that the GPU encoder is available, and the export should use NVENC. The Last export chip shows the duration and LUFS: aim for about −14 on real speech.
+- [ ] Open the MP4. Check that captions use the Inter font with the gold active word, and that the titles, badges and placeholders look the same as in the preview.
+
+**Editing**
+- [ ] Try each tool: V select (drag to move, drag edges to trim), B razor, R ripple delete, Y slip, H hand, Z zoom, T text. Then C (cut at playhead), Delete (or Shift+Delete for ripple), Space, the arrow keys, and Ctrl+wheel to zoom.
+- [ ] PiP tab: with b-roll on V2, the face cam should appear in the chosen corner, both in the preview and in the export.

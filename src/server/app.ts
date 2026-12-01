@@ -3,6 +3,7 @@ import cors from '@fastify/cors';
 import multipart from '@fastify/multipart';
 import fastifyStatic from '@fastify/static';
 import fs from 'node:fs';
+import path from 'node:path';
 import { ZodError } from 'zod';
 import { config } from './config';
 import { coreRoutes } from './routes/core';
@@ -10,6 +11,9 @@ import { brandRoutes } from './routes/brands';
 import { swipeRoutes } from './routes/swipes';
 import { scriptRoutes } from './routes/scripts';
 import { studioRoutes } from './routes/studio';
+import { timelineRoutes } from './routes/timelines';
+import { assetRoutes } from './routes/assets';
+import { ensureSfx } from './media/sfx';
 
 export async function buildServer(opts: { rendererDir?: string } = {}) {
   const app = Fastify({ logger: { level: 'warn' }, bodyLimit: 10 * 1024 * 1024 });
@@ -24,6 +28,7 @@ export async function buildServer(opts: { rendererDir?: string } = {}) {
   if (token) {
     app.addHook('onRequest', async (req, reply) => {
       if (!req.url.startsWith('/api/')) return; // static UI + media are read-only
+      if (req.method === 'GET' && req.url.startsWith('/api/media/')) return; // frames/peaks for <img>, same data as /media
       if (req.headers['x-ark-token'] !== token) return reply.code(401).send({ error: 'Unauthorized' });
     });
   }
@@ -39,6 +44,13 @@ export async function buildServer(opts: { rendererDir?: string } = {}) {
   await app.register(swipeRoutes);
   await app.register(scriptRoutes);
   await app.register(studioRoutes);
+  await app.register(timelineRoutes);
+  await app.register(assetRoutes);
+  ensureSfx().catch((e) => app.log.warn(`SFX generation failed: ${e.message}`));
+
+  // Caption fonts, so the preview canvas draws with the same font the export burns in.
+  const fonts = [path.join(config.resourcesDir, 'resources', 'fonts'), path.join(config.resourcesDir, 'fonts')].find((d) => fs.existsSync(d));
+  if (fonts) await app.register(fastifyStatic, { root: fonts, prefix: '/fonts/', decorateReply: false });
 
   if (opts.rendererDir && fs.existsSync(opts.rendererDir)) {
     await app.register(fastifyStatic, { root: opts.rendererDir, prefix: '/', decorateReply: false });

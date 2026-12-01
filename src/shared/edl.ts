@@ -1,0 +1,218 @@
+/**
+ * EDL: the timeline document. Every edit (yours or Claude's) is a pure function EDL → EDL, so the
+ * editor can undo anything and the export renders exactly what the timeline shows. Source media is
+ * only ever referenced, never modified.
+ */
+import { z } from 'zod';
+
+export const LANES = ['G1', 'T2', 'T1', 'V2', 'V1', 'A1', 'A2', 'A3'] as const;
+export type LaneId = (typeof LANES)[number];
+
+export const LANE_INFO: Record<LaneId, { name: string; kind: 'graphic' | 'title' | 'caption' | 'video' | 'audio'; color: string }> = {
+  G1: { name: 'Graphics', kind: 'graphic', color: '#e8743b' },
+  T2: { name: 'Titles', kind: 'title', color: '#d6a531' },
+  T1: { name: 'Captions', kind: 'caption', color: '#9b6cf0' },
+  V2: { name: 'B-roll', kind: 'video', color: '#4f8fd9' },
+  V1: { name: 'Camera', kind: 'video', color: '#5b6b7f' },
+  A1: { name: 'Voice', kind: 'audio', color: '#3fbf6a' },
+  A2: { name: 'Music', kind: 'audio', color: '#2fa3a3' },
+  A3: { name: 'SFX', kind: 'audio', color: '#c85fa8' },
+};
+
+const Num = z.number().finite();
+
+export const WordSchema = z.object({ w: z.string(), start: Num, end: Num }); // timeline seconds, relative to the clip start
+export const ClipSchema = z.object({
+  id: z.string(),
+  lane: z.enum(LANES),
+  start: Num.min(0), // timeline seconds
+  duration: Num.positive(),
+  // media clips
+  src: z.string().optional(), // media URL (/media/…)
+  assetId: z.string().optional(),
+  in: Num.min(0).optional(), // source seconds
+  name: z.string().optional(),
+  gain: Num.optional(), // dB
+  muted: z.boolean().optional(),
+  duck: z.boolean().optional(), // music: duck under voice
+  punchIn: Num.min(1).max(2).optional(), // 1.15 = 15 % zoom
+  look: z.string().optional(),
+  correction: z.object({ r: Num, g: Num, b: Num, exposure: Num }).optional(),
+  linkId: z.string().optional(), // V1 picture ↔ A1 voice from the same take
+  // text clips
+  text: z.string().optional(),
+  words: z.array(WordSchema).optional(), // caption word timings
+  style: z.string().optional(), // caption/title style id
+  placeholder: z.string().optional(), // V2 slot still to be filled, e.g. "Screen recording: settings page"
+  shot: z.number().int().optional(), // which planned shot this belongs to
+});
+export type Clip = z.infer<typeof ClipSchema>;
+
+export const DecisionSchema = z.object({
+  id: z.string(),
+  by: z.enum(['claude', 'user', 'autocut']),
+  summary: z.string(),
+  clipIds: z.array(z.string()).default([]),
+  at: z.string().optional(),
+});
+export type Decision = z.infer<typeof DecisionSchema>;
+
+export const EdlSchema = z.object({
+  version: z.literal(1),
+  fps: z.number().default(30),
+  width: z.number().default(1080),
+  height: z.number().default(1920),
+  mode: z.enum(['reel', 'pip']).default('reel'),
+  pip: z.object({ corner: z.enum(['tl', 'tr', 'bl', 'br']), size: z.number().min(0.15).max(0.6) }).default({ corner: 'br', size: 0.34 }),
+  captionStyle: z.string().default('bold-gold'),
+  lanes: z
+    .array(z.object({ id: z.enum(LANES), hidden: z.boolean().default(false), locked: z.boolean().default(false), muted: z.boolean().default(false) }))
+    .default([]),
+  clips: z.array(ClipSchema).default([]),
+  markers: z.array(z.object({ t: Num, label: z.string() })).default([]),
+  decisions: z.array(DecisionSchema).default([]),
+});
+export type Edl = z.infer<typeof EdlSchema>;
+
+export function emptyEdl(): Edl {
+  return EdlSchema.parse({ version: 1, lanes: LANES.map((id) => ({ id })) });
+}
+
+/** Accept whatever is stored (older/partial documents) and normalise it. */
+export function normaliseEdl(raw: unknown): Edl {
+  const r = EdlSchema.safeParse(raw);
+  const e = r.success ? r.data : emptyEdl();
+  const have = new Set(e.lanes.map((l) => l.id));
+  for (const id of LANES) if (!have.has(id)) e.lanes.push({ id, hidden: false, locked: false, muted: false });
+  e.lanes.sort((a, b) => LANES.indexOf(a.id) - LANES.indexOf(b.id));
+  return e;
+}
+
+export const clipEnd = (c: Clip) => c.start + c.duration;
+export const edlDuration = (e: Edl) => e.clips.reduce((m, c) => Math.max(m, clipEnd(c)), 0);
+export const r3 = (n: number) => Math.round(n * 1000) / 1000;
+
+let counter = 0;
+export const newId = () => `c${Date.now().toString(36)}${(counter++).toString(36)}${Math.random().toString(36).slice(2, 5)}`;
+
+// ── Pure ops ─────────────────────────────────────────────────────────────────
+
+const locked = (e: Edl, lane: LaneId) => !!e.lanes.find((l) => l.id === lane)?.locked;
+
+export function addClips(e: Edl, clips: Clip[]): Edl {
+  return { ...e, clips: [...e.clips, ...clips.filter((c) => !locked(e, c.lane)).map((c) => ({ ...c, start: r3(c.start), duration: r3(c.duration) }))] };
+}
+
+export function updateClip(e: Edl, id: string, patch: Partial<Clip>): Edl {
+  return { ...e, clips: e.clips.map((c) => (c.id === id && !locked(e, c.lane) ? { ...c, ...patch } : c)) };
+}
+
+/** Move a clip (and its linked partner) by dt; clamps at 0. */
+export function moveClip(e: Edl, id: string, newStart: number, newLane?: LaneId): Edl {
+  const c = e.clips.find((x) => x.id === id);
+  if (!c || locked(e, c.lane)) return e;
+  const dt = Math.max(0, newStart) - c.start;
+  return {
+    ...e,
+    clips: e.clips.map((x) => {
+      if (x.id === id) return { ...x, start: r3(x.start + dt), lane: newLane && LANE_INFO[newLane].kind === LANE_INFO[x.lane].kind ? newLane : x.lane };
+      if (c.linkId && x.linkId === c.linkId) return { ...x, start: r3(Math.max(0, x.start + dt)) };
+      return x;
+    }),
+  };
+}
+
+/** Trim the left or right edge to timeline time t (media clips keep their source in sync). */
+export function trimClip(e: Edl, id: string, edge: 'left' | 'right', t: number, minDur = 1 / 30): Edl {
+  const c = e.clips.find((x) => x.id === id);
+  if (!c || locked(e, c.lane)) return e;
+  const apply = (x: Clip): Clip => {
+    if (edge === 'right') return { ...x, duration: r3(Math.max(minDur, t - x.start)) };
+    const end = clipEnd(x);
+    let ns = Math.min(end - minDur, Math.max(0, t));
+    if (x.in != null) ns = Math.max(ns, x.start - x.in); // can't trim before the source starts
+    const d = ns - x.start;
+    return {
+      ...x,
+      start: r3(ns),
+      duration: r3(end - ns),
+      in: x.in != null ? r3(x.in + d) : undefined,
+      words: x.words?.map((w) => ({ ...w, start: r3(w.start - d), end: r3(w.end - d) })),
+    };
+  };
+  return { ...e, clips: e.clips.map((x) => (x.id === id || (c.linkId && x.linkId === c.linkId) ? apply(x) : x)) };
+}
+
+/** Razor: split every unlocked clip (or just one lane) under time t. */
+export function splitAt(e: Edl, t: number, lane?: LaneId): Edl {
+  const out: Clip[] = [];
+  const linkMap = new Map<string, string>();
+  for (const c of e.clips) {
+    if (t <= c.start + 1e-3 || t >= clipEnd(c) - 1e-3 || (lane && c.lane !== lane) || locked(e, c.lane)) {
+      out.push(c);
+      continue;
+    }
+    const left = t - c.start;
+    let link2: string | undefined;
+    if (c.linkId) {
+      link2 = linkMap.get(c.linkId) ?? newId();
+      linkMap.set(c.linkId, link2);
+    }
+    out.push({ ...c, duration: r3(left), words: c.words?.filter((w) => w.start < left) });
+    out.push({
+      ...c,
+      id: newId(),
+      start: r3(t),
+      duration: r3(c.duration - left),
+      in: c.in != null ? r3(c.in + left) : undefined,
+      linkId: link2,
+      words: c.words?.filter((w) => w.end > left).map((w) => ({ ...w, start: r3(Math.max(0, w.start - left)), end: r3(w.end - left) })),
+    });
+  }
+  return { ...e, clips: out };
+}
+
+/** Delete clips (with linked partners). Ripple closes the gap on the affected lanes. */
+export function deleteClips(e: Edl, ids: string[], ripple = false): Edl {
+  const victims = e.clips.filter((c) => ids.includes(c.id) && !locked(e, c.lane));
+  const links = new Set(victims.map((c) => c.linkId).filter(Boolean));
+  const gone = new Set([...victims.map((c) => c.id), ...e.clips.filter((c) => c.linkId && links.has(c.linkId)).map((c) => c.id)]);
+  let clips = e.clips.filter((c) => !gone.has(c.id));
+  if (ripple) {
+    for (const v of e.clips.filter((c) => gone.has(c.id))) {
+      clips = clips.map((c) => (c.start >= clipEnd(v) - 1e-3 && !locked(e, c.lane) ? { ...c, start: r3(c.start - v.duration) } : c));
+    }
+  }
+  return { ...e, clips };
+}
+
+/** Slip: change which part of the source a clip shows without moving it. */
+export function slipClip(e: Edl, id: string, newIn: number): Edl {
+  const c = e.clips.find((x) => x.id === id);
+  if (!c || c.in == null || locked(e, c.lane)) return e;
+  const ni = r3(Math.max(0, newIn));
+  return { ...e, clips: e.clips.map((x) => (x.id === id || (c.linkId && x.linkId === c.linkId) ? { ...x, in: ni } : x)) };
+}
+
+export function setLane(e: Edl, id: LaneId, patch: Partial<Edl['lanes'][number]>): Edl {
+  return { ...e, lanes: e.lanes.map((l) => (l.id === id ? { ...l, ...patch } : l)) };
+}
+
+/** Clips visible at time t on a lane, top-most last. */
+export const clipsAt = (e: Edl, t: number, lane: LaneId) => e.clips.filter((c) => c.lane === lane && t >= c.start && t < clipEnd(c));
+
+/** Snap a time to nearby clip edges / playhead (within tolerance seconds). */
+export function snapTime(e: Edl, t: number, tol: number, ignoreId?: string, extra: number[] = []): number {
+  let best = t;
+  let bestD = tol;
+  const cands = [0, ...extra];
+  for (const c of e.clips) if (c.id !== ignoreId) cands.push(c.start, clipEnd(c));
+  for (const x of cands) {
+    const d = Math.abs(x - t);
+    if (d < bestD) {
+      bestD = d;
+      best = x;
+    }
+  }
+  return best;
+}

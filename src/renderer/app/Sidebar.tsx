@@ -47,7 +47,7 @@ const GROUPS: Item[][] = [
   ],
   [
     { label: 'Timeline', module: 'timeline', icon: SlidersHorizontal, tag: 'Edit' },
-    { label: 'AutoCut', module: 'autocut', icon: Scissors },
+    { label: 'AutoCut', module: 'timeline', icon: Scissors },
     { label: 'Library', module: 'library', icon: Library },
   ],
   [
@@ -115,7 +115,7 @@ export function Sidebar({ project }: { project: Project | null }) {
       </div>
       {!collapsed && (
         <div className="flex items-center gap-2 border-t border-line px-4 py-3 text-[11px] text-ink-3">
-          <Clapperboard size={13} /> v0.1 · Slices 1–4
+          <Clapperboard size={13} /> v0.1 · Slices 1–5
         </div>
       )}
     </nav>

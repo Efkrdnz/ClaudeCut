@@ -15,6 +15,7 @@ export default defineConfig({
     proxy: {
       '/api': `http://127.0.0.1:${port}`,
       '/media': `http://127.0.0.1:${port}`,
+      '/fonts': `http://127.0.0.1:${port}`,
     },
   },
   build: { outDir: '../../dist/renderer', emptyOutDir: true },

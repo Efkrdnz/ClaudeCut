@@ -1,3 +1,4 @@
+import './zodConfig'; // must run before any module defines a schema
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';

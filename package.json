@@ -69,6 +69,10 @@
       {
         "from": "schemas",
         "to": "schemas"
+      },
+      {
+        "from": "resources/fonts",
+        "to": "resources/fonts"
       }
     ],
     "asarUnpack": [

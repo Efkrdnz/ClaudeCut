@@ -1,0 +1,27 @@
+{
+  "type": "object",
+  "properties": {
+    "shots": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "index": { "type": "integer" },
+          "candidate": { "type": ["string", "null"] },
+          "camera": { "type": "integer" },
+          "punch_in": { "type": "boolean" },
+          "broll_asset": { "type": ["string", "null"] },
+          "broll_in": { "type": "number" },
+          "title": { "type": "string" },
+          "graphic": { "type": "string" },
+          "sfx": { "type": "string", "enum": ["none", "whoosh", "pop", "hit", "riser"] }
+        },
+        "required": ["index", "candidate", "camera", "punch_in", "broll_asset", "broll_in", "title", "graphic", "sfx"]
+      }
+    },
+    "music_asset": { "type": ["string", "null"] },
+    "caption_style": { "type": "string" },
+    "decisions": { "type": "array", "items": { "type": "string" } }
+  },
+  "required": ["shots", "music_asset", "caption_style", "decisions"]
+}

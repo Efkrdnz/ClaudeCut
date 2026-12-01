@@ -86,6 +86,11 @@ const MIGRATIONS: string[] = [
     files_json TEXT NOT NULL DEFAULT '[]', markers_json TEXT NOT NULL DEFAULT '[]', settings_json TEXT NOT NULL DEFAULT '{}',
     error TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
+  `,
+  /* 4 — Slice 5: transcripts per take, export details */ `
+  ALTER TABLE takes ADD COLUMN transcript_json TEXT;
+  ALTER TABLE exports ADD COLUMN srt_path TEXT;
+  ALTER TABLE exports ADD COLUMN meta_json TEXT NOT NULL DEFAULT '{}';
   `
 ];
 

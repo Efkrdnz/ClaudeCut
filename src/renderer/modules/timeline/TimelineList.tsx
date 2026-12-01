@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { TimelineEditor } from './TimelineEditor';
 import { Plus, Search } from 'lucide-react';
 import { api } from '../../lib/api';
 import { useUi } from '../../lib/store';
@@ -11,6 +12,7 @@ const fmt = (s: number) => `${Math.floor(s / 60)}:${String(Math.round(s % 60)).p
 /** Timelines list (ref 03). The lane editor itself arrives in Slice 5. */
 export function TimelineModule() {
   const { projectId, selectedTimelineId, selectTimeline } = useUi();
+  const qc = useQueryClient();
   const [q, setQ] = useState('');
   const [sort, setSort] = useState<'newest' | 'oldest' | 'name'>('newest');
   const { data = [] } = useQuery({ queryKey: ['timelines', projectId], queryFn: () => api.timelines(projectId ?? undefined), enabled: !!projectId });
@@ -23,7 +25,7 @@ export function TimelineModule() {
   const sel = data.find((t) => t.id === selectedTimelineId);
 
   return (
-    <div className="grid h-full grid-cols-[minmax(220px,300px)_1fr]">
+    <div className="grid h-full grid-cols-[minmax(180px,230px)_1fr]">
       <div className="flex min-h-0 flex-col border-r border-line">
         <div className="flex gap-1.5 p-2.5">
           <div className="field flex h-9 min-w-0 flex-1 items-center gap-2 px-2.5">
@@ -35,7 +37,18 @@ export function TimelineModule() {
             <option value="oldest">Oldest</option>
             <option value="name">Name</option>
           </Select>
-          <button disabled title="New empty timeline arrives in Slice 5" className="btn-gold grid h-9 w-9 shrink-0 place-items-center rounded-[8px] opacity-60">
+          <button
+            title="New empty timeline"
+            onClick={async () => {
+              if (!projectId) return;
+              const name = prompt('Timeline name', 'New edit');
+              if (!name?.trim()) return;
+              const r = await api.createTimeline(projectId, name.trim());
+              await qc.invalidateQueries({ queryKey: ['timelines', projectId] });
+              selectTimeline(r.id);
+            }}
+            className="btn-gold grid h-9 w-9 shrink-0 place-items-center rounded-[8px]"
+          >
             <Plus size={17} />
           </button>
         </div>
@@ -59,17 +72,7 @@ export function TimelineModule() {
           ))}
         </div>
       </div>
-      <div className="min-w-0">
-        {sel ? (
-          <Empty title={sel.name}>
-            <p className="max-w-[320px] text-[12px]">
-              Session created. Target length {fmt(sel.duration)} from the swipe. Recording (Slice 4) and the lane editor with AutoCut (Slice 5) will fill this timeline.
-            </p>
-          </Empty>
-        ) : (
-          <Empty title="Timeline">Pick a timeline.</Empty>
-        )}
-      </div>
+      <div className="min-w-0">{sel ? <TimelineEditor key={sel.id} timelineId={sel.id} /> : <Empty title="Timeline">Pick a timeline.</Empty>}</div>
     </div>
   );
 }

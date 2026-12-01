@@ -2,7 +2,7 @@
 
 A personal AI video studio. You find a reel, analyze its structure, write your own version in your brand voice, film it (or generate it), let Claude edit it, and publish. See `PLAN.md` for the roadmap and `docs/BUILD_PROMPT.md` for the full spec.
 
-**Status:** Slices 1–4 are done: the shell, three-pane workspace, brands and voice check; the Swipe Analyzer; Scripts with format transfer; and the teleprompter and recorder. Hardware checks for your PC are in `docs/WINDOWS_CHECKLIST.md`.
+**Status:** Slices 1–5 are done: the shell, three-pane workspace, brands and voice check; the Swipe Analyzer; Scripts with format transfer; the teleprompter and recorder; and the timeline editor with AutoCut and export. Hardware checks for your PC are in `docs/WINDOWS_CHECKLIST.md`.
 
 ## Setup on Windows
 
@@ -101,9 +101,34 @@ Downloaded reels are kept for analysis only.
 - Mirror mode, and a separate window for a prompter monitor.
 - Keys: Space/B play or pause, ↑↓ speed, ←→ or PageUp/PageDown (foot pedals) previous/next shot, Home restart, M mirror, F full screen.
 
+## Timeline and AutoCut (Slice 5)
+
+**Editor**
+- Lanes: G1 Graphics, T2 Titles, T1 Captions, V2 B-roll, V1 Camera, A1 Voice, A2 Music, A3 SFX. Each lane can be hidden or muted, and locked.
+- A 9:16 canvas preview draws what the export renders.
+- Tools: select/move/trim, razor, ripple, slip, hand, zoom and text, with snapping.
+- Unlimited undo and autosave.
+- An inspector for the selected clip, a media bin (import, then add at the playhead), and a list of Claude's decisions.
+- **Make Reel / Live / PiP** tabs: Live records another take without leaving the editor; PiP puts the face cam over b-roll.
+
+**AutoCut**
+1. Each take is transcribed: whisper.cpp first, then Gemini, then (as a fallback) the prompter's shot markers.
+2. Every delivery of every script line is found and scored, retakes included.
+3. Claude picks a take per line (on a near-tie, the latest), plus cameras, punch-ins, b-roll from your media, titles, badges, SFX and music, and explains each choice.
+4. Code then cuts fillers and long pauses and lays everything out: linked picture and voice, word-timed captions, titles, b-roll or a labelled placeholder showing what to capture, SFX at cuts, and music ducked under the voice.
+
+The result arrives as one undo step.
+
+**Export**
+- ffmpeg renders H.264 1080×1920 30p, encoded on the GPU when available.
+- Captions and titles are burned in through libass, using the bundled Inter font.
+- Music is ducked with a sidechain compressor.
+- Loudness is normalised to −14 LUFS in two passes.
+- A `.srt` sidecar is written, and a "Last export" chip shows the result.
+
 ## Tests
 
-`npm test` runs the unit tests for the stats line, cut picking and role ordering.
+`npm test` runs the unit tests: stats, cut picking, scripts, the audio chain, EDL operations, captions, alignment and assembly.
 
 `scripts/make-test-reel.sh` builds a synthetic reel whose cut times are known.
 

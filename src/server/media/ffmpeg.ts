@@ -26,9 +26,9 @@ export interface RunResult {
   stderr: string;
 }
 
-export function run(cmd: string, args: string[], opts: { timeoutMs?: number; onStderr?: (s: string) => void } = {}): Promise<RunResult> {
+export function run(cmd: string, args: string[], opts: { timeoutMs?: number; onStderr?: (s: string) => void; cwd?: string } = {}): Promise<RunResult> {
   return new Promise((resolve, reject) => {
-    const child = spawn(cmd, args, { windowsHide: true });
+    const child = spawn(cmd, args, { windowsHide: true, cwd: opts.cwd });
     let stdout = '';
     let stderr = '';
     const t = opts.timeoutMs ? setTimeout(() => child.kill(), opts.timeoutMs) : null;
@@ -78,6 +78,21 @@ export async function probe(file: string): Promise<Probe> {
     fps: d ? n / d : n,
     vcodec: v.codec_name,
     hasAudio: j.streams.some((s: any) => s.codec_type === 'audio'),
+  };
+}
+
+/** Duration/dimensions of any media file, audio-only included. */
+export async function probeMedia(file: string): Promise<{ duration: number; width: number | null; height: number | null; hasAudio: boolean; hasVideo: boolean }> {
+  const r = await run(ffprobePath, ['-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', file]);
+  if (r.code !== 0) throw new Error(`ffprobe failed: ${r.stderr}`);
+  const j = JSON.parse(r.stdout);
+  const v = j.streams.find((s: any) => s.codec_type === 'video' && s.disposition?.attached_pic !== 1);
+  return {
+    duration: Number(j.format.duration ?? 0),
+    width: v?.width ?? null,
+    height: v?.height ?? null,
+    hasAudio: j.streams.some((s: any) => s.codec_type === 'audio'),
+    hasVideo: !!v,
   };
 }
 

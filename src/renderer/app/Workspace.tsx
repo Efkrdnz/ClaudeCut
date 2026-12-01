@@ -1,4 +1,5 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
+import { Maximize2, Minimize2 } from 'lucide-react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import type { ModuleId, PaneLayout, Project } from '@shared/types';
 import { api } from '../lib/api';
@@ -15,6 +16,7 @@ const PANES: { key: PaneKey; label: string }[] = [
 export function Workspace({ project }: { project: Project }) {
   const qc = useQueryClient();
   const { focusedPane, focus, _setOpenModule } = useUi();
+  const [maxed, setMaxed] = useState<PaneKey | null>(null);
 
   const save = useMutation({
     mutationFn: (layout: PaneLayout) => api.updateProject(project.id, { layout }),
@@ -41,8 +43,13 @@ export function Workspace({ project }: { project: Project }) {
   }, [project.id, project.layout]);
 
   return (
-    <main className="grid min-w-0 flex-1 grid-cols-[minmax(300px,0.8fr)_minmax(420px,1.25fr)_minmax(360px,1fr)] gap-2 p-2">
-      {PANES.map(({ key, label }) => {
+    <main
+      className={cx(
+        'grid min-w-0 flex-1 gap-2 p-2',
+        maxed ? 'grid-cols-1' : 'grid-cols-[minmax(300px,0.8fr)_minmax(420px,1.25fr)_minmax(360px,1fr)]',
+      )}
+    >
+      {PANES.filter((p) => !maxed || p.key === maxed).map(({ key, label }) => {
         const mod = moduleById(project.layout[key]);
         const Comp = mod.component;
         const isFocused = focusedPane === key;
@@ -62,12 +69,20 @@ export function Workspace({ project }: { project: Project }) {
                 {label}
               </span>
               <Select className="w-[170px]" value={mod.id} onChange={(e) => setPane(key, e.target.value as ModuleId)} aria-label={`${label} pane module`}>
-                {MODULES.map((m) => (
+                {MODULES.filter((m) => m.id !== 'autocut').map((m) => (
                   <option key={m.id} value={m.id}>
                     {m.label}
                   </option>
                 ))}
               </Select>
+              <div className="flex-1" />
+              <button
+                onClick={() => setMaxed(maxed ? null : key)}
+                title={maxed ? 'Show all three panes' : 'Maximize this pane'}
+                className="grid h-8 w-8 place-items-center rounded-[7px] text-ink-3 hover:bg-raised hover:text-ink"
+              >
+                {maxed ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
+              </button>
             </div>
             <div className="min-h-0 flex-1 overflow-hidden">
               <Comp />

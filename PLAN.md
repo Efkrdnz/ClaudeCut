@@ -130,7 +130,7 @@ Each slice is committed and pushed separately, and comes with screenshots. I sto
 - Preflight checks, and a mixer built on Web Audio for monitoring. The same settings are written as an ffmpeg chain (`highpass, afftdn, equalizer, alimiter, loudnorm`) that is applied to new takes.
 - Setup presets, and the Film Queue that turns a script into a session and its Main timeline.
 
-**Slice 5 — Timeline and AutoCut**
+**Slice 5 — Timeline and AutoCut** ✅ done
 - The lane editor from ref 03 with all its tools, waveforms (from ffmpeg `showwavespic` / peaks JSON), proxies, and a canvas preview compositor.
 - **AutoCut** works in deterministic stages:
   1. Silence and filler detection, plus retake grouping by transcript similarity. This step is local.

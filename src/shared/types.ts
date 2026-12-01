@@ -283,3 +283,43 @@ export interface Preflight {
   ffmpeg: boolean;
   videoEncoder: string;
 }
+
+// ── Slice 5: assets, autocut, export ─────────────────────────────────────────
+
+export type AssetKind = 'broll' | 'screen' | 'music' | 'sfx' | 'image' | 'take';
+export interface Asset {
+  id: string;
+  kind: AssetKind;
+  url: string;
+  name: string;
+  duration: number | null;
+  width: number | null;
+  height: number | null;
+  hasAudio: boolean;
+  thumb: string | null;
+  note: string; // what's in it (helps Claude place it)
+  builtin: boolean;
+}
+
+export interface ExportRow {
+  id: string;
+  timeline_id: string;
+  url: string;
+  srt: string | null;
+  created_at: string;
+  meta: { duration?: number; lufs?: number; encoder?: string; bytes?: number };
+}
+
+export interface AutoCutReport {
+  shots: number;
+  duration: number;
+  targetDuration: number | null;
+  takesUsed: number;
+  retakesDropped: number;
+  fillersRemoved: number;
+  silenceRemoved: number; // seconds
+  transcriptSource: string;
+  director: 'claude' | 'rules';
+  missingShots: number[];
+  placeholders: number;
+}
