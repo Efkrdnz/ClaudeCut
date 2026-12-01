@@ -155,6 +155,9 @@ export const api = {
   renameTimeline: (id: string, name: string) => req('PATCH', `/api/timelines/${id}`, { name }),
   createTimeline: (project_id: string, name: string, session_id?: string | null) => req<{ id: string }>('POST', '/api/timelines', { project_id, name, session_id }),
   deleteTimeline: (id: string) => req('DELETE', `/api/timelines/${id}`),
+  editCommand: (id: string, b: { command: string; edl: unknown; playhead: number; selection: { start: number; end: number } | null }) =>
+    req<{ job: Job }>('POST', `/api/timelines/${id}/command`, b),
+  timelineWords: (edl: unknown) => req<{ words: { w: string; start: number; end: number }[]; source: string }>('POST', '/api/timelines/words', { edl }),
   autocut: (id: string, useClaude = true) => req<{ job: Job }>('POST', `/api/timelines/${id}/autocut`, { useClaude }),
   exportTimeline: (id: string) => req<{ job: Job }>('POST', `/api/timelines/${id}/export`),
   assets: (kind?: string) => req<Asset[]>('GET', `/api/assets${kind ? `?kind=${kind}` : ''}`),

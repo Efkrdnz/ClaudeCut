@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { db } from '../db';
 import { startJob } from '../jobs';
 import { autoCut } from '../autocut';
+import { runCommand, timelineWords } from '../commands';
 import { exportTimeline } from '../render/export';
 import { mediaUrl } from '../swipe/repo';
 import { edlDuration, emptyEdl, EdlSchema, normaliseEdl } from '../../shared/edl';
@@ -79,4 +80,20 @@ export async function timelineRoutes(app: FastifyInstance) {
   app.get<{ Params: { id: string } }>('/api/timelines/:id/exports', (req) =>
     (db.prepare('SELECT * FROM exports WHERE timeline_id=? ORDER BY created_at DESC').all(req.params.id) as any[]).map(rowToExport),
   );
+}
+
+// ── AI edit commands ──
+export async function commandRoutes(app: FastifyInstance) {
+  app.post<{ Params: { id: string } }>('/api/timelines/:id/command', (req) => {
+    const b = z
+      .object({ command: z.string().min(3).max(1000), edl: z.unknown(), playhead: z.number().min(0), selection: z.object({ start: z.number(), end: z.number() }).nullable().default(null) })
+      .parse(req.body);
+    const edl = normaliseEdl(b.edl);
+    return { job: startJob('edit-command', (ctx) => runCommand({ command: b.command, edl, playhead: b.playhead, selection: b.selection }, ctx)) };
+  });
+  // Re-resolve moments for an existing plan (e.g. after dropping more markers)
+  app.post('/api/timelines/words', async (req) => {
+    const b = z.object({ edl: z.unknown() }).parse(req.body);
+    return timelineWords(normaliseEdl(b.edl), false);
+  });
 }

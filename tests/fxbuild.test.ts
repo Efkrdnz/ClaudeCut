@@ -1,0 +1,96 @@
+import { describe, expect, it } from 'vitest';
+import { buildFxClips, resolveTrigger, type EditPlan } from '../src/shared/fxbuild';
+import { blinkOn, blinkRanges, cameraAt, counterValue, popScale } from '../src/shared/fx';
+import { buildAss } from '../src/shared/captions';
+import { addClips, emptyEdl } from '../src/shared/edl';
+
+const words = 'okay look at those obsidian towers over there and now look at them obsidian towers again'
+  .split(' ')
+  .map((w, i) => ({ w, start: i * 0.5, end: i * 0.5 + 0.4 }));
+const ctx = { words, markers: [{ t: 3, label: 'pickup' }, { t: 1, label: 'pickup' }], playhead: 2, selection: null, duration: 20 };
+
+describe('triggers', () => {
+  it('finds every (fuzzy) time a phrase is said', () => {
+    const m = resolveTrigger({ kind: 'phrase', phrase: 'look at those obsidian towers' }, ctx);
+    expect(m.map((x) => x.t)).toEqual([0.5, 5]);
+    expect(m[1].label).toContain('them obsidian towers');
+  });
+  it('uses markers in time order, and repeats with "every"', () => {
+    expect(resolveTrigger({ kind: 'markers' }, ctx).map((x) => x.t)).toEqual([1, 3]);
+    expect(resolveTrigger({ kind: 'every', interval: 5, from: 0, to: 12 }, ctx).map((x) => x.t)).toEqual([0, 5, 10]);
+  });
+});
+
+describe('melon example', () => {
+  const plan: EditPlan = {
+    understood: 'Melon icon with +1 above each pickup, bing, and a counter top-right',
+    trigger: { kind: 'markers' },
+    needs_region: false,
+    region_prompt: '',
+    notes: [],
+    actions: [
+      { type: 'sticker', icon: '🍉', label: '+1', anim: 'float', x: 0.5, y: 0.45 },
+      { type: 'sfx', sound: 'bing' },
+      { type: 'counter', icon: '🍉', x: 0.82, y: 0.06, counter_from: 'beginning' },
+    ],
+  };
+  const built = buildFxClips(plan, [1, 3, 4.5], {
+    region: null,
+    duration: 10,
+    icon: (i) => (i === '🍉' ? '/media/assets/melon.png' : null),
+    sfxUrl: (n) => `/media/sfx/${n}.wav`,
+    sfxNames: ['bing', 'pop'],
+  });
+
+  it('makes a sticker and a bing per pickup and one counter', () => {
+    expect(built.clips.filter((c) => c.fx?.type === 'sticker')).toHaveLength(3);
+    expect(built.clips.filter((c) => c.lane === 'A3').map((c) => c.start)).toEqual([1, 3, 4.5]);
+    const counter = built.clips.find((c) => c.fx?.type === 'counter')!;
+    expect([counter.start, counter.duration]).toEqual([0, 10]);
+    expect(built.clips.every((c) => c.group === built.group)).toBe(true);
+  });
+
+  it('counts up at each pickup', () => {
+    const counter = built.clips.find((c) => c.fx?.type === 'counter')!.fx as any;
+    expect([0.5, 1, 3.2, 9].map((t) => counterValue(counter, t))).toEqual([0, 1, 2, 3]);
+  });
+
+  it('exports counter values and +1 labels as ASS events', () => {
+    const ass = buildAss(addClips(emptyEdl(), built.clips));
+    expect(ass.match(/Fx,,0,0,0,,\{\\an4\\pos\(\d+,\d+\)\\fs\d+[^}]*\}\d/g)).toHaveLength(4); // 0,1,2,3
+    expect(ass.match(/\}\+1$/gm)).toHaveLength(3);
+  });
+});
+
+describe('obsidian example', () => {
+  it('blinks red twice inside the drawn region', () => {
+    const plan: EditPlan = {
+      understood: 'Blink the towers red twice',
+      trigger: { kind: 'phrase', phrase: 'look at those obsidian towers' },
+      needs_region: true,
+      region_prompt: 'Drag a box around the obsidian towers',
+      notes: [],
+      actions: [{ type: 'flash', color: '#ff0000', count: 2, duration: 0.8, at_region: true }],
+    };
+    const region = { x: 0.1, y: 0.2, w: 0.3, h: 0.5 };
+    const b = buildFxClips(plan, [0.5, 5], { region, duration: 20, icon: () => null, sfxUrl: () => '', sfxNames: [] });
+    expect(b.clips).toHaveLength(2);
+    expect((b.clips[0].fx as any).region).toEqual(region);
+    expect(blinkRanges(0.5, 0.8, 2)).toEqual([
+      [0.5, 0.7],
+      [0.9, 1.1],
+    ]);
+    expect([0.1, 0.3, 0.5].map((r) => blinkOn(2, r, 0.8))).toEqual([true, false, true]);
+  });
+});
+
+describe('fx maths', () => {
+  it('pops and eases zoom', () => {
+    expect(popScale(0)).toBeCloseTo(0.3);
+    expect(popScale(0.15)).toBeCloseTo(1.15);
+    expect(popScale(1)).toBe(1);
+    const z = cameraAt([{ start: 1, duration: 1, fx: { type: 'zoom', scale: 1.5, x: 0.4, y: 0.5 } }], 1.5);
+    expect(z.scale).toBeCloseTo(1.5);
+    expect(cameraAt([{ start: 1, duration: 1, fx: { type: 'zoom', scale: 1.5, x: 0.4, y: 0.5 } }], 1.06).scale).toBeCloseTo(1.25);
+  });
+});

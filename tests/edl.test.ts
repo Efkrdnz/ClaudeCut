@@ -9,7 +9,7 @@ describe('edl ops', () => {
 
   it('normalises partial documents', () => {
     const e = normaliseEdl({ version: 1, clips: [] });
-    expect(e.lanes.map((l) => l.id)).toEqual(['G1', 'T2', 'T1', 'V2', 'V1', 'A1', 'A2', 'A3']);
+    expect(e.lanes.map((l) => l.id)).toEqual(['X1', 'G1', 'T2', 'T1', 'V2', 'V1', 'A1', 'A2', 'A3']);
   });
 
   it('splits linked clips together and keeps source time in sync', () => {

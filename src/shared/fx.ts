@@ -1,0 +1,86 @@
+/**
+ * Effects lane (X1): stickers/icons, text pop-ups, counters, flash/blink/tint, punch zoom, shake.
+ * Positions are fractions of the output frame (0..1). The same maths drives the preview canvas,
+ * the ffmpeg export and the AI command builder.
+ */
+import { z } from 'zod';
+
+const N = z.number().finite();
+export const RegionSchema = z.object({ x: N, y: N, w: N, h: N }); // top-left + size, 0..1
+export type Region = z.infer<typeof RegionSchema>;
+
+export const FxSchema = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('sticker'), image: z.string(), x: N, y: N, size: N.min(0.01).max(1), anim: z.enum(['pop', 'float', 'none']).default('pop'), label: z.string().max(12).optional() }),
+  z.object({ type: z.literal('text'), text: z.string().max(80), x: N, y: N, size: N.min(16).max(300), color: z.string().default('#ffffff'), anim: z.enum(['pop', 'float', 'none']).default('pop') }),
+  z.object({
+    type: z.literal('counter'),
+    icon: z.string().optional(), // image URL
+    prefix: z.string().max(12).default(''),
+    x: N,
+    y: N,
+    size: N.min(0.02).max(0.3), // icon width, fraction of frame width
+    start: z.number().int().default(0),
+    step: z.number().int().default(1),
+    steps: z.array(N).default([]), // seconds from clip start where the count goes up
+  }),
+  z.object({ type: z.literal('flash'), color: z.string().default('#ff2a2a'), opacity: N.min(0.05).max(1).default(0.45), count: z.number().int().min(0).max(20).default(2), region: RegionSchema.nullable().default(null) }),
+  z.object({ type: z.literal('zoom'), scale: N.min(1.02).max(3).default(1.25), x: N.default(0.5), y: N.default(0.5) }),
+  z.object({ type: z.literal('shake'), intensity: N.min(0.002).max(0.08).default(0.015) }),
+]);
+export type Fx = z.infer<typeof FxSchema>;
+
+export const FX_LABEL: Record<Fx['type'], string> = { sticker: 'Sticker', text: 'Text', counter: 'Counter', flash: 'Flash', zoom: 'Zoom', shake: 'Shake' };
+
+/** Blink on/off: `count` blinks evenly spread over the clip; count 0 = solid tint. */
+export function blinkOn(count: number, rel: number, dur: number) {
+  if (count <= 0) return rel >= 0 && rel < dur;
+  const period = dur / count;
+  return rel >= 0 && rel < dur && rel % period < period / 2;
+}
+export function blinkRanges(start: number, dur: number, count: number): [number, number][] {
+  if (count <= 0) return [[start, start + dur]];
+  const period = dur / count;
+  return Array.from({ length: count }, (_, i) => [start + i * period, start + i * period + period / 2] as [number, number]);
+}
+
+/** Pop-in scale: 0.3 → 1.15 → 1 over 0.26 s. */
+export function popScale(rel: number) {
+  if (rel < 0) return 0;
+  if (rel < 0.15) return 0.3 + (rel / 0.15) * 0.85;
+  if (rel < 0.26) return 1.15 - ((rel - 0.15) / 0.11) * 0.15;
+  return 1;
+}
+/** ffmpeg expression of popScale in local time t. */
+export const POP_EXPR = 'if(lt(t,0.15),0.3+t/0.15*0.85,if(lt(t,0.26),1.15-(t-0.15)/0.11*0.15,1))';
+
+/** Float-up offset (fraction of height) and opacity for 'float' animation. */
+export const floatDy = (rel: number) => -Math.min(rel, 1.2) * 0.07;
+export const floatAlpha = (rel: number, dur: number) => (rel > dur - 0.3 ? Math.max(0, (dur - rel) / 0.3) : 1);
+
+export function counterValue(fx: Extract<Fx, { type: 'counter' }>, rel: number) {
+  return fx.start + fx.step * fx.steps.filter((s) => s <= rel + 1e-6).length;
+}
+
+/** Zoom / shake applied to the picture (video layer) at absolute time t. */
+export function cameraAt(clips: { start: number; duration: number; fx?: Fx }[], t: number) {
+  let scale = 1;
+  let cx = 0.5;
+  let cy = 0.5;
+  let dx = 0;
+  let dy = 0;
+  for (const c of clips) {
+    if (!c.fx || t < c.start || t >= c.start + c.duration) continue;
+    const rel = t - c.start;
+    if (c.fx.type === 'zoom') {
+      // ease in 0.12 s, hold, ease out 0.12 s
+      const k = Math.min(1, rel / 0.12, (c.duration - rel) / 0.12);
+      scale *= 1 + (c.fx.scale - 1) * Math.max(0, k);
+      cx = c.fx.x;
+      cy = c.fx.y;
+    } else if (c.fx.type === 'shake') {
+      dx += c.fx.intensity * Math.sin(t * 53);
+      dy += c.fx.intensity * Math.cos(t * 47);
+    }
+  }
+  return { scale, cx, cy, dx, dy };
+}

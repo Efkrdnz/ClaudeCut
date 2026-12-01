@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Eye, EyeOff, Lock, Unlock, Volume2, VolumeX } from 'lucide-react';
 import { addClips, clipEnd, deleteClips, edlDuration, LANE_INFO, moveClip, newId, setLane, slipClip, snapTime, splitAt, trimClip, type Clip, type Edl, type LaneId } from '@shared/edl';
 import { api } from '../../lib/api';
+import { FX_LABEL } from '@shared/fx';
 import { apply, cancelPreview, preview, select, setPlayhead, setPlaying, setZoom, useEdl } from '../../lib/edlStore';
 import { cx } from '../../ui';
 
@@ -106,6 +107,8 @@ export function Lanes() {
 }
 
 function Ruler({ width, zoom, timeAt }: { width: number; zoom: number; timeAt(x: number): number }) {
+  const markers = useEdl((s) => s.live?.markers ?? []);
+  const fmtLabel = useEdl((s) => (s.live ? `${s.live.width}x${s.live.height} · 30p` : ''));
   const step = zoom > 120 ? 1 : zoom > 40 ? 5 : zoom > 15 ? 10 : 30;
   const ticks: number[] = [];
   for (let t = 0; t * zoom < width; t += step) ticks.push(t);
@@ -117,7 +120,7 @@ function Ruler({ width, zoom, timeAt }: { width: number; zoom: number; timeAt(x:
   return (
     <div className="sticky top-0 z-20 flex h-6 bg-panel-2" style={{ height: RULER_H }}>
       <div className="sticky left-0 z-10 flex items-center border-b border-r border-line bg-panel-2 px-2 font-mono text-[10px] text-ink-3" style={{ width: HEADER_W }}>
-        1080x1920 · 30p
+        {fmtLabel}
       </div>
       <div
         className="relative flex-1 cursor-ew-resize border-b border-line"
@@ -129,6 +132,16 @@ function Ruler({ width, zoom, timeAt }: { width: number; zoom: number; timeAt(x:
             {Math.floor(t / 60)}:{String(t % 60).padStart(2, '0')}
           </div>
         ))}
+        {markers.map((m, i) => (
+          <button
+            key={`${m.t}-${i}`}
+            title={`${m.label || 'Marker'} at ${m.t.toFixed(2)} s: click to remove`}
+            onPointerDown={(ev) => ev.stopPropagation()}
+            onClick={() => apply((e) => ({ ...e, markers: e.markers.filter((_, k) => k !== i) }), 'Remove marker')}
+            className="absolute bottom-0 z-10 -ml-[5px] h-0 w-0 border-x-[5px] border-b-[9px] border-x-transparent border-b-gold hover:border-b-white"
+            style={{ left: m.t * zoom }}
+          />
+        ))}
       </div>
     </div>
   );
@@ -138,7 +151,11 @@ function LaneRow({ edl, lane, width, zoom, timeAt }: { edl: Edl; lane: LaneId; w
   const info = LANE_INFO[lane];
   const l = edl.lanes.find((x) => x.id === lane)!;
   const clips = edl.clips.filter((c) => c.lane === lane);
-  const h = laneH(lane);
+  // Overlapping clips (counter + stickers, stacked SFX) get their own sub-rows, up to 4.
+  const rows = stackRows(clips);
+  const nRows = Math.min(4, (rows.size ? Math.max(...rows.values()) : 0) + 1);
+  const rowH = laneH(lane);
+  const h = rowH + (nRows - 1) * Math.round(rowH * 0.72);
   const tool = useEdl((s) => s.tool);
 
   const onEmpty = (ev: React.PointerEvent) => {
@@ -182,7 +199,7 @@ function LaneRow({ edl, lane, width, zoom, timeAt }: { edl: Edl; lane: LaneId; w
         onPointerDown={onEmpty}
       >
         {clips.map((c) => (
-          <ClipView key={c.id} c={c} edl={edl} zoom={zoom} h={h} timeAt={timeAt} dim={l.hidden || l.muted} />
+          <ClipView key={c.id} c={c} edl={edl} zoom={zoom} h={nRows > 1 ? Math.round(rowH * 0.72) + 3 : rowH} top={3 + Math.min(3, rows.get(c.id) ?? 0) * Math.round(rowH * 0.72)} timeAt={timeAt} dim={l.hidden || l.muted} />
         ))}
       </div>
     </div>
@@ -197,7 +214,7 @@ function IconBtn({ children, on, title, onClick }: { children: React.ReactNode; 
   );
 }
 
-function ClipView({ c, edl, zoom, h, timeAt, dim }: { c: Clip; edl: Edl; zoom: number; h: number; timeAt(x: number): number; dim: boolean }) {
+function ClipView({ c, edl, zoom, h, top, timeAt, dim }: { c: Clip; edl: Edl; zoom: number; h: number; top: number; timeAt(x: number): number; dim: boolean }) {
   const selected = useEdl((s) => s.selection.includes(c.id));
   const tool = useEdl((s) => s.tool);
   const info = LANE_INFO[c.lane];
@@ -250,14 +267,15 @@ function ClipView({ c, edl, zoom, h, timeAt, dim }: { c: Clip; edl: Edl; zoom: n
     if (tool === 'select') drag(ev, 'move');
   };
 
-  const label = c.placeholder ? `⚠ ${c.placeholder}` : c.text ?? (c.words?.map((x) => x.w).join(' ') || c.name || (c.src ? c.src.split('/').pop() : ''));
+  const fxLabel = c.fx ? `${FX_LABEL[c.fx.type]}${c.fx.type === 'text' ? ` “${c.fx.text}”` : c.fx.type === 'sticker' && c.fx.label ? ` ${c.fx.label}` : c.fx.type === 'flash' ? ` ×${c.fx.count}${c.fx.region ? ' (region)' : ''}` : c.fx.type === 'counter' ? ` ${c.fx.steps.length} steps` : ''}` : null;
+  const label = c.placeholder ? `⚠ ${c.placeholder}` : fxLabel ?? c.text ?? (c.words?.map((x) => x.w).join(' ') || c.name || (c.src ? c.src.split('/').pop() : ''));
   return (
     <div
       onPointerDown={onDown}
       onDoubleClick={() => setPlayhead(c.start)}
       title={label}
       className={cx(
-        'absolute top-[3px] overflow-hidden rounded-[5px] border text-[11px] leading-tight',
+        'absolute overflow-hidden rounded-[5px] border text-[11px] leading-tight',
         selected ? 'z-10 border-white shadow-[0_0_0_1px_white]' : 'border-black/40',
         tool === 'razor' ? 'cursor-crosshair' : tool === 'select' ? 'cursor-grab' : tool === 'slip' ? 'cursor-col-resize' : 'cursor-pointer',
         dim && 'opacity-40',
@@ -267,6 +285,7 @@ function ClipView({ c, edl, zoom, h, timeAt, dim }: { c: Clip; edl: Edl; zoom: n
         left,
         width: w,
         height: h - 6,
+        top,
         background: c.placeholder ? 'repeating-linear-gradient(135deg, rgba(245,166,35,.18) 0 6px, rgba(245,166,35,.08) 6px 12px)' : info.color,
       }}
     >
@@ -327,3 +346,16 @@ function Waveform({ src, from, dur, width, height }: { src: string; from: number
 }
 
 export { clipEnd };
+
+/** Greedy row assignment for overlapping clips (longest-running first keeps the top row stable). */
+function stackRows(clips: Clip[]): Map<string, number> {
+  const out = new Map<string, number>();
+  const ends: number[] = [];
+  for (const c of [...clips].sort((a, b) => a.start - b.start || b.duration - a.duration)) {
+    let r = ends.findIndex((e) => e <= c.start + 1e-3);
+    if (r < 0) r = ends.length;
+    ends[r] = c.start + c.duration;
+    out.set(c.id, r);
+  }
+  return out;
+}

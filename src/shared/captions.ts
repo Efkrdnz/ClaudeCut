@@ -4,6 +4,7 @@
  */
 import type { Clip, Edl } from './edl';
 import { clipEnd } from './edl';
+import { counterValue } from './fx';
 
 export interface CaptionStyle {
   id: string;
@@ -83,6 +84,7 @@ export function buildAss(e: Edl): string {
     `Style: Caption,${st.font},${st.size},${assColor(st.color)},${assColor(st.highlight)},${assColor('#000000')},${assColor('#000000', 0x80)},-1,0,0,0,100,100,0,0,1,${st.outline},2,2,70,70,${Math.round(H * (1 - st.y))},1`,
     `Style: Title,${TITLE.font},${TITLE.size},${assColor(TITLE.color)},${assColor(TITLE.color)},${assColor(TITLE.box)},${assColor(TITLE.box)},-1,0,0,0,100,100,0,0,3,18,0,8,80,80,${Math.round(H * TITLE.y)},1`,
     `Style: Graphic,${GRAPHIC.font},${GRAPHIC.size},${assColor(GRAPHIC.color)},${assColor(GRAPHIC.color)},${assColor(GRAPHIC.box)},${assColor(GRAPHIC.box)},-1,0,0,0,100,100,0,0,3,14,0,8,80,80,${Math.round(H * GRAPHIC.y)},1`,
+    `Style: Fx,Inter ExtraBold,80,${assColor('#ffffff')},${assColor('#ffffff')},${assColor('#000000')},${assColor('#000000', 0x80)},-1,0,0,0,100,100,0,0,1,6,2,5,0,0,0,1`,
     `Style: Slot,${TITLE.font},52,${assColor('#ffffff')},${assColor('#ffffff')},${assColor('#1b1f24')},${assColor('#1b1f24')},-1,0,0,0,100,100,0,0,3,40,0,5,90,90,0,1`,
     '',
     '[Events]',
@@ -113,12 +115,48 @@ export function buildAss(e: Edl): string {
       lines.push(`Dialogue: 3,${assTime(c.start)},${assTime(clipEnd(c))},Title,,0,0,0,,${assEsc(c.text)}`);
     } else if (c.lane === 'G1' && c.text) {
       lines.push(`Dialogue: 4,${assTime(c.start)},${assTime(clipEnd(c))},Graphic,,0,0,0,,${assEsc(c.text)}`);
+    } else if (c.lane === 'X1' && c.fx) {
+      lines.push(...fxAss(c, W, H));
     } else if (c.lane === 'V2' && c.placeholder && !c.src) {
       // Unfilled b-roll / screen-recording slot: shows what to capture.
       lines.push(`Dialogue: 1,${assTime(c.start)},${assTime(clipEnd(c))},Slot,,0,0,0,,${assEsc(`[ ${c.placeholder} ]`)}`);
     }
   }
   return lines.join('\n') + '\n';
+}
+
+// ── Effects text (pop-ups, "+1" labels, counters) ───────────────────────────
+const POP = '\\fscx30\\fscy30\\t(0,150,\\fscx115\\fscy115)\\t(150,260,\\fscx100\\fscy100)';
+function fxAss(c: Clip, W: number, H: number): string[] {
+  const fx = c.fx!;
+  const out: string[] = [];
+  const a = c.start;
+  const b = clipEnd(c);
+  const px = (x: number) => Math.round(x * W);
+  const py = (y: number) => Math.round(y * H);
+  const float = (x: number, y: number) => `\\move(${px(x)},${py(y)},${px(x)},${py(y - Math.min(b - a, 1.2) * 0.07)})\\fad(0,300)`;
+  if (fx.type === 'text') {
+    const pos = fx.anim === 'float' ? float(fx.x, fx.y) : `\\pos(${px(fx.x)},${py(fx.y)})`;
+    const anim = fx.anim === 'none' ? '' : POP;
+    out.push(`Dialogue: 6,${assTime(a)},${assTime(b)},Fx,,0,0,0,,{\\an5${pos}\\fs${Math.round(fx.size)}\\c${assColor(fx.color)}${anim}}${assEsc(fx.text)}`);
+  } else if (fx.type === 'sticker' && fx.label) {
+    const lx = fx.x + fx.size * 0.6;
+    const pos = fx.anim === 'float' ? float(lx, fx.y) : `\\pos(${px(lx)},${py(fx.y)})`;
+    out.push(`Dialogue: 6,${assTime(a)},${assTime(b)},Fx,,0,0,0,,{\\an4${pos}\\fs${Math.round(fx.size * W * 0.75)}${fx.anim === 'none' ? '' : POP}}${assEsc(fx.label)}`);
+  } else if (fx.type === 'counter') {
+    // one event per value; each increment pops
+    const marks = [0, ...fx.steps.filter((s) => s > 1e-6)].sort((p, q) => p - q);
+    const nx = fx.icon ? fx.x + fx.size * 0.65 : fx.x;
+    marks.forEach((m, i) => {
+      const from = a + m;
+      const to = i + 1 < marks.length ? a + marks[i + 1] : b;
+      if (to - from < 0.01) return;
+      const v = counterValue(fx, m);
+      const pop = i === 0 && m === 0 && fx.steps[0] !== 0 ? '' : '\\t(0,120,\\fscx130\\fscy130)\\t(120,240,\\fscx100\\fscy100)';
+      out.push(`Dialogue: 6,${assTime(from)},${assTime(to)},Fx,,0,0,0,,{\\an4\\pos(${px(nx)},${py(fx.y)})\\fs${Math.round(fx.size * W * 0.9)}${pop}}${assEsc(`${fx.prefix}${v}`)}`);
+    });
+  }
+  return out;
 }
 
 // ── SRT ──────────────────────────────────────────────────────────────────────

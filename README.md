@@ -165,6 +165,31 @@ Connect HeyGen in **Add Connection** (or set `HEYGEN_API_KEY` in `.env`). In the
 
 **Testing without real accounts:** run `npx tsx scripts/fake-platforms.ts`, then start the app with `ARK_PLATFORM_BASE=http://127.0.0.1:5299 ARK_DEV_PLAIN_SECRETS=1`.
 
+## AI edit commands (phase A of `docs/AI_EDIT_PLAN.md`)
+
+In any timeline, type into **Ask ARK to edit…**. For example:
+- `every time I say "look at those obsidian towers" make the towers blink red twice`
+- `at each marker add a 🍉 with +1 floating up, a bing sound, and a counter top right`
+
+**How it works**
+1. Claude turns the request into a plan: a **trigger** (a spoken phrase found in the transcript, markers you drop with **M**, explicit times, the playhead, the selected clip, or "every N s") and **actions**.
+2. Actions can be stickers/icons with "+1", text pop-ups, a counter, SFX (bing, ding, coin, pop, whoosh, hit, boom, riser), flash/blink/tint, punch zoom and shake.
+3. You review the moments it found (untick wrong ones, click one to jump there). If the effect targets an object, you draw a box on the preview.
+4. **Apply** adds everything to the new **X1 Effects** lane (SFX go to A3) as one undo step, logged in Claude's decisions.
+5. **Delete this whole AI edit** in the inspector removes the whole group.
+
+Effects render identically in the preview and the export:
+- emoji icons are rendered once to images;
+- text, "+1" labels and counters go through libass;
+- zoom/shake is a time-based crop;
+- flashes are timed boxes.
+
+Timelines can now be **9:16, 16:9, 1:1 or 4:5** (16:9 for gameplay). Add any video as the main picture + sound with **main** in the Media bin.
+
+Not yet (phases B and C):
+- ARK can't see the pixels, so visual events need markers, and object effects use a fixed box.
+- Gemini event finding, plus GPU tracking and masks (SAM 2), come next.
+
 ## Tests
 
 `npm test` runs the unit tests: stats, cut picking, scripts, the audio chain, EDL operations, captions, alignment and assembly.

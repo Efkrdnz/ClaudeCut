@@ -11,6 +11,7 @@ import type { JobCtx } from '../jobs';
 import { buildAss, buildSrt } from '../../shared/captions';
 import { clipEnd, edlDuration, normaliseEdl, type Clip, type Edl } from '../../shared/edl';
 import { correctionToFfmpeg, LOOKS, type LookPreset } from '../../shared/audio';
+import { blinkRanges, POP_EXPR, type Fx } from '../../shared/fx';
 
 const IMAGE = /\.(png|jpe?g|webp)$/i;
 const f3 = (n: number) => n.toFixed(3);
@@ -82,6 +83,57 @@ export function buildRender(e: Edl, opts: { assName: string; fontsDir: string; e
       last = `po${i}`;
     });
   }
+  // ── Effects lane (X1) ──
+  const fxClips = hidden.has('X1') ? [] : e.clips.filter((c) => c.lane === 'X1' && c.fx);
+  // Punch zoom + shake: a time-varying crop of the picture (before text/stickers, like the preview).
+  const cam = fxClips.filter((c) => c.fx!.type === 'zoom' || c.fx!.type === 'shake');
+  if (cam.length) {
+    const win = (c: Clip) => `between(t,${f3(c.start)},${f3(clipEnd(c))})`;
+    const ease = (c: Clip) => `max(0,min(1,min((t-${f3(c.start)})/0.12,(${f3(clipEnd(c))}-t)/0.12)))`;
+    const zooms = cam.filter((c) => c.fx!.type === 'zoom');
+    const shakes = cam.filter((c) => c.fx!.type === 'shake');
+    const z = zooms.length ? `(1${zooms.map((c) => `+${win(c)}*${((c.fx as any).scale - 1).toFixed(3)}*${ease(c)}`).join('')})` : '1';
+    const cx = zooms.length ? `(0.5${zooms.map((c) => `+${win(c)}*${((c.fx as any).x - 0.5).toFixed(3)}`).join('')})` : '0.5';
+    const cy = zooms.length ? `(0.5${zooms.map((c) => `+${win(c)}*${((c.fx as any).y - 0.5).toFixed(3)}`).join('')})` : '0.5';
+    const sx = shakes.length ? shakes.map((c) => `+${win(c)}*${(c.fx as any).intensity}*sin(t*53)`).join('') : '';
+    const sy = shakes.length ? shakes.map((c) => `+${win(c)}*${(c.fx as any).intensity}*cos(t*47)`).join('') : '';
+    // Extra 6 % margin whenever shaking so the frame never shows an edge.
+    const zz = shakes.length ? `(${z}*(1${shakes.map((c) => `+0.06*${win(c)}`).join('')}))` : z;
+    graph.push(
+      `[${last}]crop=w='iw/${zz}':h='ih/${zz}':x='max(0,min(iw-ow,iw*(${cx}${sx})-ow/2))':y='max(0,min(ih-oh,ih*(${cy}${sy})-oh/2))',scale=${W}:${H},setsar=1[cam]`,
+    );
+    last = 'cam';
+  }
+  // Flash / blink / tint
+  for (const [i, c] of fxClips.filter((c) => c.fx!.type === 'flash').entries()) {
+    const fx = c.fx as Extract<Fx, { type: 'flash' }>;
+    const r = fx.region ?? { x: 0, y: 0, w: 1, h: 1 };
+    const en = blinkRanges(c.start, c.duration, fx.count).map(([a, b]) => `between(t,${f3(a)},${f3(b)})`).join('+');
+    const col = `0x${fx.color.replace('#', '')}@${fx.opacity.toFixed(2)}`;
+    graph.push(
+      `[${last}]drawbox=x=${Math.round(r.x * W)}:y=${Math.round(r.y * H)}:w=${Math.max(2, Math.round(r.w * W))}:h=${Math.max(2, Math.round(r.h * H))}:color=${col}:t=fill:enable='${en}'[fl${i}]`,
+    );
+    last = `fl${i}`;
+  }
+  // Stickers / icons (and counter icons): animated image overlays
+  for (const c of fxClips.filter((c) => c.fx!.type === 'sticker' || (c.fx!.type === 'counter' && (c.fx as any).icon))) {
+    const fx = c.fx as any;
+    const img = fx.type === 'sticker' ? fx.image : fx.icon;
+    if (!img) continue;
+    inputs.push('-loop', '1', '-framerate', '30', '-t', f3(c.duration), '-i', mediaPath(img));
+    const k = n++;
+    const w = Math.round(fx.size * W);
+    const anim = fx.type === 'sticker' && fx.anim !== 'none';
+    const scale = anim ? `scale=w='${w}*${POP_EXPR}':h=-1:eval=frame` : `scale=${w}:-1`;
+    const fade = fx.type === 'sticker' && fx.anim === 'float' ? `,fade=t=out:st=${f3(Math.max(0, c.duration - 0.3))}:d=0.3:alpha=1` : '';
+    graph.push(`[${k}:v]format=rgba,${scale}${fade},setpts=PTS+${f3(c.start)}/TB[st${k}]`);
+    const dy = fx.type === 'sticker' && fx.anim === 'float' ? `-${(0.07 * H).toFixed(1)}*min(t-${f3(c.start)},1.2)` : '';
+    graph.push(
+      `[${last}][st${k}]overlay=x='${(fx.x * W).toFixed(1)}-overlay_w/2':y='${(fx.y * H).toFixed(1)}-overlay_h/2${dy}':eval=frame:eof_action=pass:enable='between(t,${f3(c.start)},${f3(clipEnd(c))})'[so${k}]`,
+    );
+    last = `so${k}`;
+  }
+
   graph.push(`[${last}]ass=${opts.assName}:fontsdir=${opts.fontsDir},format=yuv420p[vout]`);
 
   // Audio

@@ -124,6 +124,20 @@ function MediaBin({ sessionId }: { sessionId: string | null }) {
     apply((e) => addClips(e, [clip]), `Add ${a.name}`);
   };
 
+  const addMain = (a: Asset) => {
+    const dur = Math.max(0.1, a.duration ?? 3);
+    const t = useEdl.getState().playhead;
+    const link = newId();
+    apply(
+      (e) =>
+        addClips(e, [
+          { id: newId(), lane: 'V1', start: t, duration: dur, src: a.url, in: 0, muted: true, linkId: link, name: a.name },
+          ...(a.hasAudio ? [{ id: newId(), lane: 'A1' as const, start: t, duration: dur, src: a.url, in: 0, linkId: link, name: `${a.name} audio` }] : []),
+        ]),
+      `Add ${a.name} as main video`,
+    );
+  };
+
   const addTake = (src: string, dur: number, label: string) => {
     const t = useEdl.getState().playhead;
     const link = newId();
@@ -189,6 +203,7 @@ function MediaBin({ sessionId }: { sessionId: string | null }) {
                 name={a.name}
                 sub={`${a.duration ? `${a.duration.toFixed(1)} s` : ''}${a.note ? ` · ${a.note}` : ''}`}
                 onAdd={() => addAsset(a)}
+                onMain={(a.kind === 'broll' || a.kind === 'screen') && a.width ? () => addMain(a) : undefined}
                 onNote={
                   a.builtin
                     ? undefined
@@ -207,7 +222,7 @@ function MediaBin({ sessionId }: { sessionId: string | null }) {
   );
 }
 
-function Row({ icon, thumb, name, sub, onAdd, onNote, onDelete }: { icon: React.ReactNode; thumb?: string | null; name: string; sub: string; onAdd(): void; onNote?(): void; onDelete?(): void }) {
+function Row({ icon, thumb, name, sub, onAdd, onMain, onNote, onDelete }: { icon: React.ReactNode; thumb?: string | null; name: string; sub: string; onAdd(): void; onMain?(): void; onNote?(): void; onDelete?(): void }) {
   return (
     <div className="group flex items-center gap-2 rounded-[6px] bg-panel px-1.5 py-1">
       {thumb ? <img src={thumb} alt="" className="h-9 w-6 rounded-[3px] object-cover" /> : <span className="grid h-9 w-6 place-items-center text-ink-3">{icon}</span>}
@@ -227,9 +242,75 @@ function Row({ icon, thumb, name, sub, onAdd, onNote, onDelete }: { icon: React.
           <Trash2 size={12} />
         </button>
       )}
-      <button onClick={onAdd} className="btn-dark grid h-7 w-7 place-items-center rounded-[6px]" title="Add at playhead">
+      {onMain && (
+        <button onClick={onMain} className="btn-dark h-7 rounded-[6px] px-1.5 text-[10px] font-semibold" title="Add as the main video (V1 picture + A1 sound) at the playhead, e.g. gameplay">
+          main
+        </button>
+      )}
+      <button onClick={onAdd} className="btn-dark grid h-7 w-7 place-items-center rounded-[6px]" title="Add at playhead (V2 overlay)">
         <Plus size={13} />
       </button>
+    </div>
+  );
+}
+
+function FxInspector({ c, upd }: { c: Clip; upd(p: Partial<Clip>, label?: string): void }) {
+  const fx = c.fx!;
+  const set = (patch: Record<string, unknown>) => upd({ fx: { ...fx, ...patch } as Clip['fx'] }, 'Edit effect');
+  const n = (label: string, v: number, k: string, step = 0.01, min = 0, max = 1) => (
+    <label className="flex items-center justify-between gap-2 text-[12px] text-ink-2">
+      {label}
+      <input
+        type="number"
+        step={step}
+        min={min}
+        max={max}
+        defaultValue={v}
+        key={`${c.id}-${k}-${v}`}
+        onBlur={(e) => {
+          const x = Number(e.target.value);
+          if (Number.isFinite(x) && x !== v) set({ [k]: Math.max(min, Math.min(max, x)) });
+        }}
+        className="field h-7 w-24 px-2 text-right font-mono text-[12px]"
+      />
+    </label>
+  );
+  return (
+    <div className="space-y-1.5 rounded-[7px] border border-line bg-panel p-2">
+      <div className="text-[11px] font-bold uppercase tracking-wide text-ink-3">{fx.type}</div>
+      {'x' in fx && n('X (0–1)', fx.x, 'x')}
+      {'y' in fx && n('Y (0–1)', fx.y, 'y')}
+      {fx.type === 'sticker' && n('Size', fx.size, 'size', 0.01, 0.02, 0.6)}
+      {fx.type === 'counter' && n('Size', fx.size, 'size', 0.01, 0.02, 0.3)}
+      {fx.type === 'text' && n('Size (px)', fx.size, 'size', 2, 16, 300)}
+      {fx.type === 'flash' && n('Blinks (0 = tint)', fx.count, 'count', 1, 0, 20)}
+      {fx.type === 'flash' && n('Opacity', fx.opacity, 'opacity', 0.05, 0.05, 1)}
+      {fx.type === 'zoom' && n('Scale', fx.scale, 'scale', 0.05, 1.02, 3)}
+      {fx.type === 'shake' && n('Intensity', fx.intensity, 'intensity', 0.002, 0.002, 0.08)}
+      {(fx.type === 'text' || fx.type === 'flash') && (
+        <label className="flex items-center justify-between gap-2 text-[12px] text-ink-2">
+          Colour
+          <input type="color" value={fx.color} onChange={(e) => set({ color: e.target.value })} className="h-7 w-12 bg-transparent" />
+        </label>
+      )}
+      {fx.type === 'text' && (
+        <input defaultValue={fx.text} key={c.id} onBlur={(e) => e.target.value !== fx.text && set({ text: e.target.value })} className="field h-8 w-full px-2 text-[13px]" />
+      )}
+      {fx.type === 'sticker' && (
+        <input defaultValue={fx.label ?? ''} key={`${c.id}-l`} placeholder="Label (e.g. +1)" onBlur={(e) => set({ label: e.target.value || undefined })} className="field h-8 w-full px-2 text-[13px]" />
+      )}
+      {(fx.type === 'sticker' || fx.type === 'text') && (
+        <select value={fx.anim} onChange={(e) => set({ anim: e.target.value })} className="field h-8 w-full px-2 text-[12px]">
+          <option value="float">Float up + fade</option>
+          <option value="pop">Pop in</option>
+          <option value="none">No animation</option>
+        </select>
+      )}
+      {fx.type === 'flash' && fx.region && (
+        <button onClick={() => set({ region: null })} className="text-[11px] text-ink-3 underline hover:text-ink">
+          Use the whole frame instead of the region
+        </button>
+      )}
     </div>
   );
 }
@@ -302,6 +383,20 @@ function Inspector() {
             className="field h-8 w-full px-2 text-[13px]"
           />
         </label>
+      )}
+      {c.fx && <FxInspector c={c} upd={upd} />}
+      {c.group && (
+        <Button
+          size="sm"
+          variant="ghost"
+          className="text-rec"
+          onClick={() => {
+            const n = live.clips.filter((x) => x.group === c.group).length;
+            if (confirm(`Delete all ${n} clips this AI edit created?`)) apply((e) => deleteClips(e, e.clips.filter((x) => x.group === c.group).map((x) => x.id)), 'Delete AI edit');
+          }}
+        >
+          <Trash2 size={13} /> Delete this whole AI edit ({live.clips.filter((x) => x.group === c.group).length} clips)
+        </Button>
       )}
       {c.placeholder && (
         <div className="rounded-[6px] border border-dashed border-gold/60 p-2 text-[12px] text-gold">

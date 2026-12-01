@@ -11,7 +11,7 @@ import { brandRoutes } from './routes/brands';
 import { swipeRoutes } from './routes/swipes';
 import { scriptRoutes } from './routes/scripts';
 import { studioRoutes } from './routes/studio';
-import { timelineRoutes } from './routes/timelines';
+import { commandRoutes, timelineRoutes } from './routes/timelines';
 import { assetRoutes } from './routes/assets';
 import { heygenRoutes } from './routes/heygen';
 import { deliverRoutes } from './routes/deliver';
@@ -47,6 +47,7 @@ export async function buildServer(opts: { rendererDir?: string } = {}) {
   await app.register(scriptRoutes);
   await app.register(studioRoutes);
   await app.register(timelineRoutes);
+  await app.register(commandRoutes);
   await app.register(assetRoutes);
   await app.register(heygenRoutes);
   await app.register(deliverRoutes);

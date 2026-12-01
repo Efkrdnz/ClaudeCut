@@ -1,0 +1,231 @@
+import { useEffect, useState } from 'react';
+import { Bot, Crosshair, RotateCcw, Sparkles, Wand2, X } from 'lucide-react';
+import { addClips, edlDuration, newId } from '@shared/edl';
+import { buildFxClips, resolveTrigger, type EditPlan, type Moment } from '@shared/fxbuild';
+import type { Job } from '@shared/types';
+import { api } from '../../lib/api';
+import { apply, flushSave, setPlayhead, setPlaying, useEdl } from '../../lib/edlStore';
+import { setRegion, startDrawing, stopDrawing, useFxUi } from '../../lib/fxUi';
+import { resolveIcons } from '../../lib/icons';
+import { useJob } from '../../lib/useJob';
+import { Button, cx } from '../../ui';
+
+const SFX = ['bing', 'ding', 'coin', 'pop', 'whoosh', 'hit', 'boom', 'riser'];
+const EXAMPLES = [
+  'every time I say "look at those obsidian towers" make the towers blink red twice',
+  'at each marker add a 🍉 with +1 that floats up, a bing sound, and a counter top right',
+  'shake the screen and zoom in 1.3× here',
+  'put "NO WAY" in big yellow text at the playhead',
+];
+const fmt = (t: number) => `${Math.floor(t / 60)}:${(t % 60).toFixed(2).padStart(5, '0')}`;
+
+interface Proposal {
+  command: string;
+  plan: EditPlan;
+  moments: Moment[];
+  picked: Record<number, boolean>;
+  wordsSource: string;
+}
+
+/** "Ask ARK to edit…": Claude plans, you review the moments, apply as one undo step. */
+export function CommandBar({ timelineId }: { timelineId: string }) {
+  const [text, setText] = useState('');
+  const [started, setStarted] = useState<Job | null>(null);
+  const [prop, setProp] = useState<Proposal | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const job = useJob(started, [['usage']]);
+  const region = useFxUi((s) => s.region);
+  const drawing = useFxUi((s) => s.drawing);
+  const running = job?.status === 'running';
+
+  useEffect(() => {
+    if (job?.status === 'done') {
+      const r = job.result as { plan: EditPlan; moments: Moment[]; wordsSource: string };
+      setProp({ command: started ? text : '', plan: r.plan, moments: r.moments, picked: Object.fromEntries(r.moments.map((_, i) => [i, true])), wordsSource: r.wordsSource });
+      if (r.plan.needs_region && !useFxUi.getState().region) startDrawing(r.plan.region_prompt || 'Drag a box around the target');
+    }
+    if (job?.status === 'error') setErr(job.error ?? 'The command failed');
+  }, [job?.status]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const send = async () => {
+    const e = useEdl.getState();
+    if (!e.live || !text.trim()) return;
+    setErr(null);
+    setProp(null);
+    setRegion(null);
+    stopDrawing();
+    await flushSave();
+    const sel = e.live.clips.find((c) => c.id === e.selection[0]);
+    try {
+      const r = await api.editCommand(timelineId, {
+        command: text.trim(),
+        edl: e.live,
+        playhead: e.playhead,
+        selection: sel ? { start: sel.start, end: sel.start + sel.duration } : null,
+      });
+      setStarted(r.job);
+    } catch (x) {
+      setErr((x as Error).message);
+    }
+  };
+
+  // Re-find moments (after dropping more markers, or with the playhead somewhere else)
+  const refind = async () => {
+    if (!prop) return;
+    const e = useEdl.getState().live!;
+    const words = prop.plan.trigger.kind === 'phrase' ? (await api.timelineWords(e)).words : [];
+    const moments = resolveTrigger(prop.plan.trigger, { words, markers: e.markers, playhead: useEdl.getState().playhead, selection: null, duration: edlDuration(e) });
+    setProp({ ...prop, moments, picked: Object.fromEntries(moments.map((_, i) => [i, true])) });
+  };
+
+  const doApply = async () => {
+    if (!prop) return;
+    setBusy(true);
+    setErr(null);
+    try {
+      const icons = await resolveIcons(prop.plan.actions.map((a) => a.icon ?? '').filter(Boolean));
+      const e = useEdl.getState().live!;
+      const ts = prop.moments.filter((_, i) => prop.picked[i]).map((m) => m.t);
+      const built = buildFxClips(prop.plan, ts, {
+        region: useFxUi.getState().region,
+        duration: edlDuration(e),
+        icon: (i) => icons.get(i) ?? null,
+        sfxUrl: (n) => `/media/sfx/${n}.wav`,
+        sfxNames: SFX,
+      });
+      if (!built.clips.length) throw new Error(built.warnings[0] ?? 'Nothing to add: tick at least one moment.');
+      apply(
+        (x) => ({
+          ...addClips(x, built.clips),
+          decisions: [
+            ...x.decisions,
+            {
+              id: newId(),
+              by: 'claude' as const,
+              summary: `“${prop.command}”: ${prop.plan.understood} (${ts.length} moment${ts.length === 1 ? '' : 's'}, ${built.clips.length} clips)${built.warnings.length ? ` · ${built.warnings.join(' ')}` : ''}`,
+              clipIds: built.clips.map((c) => c.id),
+              at: new Date().toISOString(),
+            },
+          ],
+        }),
+        `AI: ${prop.command.slice(0, 40)}`,
+      );
+      setProp(null);
+      setText('');
+      setRegion(null);
+      stopDrawing();
+    } catch (x) {
+      setErr((x as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const pickedCount = prop ? prop.moments.filter((_, i) => prop.picked[i]).length : 0;
+  const needsRegion = !!prop?.plan.needs_region && prop.plan.actions.some((a) => a.at_region);
+
+  return (
+    <div className="space-y-1.5">
+      <form
+        className="flex gap-1.5"
+        onSubmit={(e) => {
+          e.preventDefault();
+          send();
+        }}
+      >
+        <div className="field flex h-10 flex-1 items-center gap-2 px-3 focus-within:border-gold">
+          <Wand2 size={15} className="shrink-0 text-gold" />
+          <input
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            onKeyDown={(e) => e.stopPropagation()}
+            list="ark-cmd-examples"
+            placeholder='Ask ARK to edit… e.g. every time I say "look at those towers" make them blink red twice'
+            className="h-full flex-1 bg-transparent text-[13px] outline-none placeholder:text-ink-3"
+            aria-label="Edit command"
+          />
+          <datalist id="ark-cmd-examples">
+            {EXAMPLES.map((x) => (
+              <option key={x} value={x} />
+            ))}
+          </datalist>
+        </div>
+        <Button variant="gold" className="h-10" disabled={running || !text.trim()}>
+          <Sparkles size={14} /> {running ? `${job?.step ?? 'Thinking'}…` : 'Do it'}
+        </Button>
+      </form>
+      {err && <p className="rounded-[6px] border border-rec/50 bg-rec/10 px-2 py-1 text-[12px] text-rec">{err}</p>}
+
+      {prop && (
+        <div className="space-y-2 rounded-[8px] border border-gold/50 bg-gold/5 p-2.5 text-[12px]">
+          <div className="flex items-start gap-2">
+            <Bot size={15} className="mt-0.5 shrink-0 text-gold" />
+            <div className="flex-1">
+              <div className="text-[13px] font-semibold text-ink">{prop.plan.understood}</div>
+              <div className="mt-0.5 text-ink-3">
+                {prop.plan.actions.map((a) => a.type).join(' + ')} · trigger: {prop.plan.trigger.kind}
+                {prop.plan.trigger.phrase ? ` “${prop.plan.trigger.phrase}”` : ''}
+                {prop.plan.trigger.kind === 'phrase' && ` (transcript: ${prop.wordsSource})`}
+              </div>
+            </div>
+            <button onClick={() => (setProp(null), setRegion(null), stopDrawing())} className="text-ink-3 hover:text-ink" title="Discard">
+              <X size={15} />
+            </button>
+          </div>
+          {prop.plan.notes.map((n, i) => (
+            <p key={i} className="rounded-[5px] bg-panel px-2 py-1 text-gold">
+              {n}
+            </p>
+          ))}
+
+          {needsRegion && (
+            <div className={cx('flex items-center gap-2 rounded-[6px] px-2 py-1.5', region ? 'bg-payoff/10 text-payoff' : 'bg-rec/10 text-ink')}>
+              <Crosshair size={14} />
+              <span className="flex-1">{region ? 'Region set on the preview.' : drawing ? `${prop.plan.region_prompt} on the preview (drag on the video).` : prop.plan.region_prompt}</span>
+              <Button size="sm" onClick={() => startDrawing(prop.plan.region_prompt)}>
+                {region ? 'Redraw' : 'Draw region'}
+              </Button>
+            </div>
+          )}
+
+          <div className="flex items-center justify-between">
+            <span className="font-semibold">
+              {prop.moments.length} moment{prop.moments.length === 1 ? '' : 's'} found · {pickedCount} selected
+            </span>
+            <button onClick={refind} className="flex items-center gap-1 text-ink-3 hover:text-gold" title="Look again (e.g. after dropping more markers with M)">
+              <RotateCcw size={12} /> Find again
+            </button>
+          </div>
+          <div className="max-h-[120px] space-y-0.5 overflow-y-auto">
+            {prop.moments.map((m, i) => (
+              <label key={i} className="flex cursor-pointer items-center gap-2 rounded-[5px] px-1.5 py-0.5 hover:bg-raised">
+                <input type="checkbox" checked={!!prop.picked[i]} onChange={(e) => setProp({ ...prop, picked: { ...prop.picked, [i]: e.target.checked } })} />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPlaying(false);
+                    setPlayhead(Math.max(0, m.t - 0.5));
+                  }}
+                  className="font-mono text-gold hover:underline"
+                  title="Jump there"
+                >
+                  {fmt(m.t)}
+                </button>
+                <span className="truncate text-ink-2">{m.label}</span>
+              </label>
+            ))}
+          </div>
+          <div className="flex justify-end gap-2">
+            <Button size="sm" onClick={() => (setProp(null), setRegion(null), stopDrawing())}>
+              Cancel
+            </Button>
+            <Button size="sm" variant="gold" disabled={busy || !pickedCount || (needsRegion && !region)} onClick={doApply} title={needsRegion && !region ? 'Draw the region first' : ''}>
+              {busy ? 'Applying…' : `Apply to ${pickedCount} moment${pickedCount === 1 ? '' : 's'}`}
+            </Button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

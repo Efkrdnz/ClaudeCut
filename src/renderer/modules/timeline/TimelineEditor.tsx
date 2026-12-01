@@ -46,6 +46,7 @@ import { Preview } from './Preview';
 import { Lanes } from './Lanes';
 import { SidePanel } from './SidePanel';
 import { LivePanel } from './LivePanel';
+import { CommandBar } from './CommandBar';
 
 const TOOLS: { id: Tool; icon: React.ReactNode; label: string; key: string }[] = [
   { id: 'select', icon: <MousePointer2 size={15} />, label: 'Select / move / trim', key: 'V' },
@@ -118,7 +119,10 @@ export function TimelineEditor({ timelineId }: { timelineId: string }) {
       } else if (e.key.toLowerCase() === 'c' && !mod) apply((x) => splitAt(x, s.playhead), 'Cut at playhead');
       else if (e.key === 'ArrowLeft') setPlayhead(s.playhead - (e.shiftKey ? 1 : 1 / 30));
       else if (e.key === 'ArrowRight') setPlayhead(s.playhead + (e.shiftKey ? 1 : 1 / 30));
-      else if (e.key === 'Home') setPlayhead(0);
+      else if ((e.key === 'm' || e.key === 'M') && !mod) {
+        const t = s.playhead;
+        apply((x) => ({ ...x, markers: [...x.markers, { t: Math.round(t * 1000) / 1000, label: `M${x.markers.length + 1}` }].sort((a, b) => a.t - b.t) }), 'Marker');
+      } else if (e.key === 'Home') setPlayhead(0);
       else if (e.key === 'End') setPlayhead(edlDuration(s.live));
       else if (e.key === '=' || e.key === '+') setZoom(s.zoom * 1.25);
       else if (e.key === '-') setZoom(s.zoom / 1.25);
@@ -207,6 +211,7 @@ export function TimelineEditor({ timelineId }: { timelineId: string }) {
           )}
         </div>
       )}
+      <CommandBar timelineId={timelineId} />
       {err && <p className="rounded-[6px] border border-rec/50 bg-rec/10 px-2 py-1 text-[12px] text-rec">{err}</p>}
       {report && <ReportBar r={report} onClose={() => setReport(null)} />}
 
@@ -327,6 +332,28 @@ function Toolbar() {
           </option>
         ))}
       </select>
+      <select
+        value={`${live.width}x${live.height}`}
+        onChange={(e) => {
+          const [w, h] = e.target.value.split('x').map(Number);
+          apply((x) => ({ ...x, width: w, height: h }), 'Format');
+        }}
+        className="field ml-1 h-8 px-2 text-[12px]"
+        title="Output format"
+      >
+        <option value="1080x1920">9:16 · Reels/Shorts</option>
+        <option value="1920x1080">16:9 · YouTube/gameplay</option>
+        <option value="1080x1080">1:1 · Square</option>
+        <option value="1080x1350">4:5 · Feed</option>
+      </select>
+      <span className="ml-2 flex items-center gap-1 text-[11px] text-ink-3" title="Press M while watching to mark moments (e.g. each pickup), then say “at the markers …”">
+        <span className="h-0 w-0 border-x-[4px] border-b-[7px] border-x-transparent border-b-gold" /> {live.markers.length} marker{live.markers.length === 1 ? '' : 's'} (M)
+        {live.markers.length > 0 && (
+          <button onClick={() => apply((x) => ({ ...x, markers: [] }), 'Clear markers')} className="ml-1 underline hover:text-ink">
+            clear
+          </button>
+        )}
+      </span>
       <div className="flex-1" />
       <span className="text-[11px] text-ink-3">{error ? <span className="text-rec">not saved: {error}</span> : saving ? 'saving…' : savedAt ? 'saved' : ''}</span>
       <button onClick={() => setZoom(zoom / 1.25)} className="grid h-8 w-8 place-items-center rounded-[7px] text-ink-2 hover:bg-raised" title="Zoom out (-)">

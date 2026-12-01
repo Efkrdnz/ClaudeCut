@@ -4,15 +4,24 @@
  * captions with the active word highlighted). Media elements are pooled by source and kept in
  * sync with the playhead; audio plays from the A lanes.
  */
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { setRegion, stopDrawing, useFxUi } from '../../lib/fxUi';
 import { clipEnd, edlDuration, type Clip, type Edl } from '@shared/edl';
 import { captionStyle, clipWords, GRAPHIC, TITLE } from '@shared/captions';
 import { LOOKS, type LookPreset } from '@shared/audio';
+import { blinkOn, cameraAt, counterValue, floatAlpha, floatDy, popScale } from '@shared/fx';
 import { setPlayhead, setPlaying, useEdl } from '../../lib/edlStore';
 
-const CW = 540;
-const CH = 960;
-const S = CW / 1080; // canvas px per export px
+// Canvas size follows the timeline's format (long side 960 px); S = canvas px per export px.
+let CW = 540;
+let CH = 960;
+let S = CW / 1080;
+function setFormat(w: number, h: number) {
+  const long = 960;
+  CW = w >= h ? long : Math.round((long * w) / h);
+  CH = w >= h ? Math.round((long * h) / w) : long;
+  S = CW / w;
+}
 const IMAGE = /\.(png|jpe?g|webp)(\?|$)/i;
 
 const videos = new Map<string, HTMLVideoElement>();
@@ -112,7 +121,18 @@ function boxedText(g: CanvasRenderingContext2D, text: string, y: number, font: s
   });
 }
 
-export function render(g: CanvasRenderingContext2D, e: Edl, t: number, playing: boolean) {
+// Offscreen picture layer, so punch zoom / shake can transform the video like the export does.
+let layerCanvas: HTMLCanvasElement | null = null;
+function layer() {
+  layerCanvas ??= document.createElement('canvas');
+  if (layerCanvas.width !== CW || layerCanvas.height !== CH) Object.assign(layerCanvas, { width: CW, height: CH });
+  return layerCanvas.getContext('2d')!;
+}
+
+export function render(out: CanvasRenderingContext2D, e: Edl, t: number, playing: boolean) {
+  setFormat(e.width, e.height);
+  if (out.canvas.width !== CW || out.canvas.height !== CH) Object.assign(out.canvas, { width: CW, height: CH });
+  let g = layer();
   const hidden = new Set(e.lanes.filter((l) => l.hidden).map((l) => l.id));
   const mutedLanes = new Set(e.lanes.filter((l) => l.muted).map((l) => l.id));
   g.fillStyle = '#000';
@@ -169,6 +189,52 @@ export function render(g: CanvasRenderingContext2D, e: Edl, t: number, playing: 
   }
   for (const [src, v] of videos) if (!usedVideos.has(src) && !v.paused) v.pause();
 
+  // Picture → screen, through zoom / shake
+  const fxAll = hidden.has('X1') ? [] : e.clips.filter((c) => c.lane === 'X1' && c.fx);
+  const cam = cameraAt(fxAll, t);
+  out.fillStyle = '#000';
+  out.fillRect(0, 0, CW, CH);
+  if (cam.scale === 1 && !cam.dx && !cam.dy) out.drawImage(layerCanvas!, 0, 0);
+  else {
+    const z = cam.scale * (cam.dx || cam.dy ? 1.06 : 1);
+    const w = CW / z;
+    const h = CH / z;
+    const x = Math.max(0, Math.min(CW - w, CW * (cam.cx + cam.dx) - w / 2));
+    const y = Math.max(0, Math.min(CH - h, CH * (cam.cy + cam.dy) - h / 2));
+    out.drawImage(layerCanvas!, x, y, w, h, 0, 0, CW, CH);
+  }
+  g = out;
+  const fxNow = fxAll.filter((c) => t >= c.start && t < clipEnd(c));
+  // Flash / blink / tint
+  for (const c of fxNow) {
+    if (c.fx!.type !== 'flash') continue;
+    const fx = c.fx!;
+    if (!blinkOn(fx.count, t - c.start, c.duration)) continue;
+    const r = fx.region ?? { x: 0, y: 0, w: 1, h: 1 };
+    g.save();
+    g.globalAlpha = fx.opacity;
+    g.fillStyle = fx.color;
+    g.fillRect(r.x * CW, r.y * CH, r.w * CW, r.h * CH);
+    g.restore();
+  }
+  // Stickers + counter icons
+  for (const c of fxNow) {
+    const fx = c.fx!;
+    const rel = t - c.start;
+    if (fx.type === 'sticker' || (fx.type === 'counter' && fx.icon)) {
+      const im = imageFor(fx.type === 'sticker' ? fx.image : fx.icon!);
+      if (!im.complete || !im.naturalWidth) continue;
+      const sc = fx.type === 'sticker' && fx.anim !== 'none' ? popScale(rel) : 1;
+      const w = fx.size * CW * sc;
+      const h = (w * im.naturalHeight) / im.naturalWidth;
+      const dy = fx.type === 'sticker' && fx.anim === 'float' ? floatDy(rel) * CH : 0;
+      g.save();
+      if (fx.type === 'sticker' && fx.anim === 'float') g.globalAlpha = floatAlpha(rel, c.duration);
+      g.drawImage(im, fx.x * CW - w / 2, fx.y * CH - h / 2 + dy, w, h);
+      g.restore();
+    }
+  }
+
   // Titles / graphics / captions
   for (const c of at('T2')) if (c.text) boxedText(g, c.text, CH * TITLE.y, TITLE.font, TITLE.size, TITLE.color, TITLE.box, 18);
   for (const c of at('G1')) if (c.text) boxedText(g, c.text, CH * GRAPHIC.y, GRAPHIC.font, GRAPHIC.size, GRAPHIC.color, GRAPHIC.box, 14);
@@ -210,6 +276,39 @@ export function render(g: CanvasRenderingContext2D, e: Edl, t: number, playing: 
         x += g.measureText(txt[i]).width + space;
       }
     });
+  }
+
+  // Effect text: pop-ups, "+1" labels, counters (top layer, like the export)
+  const fxText = (text: string, x: number, y: number, size: number, color: string, align: CanvasTextAlign, scale: number, alpha = 1) => {
+    if (scale <= 0) return;
+    g.save();
+    g.globalAlpha = alpha;
+    g.translate(x * CW, y * CH);
+    g.scale(scale, scale);
+    g.font = `${size * S}px "Inter ExtraBold", Inter, sans-serif`;
+    g.textAlign = align;
+    g.textBaseline = 'middle';
+    g.lineJoin = 'round';
+    g.lineWidth = 12 * S;
+    g.strokeStyle = '#000';
+    g.strokeText(text, 0, 0);
+    g.fillStyle = color;
+    g.fillText(text, 0, 0);
+    g.restore();
+  };
+  for (const c of fxNow) {
+    const fx = c.fx!;
+    const rel = t - c.start;
+    const fl = (a: string) => (a === 'float' ? floatDy(rel) : 0);
+    const fa = (a: string) => (a === 'float' ? floatAlpha(rel, c.duration) : 1);
+    if (fx.type === 'text') fxText(fx.text, fx.x, fx.y + fl(fx.anim), fx.size, fx.color, 'center', fx.anim === 'none' ? 1 : popScale(rel), fa(fx.anim));
+    if (fx.type === 'sticker' && fx.label) fxText(fx.label, fx.x + fx.size * 0.6, fx.y + fl(fx.anim), fx.size * e.width * 0.75, '#ffffff', 'left', fx.anim === 'none' ? 1 : popScale(rel), fa(fx.anim));
+    if (fx.type === 'counter') {
+      const last = [0, ...fx.steps].filter((s2) => s2 <= rel).pop() ?? 0;
+      const sinceStep = rel - last;
+      const bump = sinceStep < 0.24 && (last > 0 || fx.steps[0] === 0) ? (sinceStep < 0.12 ? 1 + (sinceStep / 0.12) * 0.3 : 1.3 - ((sinceStep - 0.12) / 0.12) * 0.3) : 1;
+      fxText(`${fx.prefix}${counterValue(fx, rel)}`, fx.icon ? fx.x + fx.size * 0.65 : fx.x, fx.y, fx.size * e.width * 0.9, '#ffffff', 'left', bump);
+    }
   }
 
   // Audio lanes
@@ -266,13 +365,58 @@ export function Preview() {
       stopAllMedia();
     };
   }, []);
+  const w = useEdl((st) => st.live?.width ?? 1080);
+  const h = useEdl((st) => st.live?.height ?? 1920);
   return (
-    <canvas
-      ref={canvas}
-      width={CW}
-      height={CH}
-      className="absolute inset-y-0 left-1/2 h-full w-auto -translate-x-1/2 rounded-[6px] bg-black"
-      style={{ aspectRatio: '9 / 16' }}
-    />
+    <div className={w >= h ? 'absolute inset-x-0 top-1/2 -translate-y-1/2' : 'absolute inset-y-0 left-1/2 h-full -translate-x-1/2'} style={{ aspectRatio: `${w} / ${h}`, maxHeight: '100%', maxWidth: '100%', margin: w >= h ? 'auto' : undefined }}>
+      <canvas ref={canvas} width={CW} height={CH} className="h-full w-full rounded-[6px] bg-black" />
+      <RegionOverlay />
+    </div>
+  );
+}
+
+/** Drag a box on the preview (for effects that target an object). Normalised 0..1. */
+function RegionOverlay() {
+  const drawing = useFxUi((s) => s.drawing);
+  const region = useFxUi((s) => s.region);
+  const prompt = useFxUi((s) => s.prompt);
+  const [drag, setDrag] = useState<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
+  const norm = (e: React.PointerEvent) => {
+    const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    return { x: Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)), y: Math.max(0, Math.min(1, (e.clientY - r.top) / r.height)) };
+  };
+  const box = drag
+    ? { x: Math.min(drag.x0, drag.x1), y: Math.min(drag.y0, drag.y1), w: Math.abs(drag.x1 - drag.x0), h: Math.abs(drag.y1 - drag.y0) }
+    : region;
+  return (
+    <div
+      className={drawing ? 'absolute inset-0 cursor-crosshair' : 'pointer-events-none absolute inset-0'}
+      onPointerDown={(e) => {
+        if (!drawing) return;
+        (e.target as HTMLElement).setPointerCapture(e.pointerId);
+        const p = norm(e);
+        setDrag({ x0: p.x, y0: p.y, x1: p.x, y1: p.y });
+      }}
+      onPointerMove={(e) => drag && setDrag({ ...drag, ...(({ x, y }) => ({ x1: x, y1: y }))(norm(e)) })}
+      onPointerUp={() => {
+        if (!drag) return;
+        const b = { x: Math.min(drag.x0, drag.x1), y: Math.min(drag.y0, drag.y1), w: Math.abs(drag.x1 - drag.x0), h: Math.abs(drag.y1 - drag.y0) };
+        setDrag(null);
+        if (b.w > 0.02 && b.h > 0.02) {
+          setRegion({ x: +b.x.toFixed(4), y: +b.y.toFixed(4), w: +b.w.toFixed(4), h: +b.h.toFixed(4) });
+          stopDrawing();
+        }
+      }}
+    >
+      {drawing && !drag && (
+        <div className="pointer-events-none absolute inset-x-2 top-2 rounded-[6px] bg-black/75 px-2 py-1.5 text-center text-[12px] font-semibold text-gold">{prompt}</div>
+      )}
+      {box && (
+        <div
+          className="pointer-events-none absolute border-2 border-dashed border-gold bg-gold/10"
+          style={{ left: `${box.x * 100}%`, top: `${box.y * 100}%`, width: `${box.w * 100}%`, height: `${box.h * 100}%` }}
+        />
+      )}
+    </div>
   );
 }

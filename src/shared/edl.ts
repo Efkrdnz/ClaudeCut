@@ -4,11 +4,13 @@
  * only ever referenced, never modified.
  */
 import { z } from 'zod';
+import { FxSchema } from './fx';
 
-export const LANES = ['G1', 'T2', 'T1', 'V2', 'V1', 'A1', 'A2', 'A3'] as const;
+export const LANES = ['X1', 'G1', 'T2', 'T1', 'V2', 'V1', 'A1', 'A2', 'A3'] as const;
 export type LaneId = (typeof LANES)[number];
 
-export const LANE_INFO: Record<LaneId, { name: string; kind: 'graphic' | 'title' | 'caption' | 'video' | 'audio'; color: string }> = {
+export const LANE_INFO: Record<LaneId, { name: string; kind: 'effect' | 'graphic' | 'title' | 'caption' | 'video' | 'audio'; color: string }> = {
+  X1: { name: 'Effects', kind: 'effect', color: '#d94f8a' },
   G1: { name: 'Graphics', kind: 'graphic', color: '#e8743b' },
   T2: { name: 'Titles', kind: 'title', color: '#d6a531' },
   T1: { name: 'Captions', kind: 'caption', color: '#9b6cf0' },
@@ -45,6 +47,8 @@ export const ClipSchema = z.object({
   style: z.string().optional(), // caption/title style id
   placeholder: z.string().optional(), // V2 slot still to be filled, e.g. "Screen recording: settings page"
   shot: z.number().int().optional(), // which planned shot this belongs to
+  fx: FxSchema.optional(), // X1 effects
+  group: z.string().optional(), // clips created together by one AI command
 });
 export type Clip = z.infer<typeof ClipSchema>;
 
