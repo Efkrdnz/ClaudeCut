@@ -2,7 +2,7 @@ import * as D from '@radix-ui/react-dialog';
 import type { Brand } from '@shared/types';
 import { HeyGenConnection } from '../modules/avatar/HeyGen';
 import { Connections } from '../modules/deliver/Connections';
-import { VisionPackCard } from '../modules/vision/VisionPack';
+import { StorageCard, VisionPackCard } from '../modules/vision/VisionPack';
 
 export function AddConnectionDialog({ open, onOpenChange, brand }: { open: boolean; onOpenChange(o: boolean): void; brand: Brand | null }) {
   return (
@@ -20,6 +20,8 @@ export function AddConnectionDialog({ open, onOpenChange, brand }: { open: boole
           </div>
           <div className="mb-1.5 mt-4 text-[11px] font-bold uppercase tracking-wide text-ink-3">Publishing</div>
           <Connections brandId={brand?.id ?? null} />
+          <div className="mb-1.5 mt-4 text-[11px] font-bold uppercase tracking-wide text-ink-3">Storage</div>
+          <StorageCard />
           <div className="mt-4 flex justify-end">
             <D.Close className="btn-dark h-9 rounded-[8px] px-4 text-[13px]">Close</D.Close>
           </div>

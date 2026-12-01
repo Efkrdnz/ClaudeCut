@@ -30,6 +30,7 @@ declare global {
       platform: string;
       pathForFile(f: File): string;
       showItemInFolder?(path: string): void;
+      openFolder?(path: string): Promise<void>;
       updates?: {
         state(): Promise<import('@shared/update').UpdateState>;
         check(): Promise<import('@shared/update').UpdateState>;
@@ -168,11 +169,15 @@ export const api = {
   timelineFromAsset: (project_id: string, asset_id: string, name?: string) => req<{ id: string; width: number; height: number }>('POST', '/api/timelines/from-asset', { project_id, asset_id, name }),
   deleteTimeline: (id: string) => req('DELETE', `/api/timelines/${id}`),
   vision: (refresh = false) =>
-    req<{ gemini: boolean; pack: { installed: 'none' | 'lite' | 'full'; opencv: boolean; sam2: boolean; cuda: boolean; device: string; errors: string[]; backend: 'sam2' | 'opencv' | null } }>(
+    req<{ gemini: boolean; bytes: number; pack: { installed: 'none' | 'lite' | 'full'; opencv: boolean; sam2: boolean; cuda: boolean; device: string; errors: string[]; backend: 'sam2' | 'opencv' | null } }>(
       'GET',
       `/api/vision${refresh ? '?refresh=1' : ''}`,
     ),
   installVision: (tier: 'lite' | 'full') => req<{ job: Job }>('POST', '/api/vision/install', { tier }),
+  removeVision: () => req<{ freed: number }>('DELETE', '/api/vision/pack'),
+  storage: () =>
+    req<{ dataDir: string; total: number; items: { id: string; label: string; detail: string; path: string; bytes: number; cleanable: boolean }[] }>('GET', '/api/storage'),
+  cleanStorage: (id: 'cache' | 'vision' | 'uv-cache') => req<{ freed: number }>('POST', '/api/storage/clean', { id }),
   editCommand: (id: string, b: { command: string; edl: unknown; playhead: number; selection: { start: number; end: number } | null }) =>
     req<{ job: Job }>('POST', `/api/timelines/${id}/command`, b),
   cleanupSources: (edl: unknown, words = true) => req<{ job: Job }>('POST', '/api/timelines/cleanup-sources', { edl, words }),

@@ -10,6 +10,7 @@ import { config } from '../config';
 import { run } from '../media/ffmpeg';
 import { mediaUrl } from '../swipe/repo';
 import type { JobCtx } from '../jobs';
+import { dirSize } from '../storage';
 
 const WIN = process.platform === 'win32';
 export const packDir = path.join(config.dataDir, 'vision-pack');
@@ -54,6 +55,11 @@ export async function packInfo(force = false): Promise<PackInfo> {
 }
 
 export const packReady = async () => !!(await packInfo()).backend;
+export const forgetPackInfo = () => {
+  infoCache = null;
+};
+
+const GB = (b: number) => (b >= 1e9 ? `${(b / 1e9).toFixed(2)} GB` : `${Math.round(b / 1e6)} MB`);
 
 // ── install ──────────────────────────────────────────────────────────────────
 async function uvPath(ctx: JobCtx): Promise<string> {
@@ -96,37 +102,89 @@ function findFile(dir: string, name: string): string | null {
 export async function installPack(tier: 'lite' | 'full', ctx: JobCtx) {
   fs.mkdirSync(packDir, { recursive: true });
   const log: string[] = [];
-  const step = async (label: string, p: number, cmd: string, args: string[], env: Record<string, string> = {}) => {
+  // Keep everything uv downloads inside the pack folder (so Remove / uninstall frees it), and drop uv's
+  // download cache afterwards: the environment keeps its own copy of what it needs.
+  const uvCache = path.join(packDir, 'uv-cache');
+  const uvEnv = { UV_CACHE_DIR: uvCache, UV_PYTHON_INSTALL_DIR: path.join(packDir, 'python'), UV_LINK_MODE: 'copy' };
+  const base = await dirSize(packDir);
+  /**
+   * One install step. While it runs, report how much has been downloaded/unpacked into the pack folder;
+   * progress creeps from p towards `to` as the expected size (MB) comes in.
+   */
+  const step = async (label: string, p: number, to: number, expectMB: number, cmd: string, args: string[], env: Record<string, string> = {}) => {
     ctx.step(label, p);
-    const r = await run(cmd, args, { timeoutMs: 60 * 60_000, env: { ...process.env, ...env } as any, onStderr: (s) => log.push(s) });
-    if (r.code !== 0) throw new Error(`${label} failed: ${(r.stderr || r.stdout).split('\n').filter(Boolean).slice(-4).join(' ')}`);
+    const t0 = await dirSize(packDir);
+    let stop = false;
+    const poll = (async () => {
+      while (!stop) {
+        await new Promise((r) => setTimeout(r, 1500));
+        if (stop) break;
+        const got = Math.max(0, (await dirSize(packDir)) - t0);
+        ctx.step(`${label} · ${GB(got)}${expectMB ? ` of ~${GB(expectMB * 1e6)}` : ''}`, p + (to - p) * (1 - Math.exp(-got / Math.max(1, expectMB * 1e6))));
+      }
+    })();
+    try {
+      const r = await run(cmd, args, { timeoutMs: 60 * 60_000, env: { ...process.env, ...uvEnv, ...env } as any, onStderr: (x) => log.push(x) });
+      if (r.code !== 0) throw new Error(`${label} failed: ${(r.stderr || r.stdout).split('\n').filter(Boolean).slice(-4).join(' ')}`);
+    } finally {
+      stop = true;
+      await poll;
+    }
   };
   const uv = await uvPath(ctx);
+  try {
+    return await installSteps(tier, ctx, uv, step, base);
+  } finally {
+    forgetPackInfo();
+    await fs.promises.rm(uvCache, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
+  }
+}
+
+async function installSteps(
+  tier: 'lite' | 'full',
+  ctx: JobCtx,
+  uv: string,
+  step: (label: string, p: number, to: number, expectMB: number, cmd: string, args: string[], env?: Record<string, string>) => Promise<void>,
+  base: number,
+) {
   const venv = path.join(packDir, 'venv');
-  if (!fs.existsSync(venvPython())) await step('Creating the Python environment', 0.08, uv, ['venv', venv, '--python', '3.11']);
+  if (!fs.existsSync(venvPython())) await step('Downloading Python 3.11', 0.05, 0.12, 60, uv, ['venv', venv, '--python', '3.11']);
   const py = venvPython();
-  await step('Installing OpenCV', 0.2, uv, ['pip', 'install', '--python', py, '-r', reqFile('lite')]);
+  await step('Installing OpenCV', 0.12, tier === 'full' ? 0.2 : 0.9, 280, uv, ['pip', 'install', '--python', py, '-r', reqFile('lite')]);
   if (tier === 'full') {
-    await step('Installing PyTorch with CUDA (large download)', 0.3, uv, ['pip', 'install', '--python', py, 'torch', 'torchvision', '--index-url', TORCH_INDEX]);
-    await step('Installing SAM 2 dependencies', 0.7, uv, ['pip', 'install', '--python', py, '-r', reqFile('full')]);
-    await step('Installing SAM 2', 0.78, uv, ['pip', 'install', '--python', py, SAM2_SRC], { SAM2_BUILD_CUDA: '0' });
+    await step('Downloading PyTorch with CUDA', 0.2, 0.72, 5000, uv, ['pip', 'install', '--python', py, 'torch', 'torchvision', '--index-url', TORCH_INDEX]);
+    await step('Installing SAM 2 dependencies', 0.72, 0.78, 150, uv, ['pip', 'install', '--python', py, '-r', reqFile('full')]);
+    await step('Installing SAM 2', 0.78, 0.84, 50, uv, ['pip', 'install', '--python', py, SAM2_SRC], { SAM2_BUILD_CUDA: '0' });
     const models = path.join(packDir, 'models');
     fs.mkdirSync(models, { recursive: true });
     const ckpt = path.join(models, 'sam2.1_hiera_small.pt');
     if (!fs.existsSync(ckpt)) {
-      ctx.step('Downloading the SAM 2.1 model (~180 MB)', 0.85);
+      ctx.step('Downloading the SAM 2.1 model', 0.85);
       const res = await fetch(SAM2_CKPT_URL);
-      if (!res.ok) throw new Error(`Model download failed (${res.status})`);
-      fs.writeFileSync(ckpt + '.part', Buffer.from(await res.arrayBuffer()));
+      if (!res.ok || !res.body) throw new Error(`Model download failed (${res.status})`);
+      const total = Number(res.headers.get('content-length')) || 185e6;
+      const out = fs.createWriteStream(ckpt + '.part');
+      let got = 0;
+      let last = 0;
+      for await (const chunk of res.body as any as AsyncIterable<Uint8Array>) {
+        got += chunk.length;
+        if (!out.write(chunk)) await new Promise<void>((r) => out.once('drain', () => r()));
+        if (Date.now() - last > 500) {
+          last = Date.now();
+          ctx.step(`Downloading the SAM 2.1 model · ${GB(got)} of ${GB(total)}`, 0.85 + 0.1 * Math.min(1, got / total));
+        }
+      }
+      await new Promise<void>((r, j) => out.end((e?: Error | null) => (e ? j(e) : r())));
       fs.renameSync(ckpt + '.part', ckpt);
     }
   }
   fs.writeFileSync(path.join(packDir, 'tier.txt'), tier);
-  ctx.step('Checking', 0.97);
+  ctx.step('Checking that it works', 0.97);
   const info = await packInfo(true);
+  const bytes = await dirSize(packDir);
   if (!info.opencv) throw new Error(`Installed, but the pack doesn’t start: ${info.errors.join('; ')}`);
-  if (tier === 'full' && !info.sam2) return { info, warning: `SAM 2 isn’t usable (${info.errors.join('; ') || 'no CUDA GPU'}); the Lite tracker will be used.` };
-  return { info };
+  if (tier === 'full' && !info.sam2) return { info, bytes, added: bytes - base, warning: `SAM 2 isn’t usable (${info.errors.join('; ') || 'no CUDA GPU'}); the Lite tracker will be used.` };
+  return { info, bytes, added: bytes - base };
 }
 
 // ── run ──────────────────────────────────────────────────────────────────────

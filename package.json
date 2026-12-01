@@ -111,7 +111,8 @@
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
       "artifactName": "ARK-VIDEO-Setup-${version}.exe",
-      "shortcutName": "ARK VIDEO"
+      "shortcutName": "ARK VIDEO",
+      "include": "build/installer.nsh"
     },
     "portable": {
       "artifactName": "ARK-VIDEO-${version}-portable.exe"

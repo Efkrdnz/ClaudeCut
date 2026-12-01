@@ -74,6 +74,13 @@ async function boot() {
     if (abs.startsWith(media + path.sep)) shell.showItemInFolder(abs);
   });
 
+  ipcMain.handle('open-folder', async (_e, p: string) => {
+    const abs = path.resolve(String(p));
+    const data = path.resolve(process.env.ARK_DATA_DIR!);
+    const uvCache = path.resolve(process.env.LOCALAPPDATA ?? '', 'uv', 'cache');
+    if ((abs === data || abs.startsWith(data + path.sep) || abs === uvCache) && fs.existsSync(abs)) await shell.openPath(abs);
+  });
+
   const win = new BrowserWindow({
     width: 1680,
     height: 1000,

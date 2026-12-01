@@ -297,6 +297,32 @@ The **portable** exe can't replace itself. It shows **v0.1.N available**, which 
 
 How releases are made: every push to the branch builds on GitHub Actions as version `0.1.<run number>`. The build publishes a release `v0.1.N` with the Setup exe, its `.blockmap` and `latest.yml`, which the updater reads. Builds from before this change (`v0.1.0-build.*`) have no updater, so download one new Setup once; after that it updates itself.
 
+## Storage and the AI vision pack
+
+**Connections → AI vision**
+- **Status:** whether the pack is installed (Lite or GPU), whether it works, and how much space it takes.
+- **Install:** shows a progress bar with MB/GB downloaded.
+- **Remove:** frees the space; you can install again later.
+- **Where it goes:** everything the pack needs (Python, OpenCV, PyTorch, SAM 2) goes into `%APPDATA%\ark-video\vision-pack`. The installer's download cache is deleted when it finishes. The GPU pack takes about 4–5 GB.
+
+**Connections → Storage** shows what ARK keeps on disk:
+- media
+- exports
+- cache
+- vision pack
+- tools
+- any old download cache from earlier installs
+
+Each folder has an open button. Cache, the vision pack and the old cache have Clean or Remove buttons.
+
+**Uninstalling:** your data is kept by default, so a reinstall picks up where you left off. The uninstaller asks whether to also:
+1. delete the vision pack and caches, and
+2. delete everything: projects, media and settings.
+
+Auto-updates never ask, and never delete anything.
+
+**Before 0.1.7,** the GPU pack also left uv's download cache in `%LOCALAPPDATA%\uv\cache` and a Python copy in `%APPDATA%\uv\python`. The Storage panel shows that cache and can clean it; you can also delete both folders by hand.
+
 ## Tests
 
 `npm test` runs the unit tests: stats, cut picking, scripts, the audio chain, EDL operations, captions, alignment and assembly.

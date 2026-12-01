@@ -9,6 +9,8 @@ contextBridge.exposeInMainWorld('ark', {
   pathForFile: (f: File) => webUtils.getPathForFile(f),
   /** Reveal an exported file in Explorer. */
   showItemInFolder: (p: string) => ipcRenderer.invoke('show-item', p),
+  /** Open one of ARK's own folders (data folder, or uv's cache) in Explorer. */
+  openFolder: (p: string) => ipcRenderer.invoke('open-folder', p),
   /** In-app updates from GitHub Releases. */
   updates: {
     state: () => ipcRenderer.invoke('update-state'),
