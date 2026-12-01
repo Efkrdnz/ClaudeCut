@@ -25,6 +25,7 @@ describe('melon example', () => {
   const plan: EditPlan = {
     understood: 'Melon icon with +1 above each pickup, bing, and a counter top-right',
     trigger: { kind: 'markers' },
+    target_object: '',
     needs_region: false,
     region_prompt: '',
     notes: [],
@@ -67,6 +68,7 @@ describe('obsidian example', () => {
     const plan: EditPlan = {
       understood: 'Blink the towers red twice',
       trigger: { kind: 'phrase', phrase: 'look at those obsidian towers' },
+      target_object: '',
       needs_region: true,
       region_prompt: 'Drag a box around the obsidian towers',
       notes: [],
@@ -92,5 +94,41 @@ describe('fx maths', () => {
     const z = cameraAt([{ start: 1, duration: 1, fx: { type: 'zoom', scale: 1.5, x: 0.4, y: 0.5 } }], 1.5);
     expect(z.scale).toBeCloseTo(1.5);
     expect(cameraAt([{ start: 1, duration: 1, fx: { type: 'zoom', scale: 1.5, x: 0.4, y: 0.5 } }], 1.06).scale).toBeCloseTo(1.25);
+  });
+});
+
+import { alignBoxes, trackAt, trackExpr } from '../src/shared/track';
+
+describe('tracks (phase B)', () => {
+  const tower = (x: number) => ({ x, y: 0.2, w: 0.1, h: 0.5 });
+  const track = [
+    { t: 0, boxes: [tower(0.3), tower(0.6)] },
+    { t: 1, boxes: [tower(0.7), tower(0.4)] }, // detector returned them in the other order
+  ];
+  it('keeps box identity across keyframes and interpolates', () => {
+    const a = alignBoxes(track);
+    expect(a[1].boxes.map((b) => b.x)).toEqual([0.4, 0.7]);
+    expect(trackAt(a, 0.5).map((b) => +b.x.toFixed(3))).toEqual([0.35, 0.65]);
+  });
+  it('builds a piecewise ffmpeg expression in timeline time', () => {
+    const e = trackExpr([{ t: 0, boxes: [tower(0.3)] }, { t: 1, boxes: [tower(0.4)] }], 0, 5, (r) => r.x * 1000);
+    expect(e).toBe('if(lt(t,5.000),300.0,if(lt(t,6.000),300.0+(100.00)*(t-5.000)/1.000,400.0))');
+  });
+  it('a located object turns into a tracked flash per moment (no region needed)', () => {
+    const plan: EditPlan = {
+      understood: 'Towers blink red twice',
+      trigger: { kind: 'phrase', phrase: 'look at those obsidian towers' },
+      target_object: 'obsidian towers',
+      needs_region: false,
+      region_prompt: '',
+      notes: [],
+      actions: [{ type: 'flash', color: '#ff0000', count: 2, duration: 0.8, at_region: true, offset: 0.2 }],
+    };
+    const b = buildFxClips(plan, [{ t: 4, track: alignBoxes(track) }], { region: null, duration: 20, icon: () => null, sfxUrl: () => '', sfxNames: [] });
+    const fx = b.clips[0].fx as any;
+    expect(b.clips[0].start).toBe(4.2);
+    expect(fx.track[0].t).toBe(-0.2); // re-based to the clip start
+    expect(fx.track[0].boxes).toHaveLength(2);
+    expect(b.warnings).toEqual([]);
   });
 });

@@ -10,7 +10,16 @@ export const RegionSchema = z.object({ x: N, y: N, w: N, h: N }); // top-left + 
 export type Region = z.infer<typeof RegionSchema>;
 
 export const FxSchema = z.discriminatedUnion('type', [
-  z.object({ type: z.literal('sticker'), image: z.string(), x: N, y: N, size: N.min(0.01).max(1), anim: z.enum(['pop', 'float', 'none']).default('pop'), label: z.string().max(12).optional() }),
+  z.object({
+    type: z.literal('sticker'),
+    image: z.string(),
+    x: N,
+    y: N,
+    size: N.min(0.01).max(1),
+    anim: z.enum(['pop', 'float', 'none']).default('pop'),
+    label: z.string().max(12).optional(),
+    track: z.array(z.object({ t: N, boxes: z.array(RegionSchema) })).optional(), // follow: anchor above the tracked box
+  }),
   z.object({ type: z.literal('text'), text: z.string().max(80), x: N, y: N, size: N.min(16).max(300), color: z.string().default('#ffffff'), anim: z.enum(['pop', 'float', 'none']).default('pop') }),
   z.object({
     type: z.literal('counter'),
@@ -23,7 +32,14 @@ export const FxSchema = z.discriminatedUnion('type', [
     step: z.number().int().default(1),
     steps: z.array(N).default([]), // seconds from clip start where the count goes up
   }),
-  z.object({ type: z.literal('flash'), color: z.string().default('#ff2a2a'), opacity: N.min(0.05).max(1).default(0.45), count: z.number().int().min(0).max(20).default(2), region: RegionSchema.nullable().default(null) }),
+  z.object({
+    type: z.literal('flash'),
+    color: z.string().default('#ff2a2a'),
+    opacity: N.min(0.05).max(1).default(0.45),
+    count: z.number().int().min(0).max(20).default(2),
+    region: RegionSchema.nullable().default(null),
+    track: z.array(z.object({ t: N, boxes: z.array(RegionSchema) })).optional(), // boxes that move with the camera
+  }),
   z.object({ type: z.literal('zoom'), scale: N.min(1.02).max(3).default(1.25), x: N.default(0.5), y: N.default(0.5) }),
   z.object({ type: z.literal('shake'), intensity: N.min(0.002).max(0.08).default(0.015) }),
 ]);

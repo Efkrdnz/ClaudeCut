@@ -10,6 +10,7 @@ import { clipEnd, edlDuration, type Clip, type Edl } from '@shared/edl';
 import { captionStyle, clipWords, GRAPHIC, TITLE } from '@shared/captions';
 import { LOOKS, type LookPreset } from '@shared/audio';
 import { blinkOn, cameraAt, counterValue, floatAlpha, floatDy, popScale } from '@shared/fx';
+import { trackAt, unionBox } from '@shared/track';
 import { setPlayhead, setPlaying, useEdl } from '../../lib/edlStore';
 
 // Canvas size follows the timeline's format (long side 960 px); S = canvas px per export px.
@@ -210,11 +211,11 @@ export function render(out: CanvasRenderingContext2D, e: Edl, t: number, playing
     if (c.fx!.type !== 'flash') continue;
     const fx = c.fx!;
     if (!blinkOn(fx.count, t - c.start, c.duration)) continue;
-    const r = fx.region ?? { x: 0, y: 0, w: 1, h: 1 };
+    const boxes = fx.track?.length ? trackAt(fx.track, t - c.start) : [fx.region ?? { x: 0, y: 0, w: 1, h: 1 }];
     g.save();
     g.globalAlpha = fx.opacity;
     g.fillStyle = fx.color;
-    g.fillRect(r.x * CW, r.y * CH, r.w * CW, r.h * CH);
+    for (const r of boxes) g.fillRect(r.x * CW, r.y * CH, r.w * CW, r.h * CH);
     g.restore();
   }
   // Stickers + counter icons
@@ -228,9 +229,12 @@ export function render(out: CanvasRenderingContext2D, e: Edl, t: number, playing
       const w = fx.size * CW * sc;
       const h = (w * im.naturalHeight) / im.naturalWidth;
       const dy = fx.type === 'sticker' && fx.anim === 'float' ? floatDy(rel) * CH : 0;
+      const u = fx.type === 'sticker' && fx.track?.length ? unionBox(trackAt(fx.track, rel)) : null;
+      const ax = u ? u.x + u.w / 2 : fx.x;
+      const ay = u ? Math.max(0.04, u.y - 0.03) : fx.y;
       g.save();
       if (fx.type === 'sticker' && fx.anim === 'float') g.globalAlpha = floatAlpha(rel, c.duration);
-      g.drawImage(im, fx.x * CW - w / 2, fx.y * CH - h / 2 + dy, w, h);
+      g.drawImage(im, ax * CW - w / 2, ay * CH - h / 2 + dy, w, h);
       g.restore();
     }
   }

@@ -86,8 +86,9 @@ export function CommandBar({ timelineId }: { timelineId: string }) {
     try {
       const icons = await resolveIcons(prop.plan.actions.map((a) => a.icon ?? '').filter(Boolean));
       const e = useEdl.getState().live!;
-      const ts = prop.moments.filter((_, i) => prop.picked[i]).map((m) => m.t);
-      const built = buildFxClips(prop.plan, ts, {
+      const chosen = prop.moments.filter((_, i) => prop.picked[i]);
+      const ts = chosen.map((m) => m.t);
+      const built = buildFxClips(prop.plan, chosen.map((m) => ({ t: m.t, track: m.track?.length ? m.track : undefined })), {
         region: useFxUi.getState().region,
         duration: edlDuration(e),
         icon: (i) => icons.get(i) ?? null,
@@ -123,7 +124,8 @@ export function CommandBar({ timelineId }: { timelineId: string }) {
   };
 
   const pickedCount = prop ? prop.moments.filter((_, i) => prop.picked[i]).length : 0;
-  const needsRegion = !!prop?.plan.needs_region && prop.plan.actions.some((a) => a.at_region);
+  const tracked = prop ? prop.moments.filter((m, i) => prop.picked[i] && m.track?.length).length : 0;
+  const needsRegion = !!prop && prop.plan.actions.some((a) => a.at_region) && (prop.plan.needs_region || (!!prop.plan.target_object && tracked < pickedCount));
 
   return (
     <div className="space-y-1.5">
@@ -197,23 +199,23 @@ export function CommandBar({ timelineId }: { timelineId: string }) {
               <RotateCcw size={12} /> Find again
             </button>
           </div>
-          <div className="max-h-[120px] space-y-0.5 overflow-y-auto">
+          {prop.plan.target_object && tracked > 0 && (
+            <div className="text-[11px] text-payoff">
+              Found “{prop.plan.target_object}” at {tracked} of {pickedCount} moment{pickedCount === 1 ? '' : 's'}: the effect follows it.
+            </div>
+          )}
+          <div className="grid max-h-[210px] grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-1.5 overflow-y-auto pr-1">
             {prop.moments.map((m, i) => (
-              <label key={i} className="flex cursor-pointer items-center gap-2 rounded-[5px] px-1.5 py-0.5 hover:bg-raised">
-                <input type="checkbox" checked={!!prop.picked[i]} onChange={(e) => setProp({ ...prop, picked: { ...prop.picked, [i]: e.target.checked } })} />
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPlaying(false);
-                    setPlayhead(Math.max(0, m.t - 0.5));
-                  }}
-                  className="font-mono text-gold hover:underline"
-                  title="Jump there"
-                >
-                  {fmt(m.t)}
-                </button>
-                <span className="truncate text-ink-2">{m.label}</span>
-              </label>
+              <MomentCard
+                key={i}
+                m={m}
+                on={!!prop.picked[i]}
+                toggle={(v) => setProp({ ...prop, picked: { ...prop.picked, [i]: v } })}
+                jump={() => {
+                  setPlaying(false);
+                  setPlayhead(Math.max(0, m.t - 0.5));
+                }}
+              />
             ))}
           </div>
           <div className="flex justify-end gap-2">
@@ -226,6 +228,37 @@ export function CommandBar({ timelineId }: { timelineId: string }) {
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+function MomentCard({ m, on, toggle, jump }: { m: Moment; on: boolean; toggle(v: boolean): void; jump(): void }) {
+  // Boxes nearest the moment itself
+  const key = m.track?.length ? [...m.track].sort((a, b) => Math.abs(a.t) - Math.abs(b.t))[0] : null;
+  return (
+    <div className={cx('overflow-hidden rounded-[6px] border bg-panel', on ? 'border-gold/70' : 'border-line opacity-60')}>
+      {m.thumb && (
+        <button type="button" onClick={jump} className="relative block w-full" title="Jump there">
+          <img src={`/api/media/frame?src=${encodeURIComponent(m.thumb.src)}&t=${m.thumb.t.toFixed(1)}`} alt="" className="aspect-video w-full bg-black object-cover" />
+          {key?.boxes.map((b, j) => (
+            <span
+              key={j}
+              className="absolute border-2 border-rec"
+              style={{ left: `${b.x * 100}%`, top: `${b.y * 100}%`, width: `${b.w * 100}%`, height: `${b.h * 100}%` }}
+            />
+          ))}
+        </button>
+      )}
+      <label className="flex cursor-pointer items-center gap-1.5 px-1.5 py-1">
+        <input type="checkbox" checked={on} onChange={(e) => toggle(e.target.checked)} />
+        <button type="button" onClick={jump} className="font-mono text-gold hover:underline">
+          {fmt(m.t)}
+        </button>
+        {m.confidence != null && <span className="ml-auto text-[10px] text-ink-3">{Math.round(m.confidence * 100)}%</span>}
+      </label>
+      <div className="truncate px-1.5 pb-1 text-[11px] text-ink-2" title={m.label}>
+        {m.label}
+      </div>
     </div>
   );
 }

@@ -24,5 +24,19 @@ Every command breaks into three parts:
 | Phase | What works | Status |
 |---|---|---|
 | **A** | Command bar, effects engine (preview and export), phrase, marker and time triggers, drawn regions, review | ✅ done |
-| **B** | "Find the moments" with Gemini: visual events and rough boxes, reviewed before applying | next |
+| **B** | "Find the moments" with Gemini: visual events, frame refinement, sound snapping, object boxes tracked over the effect window | ✅ built (tested with scripted vision; real Gemini to be checked on your footage) |
 | **C** | GPU vision pack (Python sidecar): tracked masks and icons, audio cue matching | needs a sample clip and the GPU install |
+
+## Phase B: how it works
+
+- **Visual triggers.** Claude writes a precise event description. Then:
+  1. Gemini watches the main picture (5 fps for clips up to 60 s, 2 fps up to 5 min, 1 fps beyond) and lists every hit.
+  2. Each hit is refined to the exact frame by checking 7 frames ¼ s apart.
+  3. When the event has a sound (pickup pop, hit, break), it snaps to the nearest audio onset.
+- **Targets.** Claude names the object. Gemini detects its boxes every 0.2 s across each effect's window. Boxes keep their identity across frames (nearest-centre matching), and effects follow them:
+  - blinks render as moving colour layers;
+  - stickers anchor above the object;
+  - zoom centres on it.
+- **Review.** Each moment shows a thumbnail with the boxes found and Gemini's confidence. A drawn box is only needed where nothing was found.
+- **Caches.** Event search per file and wording (`<file>.vision.json`), and frames (`cache/frames`).
+- **Testing without Gemini.** `ARK_FAKE_VISION=<spec.json>` returns scripted events and boxes. See `src/server/vision/index.ts`.

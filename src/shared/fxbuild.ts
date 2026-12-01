@@ -5,8 +5,9 @@
 import { findOccurrences, type TWord } from './align';
 import { newId, r3, type Clip } from './edl';
 import type { Fx, Region } from './fx';
+import { trackAt, unionBox, type Track } from './track';
 
-export type TriggerKind = 'phrase' | 'markers' | 'times' | 'playhead' | 'selection' | 'every';
+export type TriggerKind = 'phrase' | 'visual' | 'markers' | 'times' | 'playhead' | 'selection' | 'every';
 export type ActionType = 'sticker' | 'text' | 'counter' | 'sfx' | 'flash' | 'zoom' | 'shake';
 
 export interface EditAction {
@@ -42,7 +43,18 @@ export interface EditAction {
 
 export interface EditPlan {
   understood: string; // one sentence: what ARK will do
-  trigger: { kind: TriggerKind; phrase?: string; at?: 'start' | 'end'; times?: number[]; interval?: number; from?: number; to?: number };
+  trigger: {
+    kind: TriggerKind;
+    phrase?: string;
+    at?: 'start' | 'end';
+    event?: string; // visual: what to look for ("the player picks up a melon slice")
+    snap_to_sound?: boolean; // visual: lock onto the nearest sound onset (pickups, hits, breaks)
+    times?: number[];
+    interval?: number;
+    from?: number;
+    to?: number;
+  };
+  target_object: string; // what the effect sits on ("obsidian towers"), located by vision; "" when none
   needs_region: boolean;
   region_prompt: string; // e.g. "Drag a box around the obsidian towers"
   actions: EditAction[];
@@ -52,6 +64,9 @@ export interface EditPlan {
 export interface Moment {
   t: number;
   label: string;
+  confidence?: number;
+  thumb?: { src: string; t: number }; // source frame for the review list
+  track?: Track; // where the target object is, keyframes relative to the moment
 }
 
 export interface TriggerContext {
@@ -66,6 +81,8 @@ export interface TriggerContext {
 export function resolveTrigger(trig: EditPlan['trigger'], ctx: TriggerContext): Moment[] {
   const clamp = (t: number) => Math.max(0, Math.min(ctx.duration, t));
   switch (trig.kind) {
+    case 'visual':
+      return []; // found by the vision service on the server
     case 'phrase': {
       if (!trig.phrase || !ctx.words.length) return [];
       return findOccurrences(trig.phrase, ctx.words, 0.6)
@@ -104,11 +121,15 @@ export interface BuildContext {
 }
 
 /** Plan + approved moments → clips (all sharing one group id). */
-export function buildFxClips(plan: EditPlan, moments: number[], b: BuildContext): { clips: Clip[]; group: string; warnings: string[] } {
+export function buildFxClips(plan: EditPlan, input: (number | { t: number; track?: Track })[], b: BuildContext): { clips: Clip[]; group: string; warnings: string[] } {
   const group = newId();
   const clips: Clip[] = [];
   const warnings: string[] = [];
-  const ts = [...moments].sort((x, y) => x - y);
+  const moments = input.map((m) => (typeof m === 'number' ? { t: m, track: undefined } : m)).sort((x, y) => x.t - y.t);
+  const ts = moments.map((m) => m.t);
+  const trackOf = (t: number) => moments.find((m) => m.t === t)?.track;
+  /** Track re-based to a clip that starts `off` seconds after the moment. */
+  const shift = (tr: Track, off: number): Track => tr.map((k) => ({ t: +(k.t - off).toFixed(3), boxes: k.boxes }));
   const rc = b.region ? { x: b.region.x + b.region.w / 2, y: b.region.y + b.region.h / 2 } : null;
   const place = (a: EditAction, dx = 0.5, dy = 0.5) => (a.at_region && rc ? { x: rc.x, y: Math.max(0.04, b.region!.y - 0.03) } : { x: a.x ?? dx, y: a.y ?? dy });
   const fx = (start: number, duration: number, f: Fx, name: string): Clip => ({ id: newId(), lane: 'X1', start: r3(Math.max(0, start)), duration: r3(Math.max(0.05, duration)), fx: f, group, name });
@@ -150,18 +171,39 @@ export function buildFxClips(plan: EditPlan, moments: number[], b: BuildContext)
           warnings.push(`Sticker icon “${a.icon ?? '?'}” not available.`);
           continue;
         }
-        const p = place(a);
-        clips.push(fx(at, dur, { type: 'sticker', image: img, x: p.x, y: p.y, size: a.size ?? 0.09, anim: a.anim ?? 'float', label: a.label || undefined }, `Sticker${a.label ? ` ${a.label}` : ''}`));
+        const tr = a.at_region ? trackOf(t) : undefined;
+        let p = place(a);
+        if (tr?.length) {
+          const u = unionBox(trackAt(tr, off));
+          if (u) p = { x: u.x + u.w / 2, y: Math.max(0.04, u.y - 0.03) };
+        }
+        clips.push(
+          fx(
+            at,
+            dur,
+            { type: 'sticker', image: img, x: p.x, y: p.y, size: a.size ?? 0.09, anim: a.anim ?? 'float', label: a.label || undefined, track: tr?.length ? shift(tr, off) : undefined },
+            `Sticker${a.label ? ` ${a.label}` : ''}`,
+          ),
+        );
       } else if (a.type === 'text') {
         const p = place(a, 0.5, 0.3);
         clips.push(fx(at, dur, { type: 'text', text: a.text ?? '', x: p.x, y: p.y, size: a.size ?? 90, color: a.color ?? '#ffffff', anim: a.anim ?? 'pop' }, `Text ${a.text ?? ''}`));
       } else if (a.type === 'flash') {
-        if (a.at_region && !b.region) warnings.push('No region drawn, so the flash covers the whole frame.');
+        const tr = a.at_region ? trackOf(t) : undefined;
+        if (a.at_region && !b.region && !tr?.length) warnings.push('Nothing located and no region drawn, so the flash covers the whole frame.');
+        const region = tr?.length ? unionBox(trackAt(tr, off)) : a.at_region ? b.region : null;
         clips.push(
-          fx(at, dur, { type: 'flash', color: a.color ?? '#ff2a2a', opacity: a.opacity ?? 0.45, count: a.count ?? 2, region: a.at_region ? b.region : null }, `Flash ×${a.count ?? 2}`),
+          fx(
+            at,
+            dur,
+            { type: 'flash', color: a.color ?? '#ff2a2a', opacity: a.opacity ?? 0.45, count: a.count ?? 2, region, track: tr?.length ? shift(tr, off) : undefined },
+            `Flash ×${a.count ?? 2}${tr?.length ? ' (tracked)' : ''}`,
+          ),
         );
       } else if (a.type === 'zoom') {
-        const p = a.at_region && rc ? rc : { x: a.x ?? 0.5, y: a.y ?? 0.5 };
+        const tr = a.at_region ? trackOf(t) : undefined;
+        const u = tr?.length ? unionBox(trackAt(tr, off)) : null;
+        const p = u ? { x: u.x + u.w / 2, y: u.y + u.h / 2 } : a.at_region && rc ? rc : { x: a.x ?? 0.5, y: a.y ?? 0.5 };
         clips.push(fx(at, dur, { type: 'zoom', scale: a.scale ?? 1.25, x: p.x, y: p.y }, `Zoom ${a.scale ?? 1.25}×`));
       } else if (a.type === 'shake') {
         clips.push(fx(at, dur, { type: 'shake', intensity: a.intensity ?? 0.015 }, 'Shake'));

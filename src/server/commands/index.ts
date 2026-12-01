@@ -15,6 +15,8 @@ import { rowToAsset } from '../routes/assets';
 import { clipEnd, edlDuration, type Edl } from '../../shared/edl';
 import { resolveTrigger, type EditPlan, type Moment } from '../../shared/fxbuild';
 import type { TWord } from '../../shared/align';
+import { alignBoxes, type Track } from '../../shared/track';
+import { findEventsCached, snapToSound, visionProvider } from '../vision';
 import type { JobCtx } from '../jobs';
 
 /** Words of one media file (source time), cached. */
@@ -86,7 +88,8 @@ export async function runCommand(inp: CommandInput, ctx: JobCtx): Promise<{ plan
     .replace('{{TRANSCRIPT_NOTE}}', words.length ? `${words.length} words (${source})` : 'none available (no transcriber set up, or no speech)')
     .replace('{{TRANSCRIPT}}', transcript || '(none)')
     .replace('{{IMAGES}}', images.length ? images.map((a) => `${a.id} = "${a.name}"`).join(', ') : 'none (use an emoji)')
-    .replace('{{SFX}}', SFX_NAMES.join(', '));
+    .replace('{{SFX}}', SFX_NAMES.join(', '))
+    .replace('{{VISION}}', visionProvider() ? 'ON: you can use `visual` triggers and `target_object`' : 'OFF (no Gemini key): use markers for visual moments and needs_region for on-screen targets');
 
   ctx.step('Claude is planning the edit', 0.35);
   const plan = await claudeJson<EditPlan>({
@@ -99,15 +102,108 @@ export async function runCommand(inp: CommandInput, ctx: JobCtx): Promise<{ plan
     validate: (p: EditPlan) => {
       if (!p.actions?.length) return 'The plan has no actions.';
       if (p.trigger.kind === 'phrase' && !p.trigger.phrase?.trim()) return 'A phrase trigger needs the phrase.';
+      if (p.trigger.kind === 'visual' && !p.trigger.event?.trim()) return 'A visual trigger needs the event description.';
       return null;
     },
   });
   plan.notes ??= [];
 
-  ctx.step('Finding the moments', 0.9);
-  const moments = resolveTrigger(plan.trigger, { words, markers: inp.edl.markers.map((m) => ({ t: m.t, label: m.label })), playhead: inp.playhead, selection: inp.selection, duration });
+  ctx.step('Finding the moments', 0.5);
+  const vision = visionProvider();
+  let moments: Moment[] = resolveTrigger(plan.trigger, { words, markers: inp.edl.markers.map((m) => ({ t: m.t, label: m.label })), playhead: inp.playhead, selection: inp.selection, duration });
+
+  if (plan.trigger.kind === 'visual') {
+    if (!vision) {
+      plan.notes.push('Visual search needs a Gemini API key. For now, drop markers (M) at each moment and say “at the markers”.');
+    } else {
+      ctx.step('Watching the footage for the moments', 0.55);
+      moments = await visualMoments(inp.edl, plan.trigger.event!, !!plan.trigger.snap_to_sound, vision);
+      if (!moments.length) plan.notes.push(`Didn’t see “${plan.trigger.event}” happen. Try describing it differently, or drop markers (M).`);
+    }
+  }
+
+  // Locate the target object around each moment so effects can sit on / follow it.
+  const wantsTarget = plan.actions.some((a) => a.at_region);
+  if (wantsTarget && plan.target_object?.trim() && vision && moments.length) {
+    ctx.step(`Locating “${plan.target_object}”`, 0.8);
+    const off = Math.min(0, ...plan.actions.filter((a) => a.at_region).map((a) => a.offset ?? 0));
+    const span = Math.max(0.6, ...plan.actions.filter((a) => a.at_region).map((a) => (a.offset ?? 0) + (a.duration ?? 1)));
+    await locateTracks(inp.edl, moments.slice(0, 30), plan.target_object, off, span, vision);
+    const missed = moments.slice(0, 30).filter((m) => !m.track?.some((k) => k.boxes.length)).length;
+    if (missed) plan.notes.push(`Couldn’t find “${plan.target_object}” at ${missed} moment(s); those fall back to a drawn region or the whole frame.`);
+    plan.needs_region = missed > 0 && plan.needs_region;
+  } else if (wantsTarget && plan.target_object?.trim() && !vision) {
+    plan.needs_region = true;
+    plan.region_prompt ||= `Drag a box around the ${plan.target_object}`;
+  }
+
   if (plan.trigger.kind === 'phrase' && !words.length) plan.notes.push('There is no transcript for this timeline, so the phrase can’t be found. Set up whisper.cpp or Gemini, or drop markers (M) and say “at the markers”.');
   else if (plan.trigger.kind === 'phrase' && !moments.length) plan.notes.push(`“${plan.trigger.phrase}” wasn’t found in what’s said. Try different wording, or drop markers (M).`);
   if (plan.trigger.kind === 'markers' && !moments.length) plan.notes.push('No markers yet: play the video and press M at each moment, then press “Find again”.');
   return { plan, moments, wordsSource: source };
+}
+
+/** Picture source on top at timeline time t (V2 over V1). */
+function pictureAt(e: Edl, t: number) {
+  const vis = e.clips.filter((c) => (c.lane === 'V2' || c.lane === 'V1') && c.src && !e.lanes.find((l) => l.id === c.lane)?.hidden && t >= c.start && t < clipEnd(c));
+  const c = vis.find((x) => x.lane === 'V2' && !/\.(png|jpe?g|webp)$/i.test(x.src!)) ?? vis.find((x) => x.lane === 'V1');
+  return c ? { clip: c, src: c.src!, srcT: (c.in ?? 0) + (t - c.start) } : null;
+}
+
+/** Search each main-picture source once, map hits to timeline time, optionally snap to sound. */
+async function visualMoments(e: Edl, event: string, snap: boolean, vision: NonNullable<ReturnType<typeof visionProvider>>): Promise<Moment[]> {
+  const pics = e.clips.filter((c) => c.lane === 'V1' && c.src && !/\.(png|jpe?g|webp)$/i.test(c.src));
+  const out: Moment[] = [];
+  for (const src of [...new Set(pics.map((c) => c.src!))]) {
+    const file = mediaPath(src);
+    const events = await findEventsCached(vision, file, event, vision.name === 'gemini');
+    let times = events.map((ev) => ev.t);
+    let snapped = times.map(() => false);
+    if (snap && times.length) {
+      const s = await snapToSound(file, times).catch(() => times.map((t) => ({ t, snapped: false })));
+      times = s.map((x) => x.t);
+      snapped = s.map((x) => x.snapped);
+    }
+    events.forEach((ev, i) => {
+      const st = times[i];
+      for (const c of pics.filter((p) => p.src === src)) {
+        const a = c.in ?? 0;
+        if (st >= a && st < a + c.duration) {
+          out.push({
+            t: +(c.start + (st - a)).toFixed(3),
+            label: `${ev.description}${snapped[i] ? ' · on the sound' : ''}`,
+            confidence: ev.confidence,
+            thumb: { src, t: st },
+          });
+        }
+      }
+    });
+  }
+  out.sort((a, b) => a.t - b.t);
+  return out.filter((m, i) => i === 0 || m.t - out[i - 1].t > 0.15);
+}
+
+/** Boxes of the target around each moment (every 0.2 s over the effect window) → tracks. */
+async function locateTracks(e: Edl, moments: Moment[], object: string, off: number, span: number, vision: NonNullable<ReturnType<typeof visionProvider>>) {
+  const step = 0.2;
+  const frames: { m: number; rel: number; file: string; t: number }[] = [];
+  moments.forEach((m, mi) => {
+    const n = Math.min(6, Math.max(1, Math.round((span - off) / step) + 1));
+    for (let k = 0; k < n; k++) {
+      const rel = +(off + (k * (span - off)) / Math.max(1, n - 1)).toFixed(3);
+      const p = pictureAt(e, m.t + rel);
+      if (p) frames.push({ m: mi, rel, file: mediaPath(p.src), t: p.srcT });
+    }
+    m.thumb ??= (() => {
+      const p = pictureAt(e, m.t);
+      return p ? { src: p.src, t: p.srcT } : undefined;
+    })();
+  });
+  const boxes = await vision.locate(frames.map((f) => ({ file: f.file, t: f.t })), object);
+  moments.forEach((m, mi) => {
+    const tr: Track = frames.map((f, i) => ({ f, i })).filter((x) => x.f.m === mi).map(({ f, i }) => ({ t: f.rel, boxes: boxes[i] ?? [] }));
+    // Keep only keyframes that found something; align box order across keyframes.
+    const found = tr.filter((k) => k.boxes.length);
+    m.track = found.length ? alignBoxes(found) : [];
+  });
 }

@@ -12,6 +12,7 @@ import { buildAss, buildSrt } from '../../shared/captions';
 import { clipEnd, edlDuration, normaliseEdl, type Clip, type Edl } from '../../shared/edl';
 import { correctionToFfmpeg, LOOKS, type LookPreset } from '../../shared/audio';
 import { blinkRanges, POP_EXPR, type Fx } from '../../shared/fx';
+import { trackExpr, unionBox, type Track } from '../../shared/track';
 
 const IMAGE = /\.(png|jpe?g|webp)$/i;
 const f3 = (n: number) => n.toFixed(3);
@@ -104,12 +105,31 @@ export function buildRender(e: Edl, opts: { assName: string; fontsDir: string; e
     );
     last = 'cam';
   }
-  // Flash / blink / tint
+  // Flash / blink / tint. Static regions: drawbox. Tracked boxes: a colour layer per box that
+  // moves and resizes per frame (drawbox can't change geometry over time).
   for (const [i, c] of fxClips.filter((c) => c.fx!.type === 'flash').entries()) {
     const fx = c.fx as Extract<Fx, { type: 'flash' }>;
-    const r = fx.region ?? { x: 0, y: 0, w: 1, h: 1 };
     const en = blinkRanges(c.start, c.duration, fx.count).map(([a, b]) => `between(t,${f3(a)},${f3(b)})`).join('+');
-    const col = `0x${fx.color.replace('#', '')}@${fx.opacity.toFixed(2)}`;
+    const hex = fx.color.replace('#', '');
+    if (fx.track?.length) {
+      const nBoxes = Math.max(...fx.track.map((k) => k.boxes.length));
+      for (let j = 0; j < nBoxes; j++) {
+        const lbl = `fl${i}_${j}`;
+        // size follows the track in the layer's own time (0 = clip start); position in timeline time
+        const wE = trackExpr(fx.track, j, 0, (r) => Math.max(2, r.w * W));
+        const hE = trackExpr(fx.track, j, 0, (r) => Math.max(2, r.h * H));
+        graph.push(
+          `color=c=0x${hex}:s=16x16:r=30:d=${f3(c.duration)},format=rgba,colorchannelmixer=aa=${fx.opacity.toFixed(2)},scale=w='${wE}':h='${hE}':eval=frame,setpts=PTS+${f3(c.start)}/TB[${lbl}c]`,
+        );
+        graph.push(
+          `[${last}][${lbl}c]overlay=x='${trackExpr(fx.track, j, c.start, (r) => r.x * W)}':y='${trackExpr(fx.track, j, c.start, (r) => r.y * H)}':eval=frame:eof_action=pass:enable='${en}'[${lbl}]`,
+        );
+        last = lbl;
+      }
+      continue;
+    }
+    const r = fx.region ?? { x: 0, y: 0, w: 1, h: 1 };
+    const col = `0x${hex}@${fx.opacity.toFixed(2)}`;
     graph.push(
       `[${last}]drawbox=x=${Math.round(r.x * W)}:y=${Math.round(r.y * H)}:w=${Math.max(2, Math.round(r.w * W))}:h=${Math.max(2, Math.round(r.h * H))}:color=${col}:t=fill:enable='${en}'[fl${i}]`,
     );
@@ -128,8 +148,11 @@ export function buildRender(e: Edl, opts: { assName: string; fontsDir: string; e
     const fade = fx.type === 'sticker' && fx.anim === 'float' ? `,fade=t=out:st=${f3(Math.max(0, c.duration - 0.3))}:d=0.3:alpha=1` : '';
     graph.push(`[${k}:v]format=rgba,${scale}${fade},setpts=PTS+${f3(c.start)}/TB[st${k}]`);
     const dy = fx.type === 'sticker' && fx.anim === 'float' ? `-${(0.07 * H).toFixed(1)}*min(t-${f3(c.start)},1.2)` : '';
+    const tracked = fx.type === 'sticker' && fx.track?.length ? (fx.track as Track).map((k) => ({ t: k.t, boxes: k.boxes.length ? [unionBox(k.boxes)!] : [] })) : null;
+    const xE = tracked ? `(${trackExpr(tracked, 0, c.start, (r) => (r.x + r.w / 2) * W)})` : (fx.x * W).toFixed(1);
+    const yE = tracked ? `(${trackExpr(tracked, 0, c.start, (r) => Math.max(0.04, r.y - 0.03) * H)})` : (fx.y * H).toFixed(1);
     graph.push(
-      `[${last}][st${k}]overlay=x='${(fx.x * W).toFixed(1)}-overlay_w/2':y='${(fx.y * H).toFixed(1)}-overlay_h/2${dy}':eval=frame:eof_action=pass:enable='between(t,${f3(c.start)},${f3(clipEnd(c))})'[so${k}]`,
+      `[${last}][st${k}]overlay=x='${xE}-overlay_w/2':y='${yE}-overlay_h/2${dy}':eval=frame:eof_action=pass:enable='between(t,${f3(c.start)},${f3(clipEnd(c))})'[so${k}]`,
     );
     last = `so${k}`;
   }

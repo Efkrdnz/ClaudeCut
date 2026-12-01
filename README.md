@@ -186,9 +186,12 @@ Effects render identically in the preview and the export:
 
 Timelines can now be **9:16, 16:9, 1:1 or 4:5** (16:9 for gameplay). Add any video as the main picture + sound with **main** in the Media bin.
 
-Not yet (phases B and C):
-- ARK can't see the pixels, so visual events need markers, and object effects use a fixed box.
-- Gemini event finding, plus GPU tracking and masks (SAM 2), come next.
+**Phase B (with a Gemini key): ARK can see.**
+- *"every time I pick up a melon …"* finds the pickups in the footage and snaps them to the pickup sound.
+- *"… make the towers blink"* locates the towers in each moment and the blink follows them as the camera moves.
+- Without a key, it falls back to markers (M) and a drawn box.
+
+**Not yet (phase C):** outline masks instead of boxes, and frame-by-frame tracking of small, fast items. This needs the GPU vision pack (SAM 2).
 
 ## Tests
 
