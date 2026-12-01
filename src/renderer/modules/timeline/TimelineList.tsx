@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { HeyGenGenerateDialog } from '../avatar/HeyGen';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { TimelineEditor } from './TimelineEditor';
 import { Plus, Search } from 'lucide-react';
@@ -78,35 +79,96 @@ export function TimelineModule() {
 }
 
 export function FilmQueue() {
-  const { data = [] } = useQuery({ queryKey: ['sessions'], queryFn: api.sessions });
-  const { openModule } = useUi();
+  const qc = useQueryClient();
+  const { data = [] } = useQuery({ queryKey: ['sessions'], queryFn: api.sessions, refetchInterval: 5000 });
+  const { openModule, brandId, selectTimeline } = useUi();
   const active = useStudio((s) => s.sessionId);
+  const [gen, setGen] = useState<{ id: string; name: string } | null>(null);
+  const setMode = async (id: string, mode: 'film' | 'heygen') => {
+    await api.setSessionMode(id, mode);
+    qc.invalidateQueries({ queryKey: ['sessions'] });
+  };
   return (
     <div className="h-full space-y-1 overflow-y-auto p-2.5">
       {data.length === 0 && <Empty title="Film Queue is empty">Press “Film This Reel” on a script to queue it.</Empty>}
       {data.map((s) => (
-        <div key={s.id} className={cx('flex items-center gap-2 rounded-[8px] border px-2.5 py-2', s.id === active ? 'gold-outline border-gold bg-raised' : 'border-transparent bg-panel-2')}>
-          <span className={cx('h-2 w-2 rounded-full', s.status === 'to_film' ? 'bg-gold' : 'bg-payoff')} />
-          <div className="min-w-0 flex-1">
-            <div className="truncate text-[13px] font-semibold">{s.name}</div>
-            <div className="text-[11px] text-ink-3">
-              {s.status === 'to_film' ? 'to film' : s.status} · {s.takes ?? 0} take{s.takes === 1 ? '' : 's'}
+        <div key={s.id} className={cx('space-y-1.5 rounded-[8px] border px-2.5 py-2', s.id === active ? 'gold-outline border-gold bg-raised' : 'border-transparent bg-panel-2')}>
+          <div className="flex items-center gap-2">
+            <span className={cx('h-2 w-2 rounded-full', s.status === 'to_film' ? 'bg-gold' : 'bg-payoff')} />
+            <div className="min-w-0 flex-1">
+              <div className="truncate text-[13px] font-semibold">{s.name}</div>
+              <div className="text-[11px] text-ink-3">
+                {s.status === 'to_film' ? 'to film' : s.status} · {s.takes ?? 0} take{s.takes === 1 ? '' : 's'}
+              </div>
             </div>
+            {s.mode === 'heygen' ? (
+              <button onClick={() => setGen({ id: s.id, name: s.name })} className="btn-gold h-8 rounded-[7px] px-3 text-[12px]">
+                Generate
+              </button>
+            ) : (
+              <button
+                onClick={() => {
+                  setSession(s.id);
+                  openModule('studio', { besides: useUi.getState().focusedPane });
+                }}
+                className="btn-gold h-8 rounded-[7px] px-3 text-[12px]"
+              >
+                Film
+              </button>
+            )}
           </div>
-          <span className="rounded-[6px] border border-line px-1.5 py-0.5 text-[10px] text-ink-3" title="Generate with HeyGen arrives in Slice 6">
-            Film myself
-          </span>
-          <button
-            onClick={() => {
-              setSession(s.id);
-              openModule('studio', { besides: useUi.getState().focusedPane });
-            }}
-            className="btn-gold h-8 rounded-[7px] px-3 text-[12px]"
-          >
-            Film
-          </button>
+          <div className="flex items-center gap-1">
+            {(
+              [
+                ['film', 'Film myself'],
+                ['heygen', 'Generate with HeyGen'],
+              ] as const
+            ).map(([m, label]) => (
+              <button
+                key={m}
+                onClick={() => setMode(s.id, m)}
+                className={cx('h-6 rounded-[6px] px-2 text-[11px]', s.mode === m ? 'bg-raised font-semibold text-gold ring-1 ring-gold/50' : 'text-ink-3 hover:text-ink')}
+              >
+                {label}
+              </button>
+            ))}
+            <div className="flex-1" />
+            {s.timeline_id && (
+              <button
+                onClick={() => {
+                  selectTimeline(s.timeline_id!);
+                  openModule('timeline', { besides: useUi.getState().focusedPane });
+                }}
+                className="text-[11px] text-ink-3 hover:text-gold"
+              >
+                Timeline →
+              </button>
+            )}
+          </div>
+          {s.mode === 'heygen' && <HeyGenTakeStatus sessionId={s.id} />}
         </div>
       ))}
+      {gen && <HeyGenGenerateDialog open={!!gen} onOpenChange={(o) => !o && setGen(null)} sessionId={gen.id} sessionName={gen.name} brandId={brandId} />}
     </div>
   );
+}
+
+function HeyGenTakeStatus({ sessionId }: { sessionId: string }) {
+  const { data = [] } = useQuery({
+    queryKey: ['takes', sessionId],
+    queryFn: () => api.takes(sessionId),
+    refetchInterval: (q) => (q.state.data?.some((t) => t.status === 'generating' || t.status === 'processing') ? 3000 : false),
+  });
+  const hg = data.filter((t) => t.files[0]?.label.startsWith('HeyGen'));
+  const last = hg[0];
+  if (!last) return null;
+  const text =
+    last.status === 'generating'
+      ? 'HeyGen is rendering… (you can keep working; it’s picked up even after a restart)'
+      : last.status === 'processing'
+        ? 'Downloaded, preparing the take…'
+        : last.status === 'ready'
+          ? `Ready: take ${last.idx}, ${last.duration.toFixed(1)} s. Open the timeline and press AutoCut.`
+          : `Failed: ${last.error}`;
+  return <div className={cx('rounded-[6px] px-2 py-1 text-[11px]', last.status === 'error' ? 'bg-rec/10 text-rec' : last.status === 'ready' ? 'bg-payoff/10 text-payoff' : 'bg-gold/10 text-gold')}>{text}</div>;
 }

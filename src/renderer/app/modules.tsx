@@ -9,6 +9,7 @@ import { ScriptEditor } from '../modules/scripts/ScriptEditor';
 import { FilmQueue, TimelineModule } from '../modules/timeline/TimelineList';
 import { StudioModule } from '../modules/studio/StudioModule';
 import { TeleprompterModule } from '../modules/teleprompter/TeleprompterModule';
+import { AvatarModule } from '../modules/avatar/HeyGen';
 
 export interface ModuleDef {
   id: ModuleId;
@@ -33,7 +34,7 @@ export const MODULES: ModuleDef[] = [
   { id: 'autocut', label: 'AutoCut', component: TimelineModule },
   { id: 'thumbnail', label: 'Thumbnail', component: soon('Thumbnail', 8, 'Cover frames and templates.') },
   { id: 'deliver', label: 'Deliver', component: soon('Deliver', 7, 'Publish or schedule, always with confirmation.') },
-  { id: 'avatar', label: 'Avatar', component: soon('Avatar', 6, 'HeyGen avatars and voices.') },
+  { id: 'avatar', label: 'Avatar', component: AvatarModule },
   { id: 'whiteboard', label: 'Whiteboard', component: soon('Whiteboard', 8, 'Plan reels visually.') },
 ];
 

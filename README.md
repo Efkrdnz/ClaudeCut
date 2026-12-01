@@ -2,7 +2,7 @@
 
 A personal AI video studio. You find a reel, analyze its structure, write your own version in your brand voice, film it (or generate it), let Claude edit it, and publish. See `PLAN.md` for the roadmap and `docs/BUILD_PROMPT.md` for the full spec.
 
-**Status:** Slices 1–5 are done: the shell, three-pane workspace, brands and voice check; the Swipe Analyzer; Scripts with format transfer; the teleprompter and recorder; and the timeline editor with AutoCut and export. Hardware checks for your PC are in `docs/WINDOWS_CHECKLIST.md`.
+**Status:** Slices 1–6 are done: the shell, three-pane workspace, brands and voice check; the Swipe Analyzer; Scripts with format transfer; the teleprompter and recorder; the timeline editor with AutoCut and export; and HeyGen generation. Hardware checks for your PC are in `docs/WINDOWS_CHECKLIST.md`.
 
 ## Setup on Windows
 
@@ -125,6 +125,21 @@ The result arrives as one undo step.
 - Music is ducked with a sidechain compressor.
 - Loudness is normalised to −14 LUFS in two passes.
 - A `.srt` sidecar is written, and a "Last export" chip shows the result.
+
+## HeyGen (Slice 6)
+
+Connect HeyGen in **Add Connection** (or set `HEYGEN_API_KEY` in `.env`). In the app the key is stored encrypted with your OS account through Electron safeStorage (DPAPI on Windows).
+
+**Avatar page:** browse your avatars, preview voices, and set a default avatar and voice per brand.
+
+**Generating a reel**
+1. In the **Film Queue**, switch a session to **Generate with HeyGen**, then press **Generate**.
+2. The app shows the word count, the estimated length and your credits. It sends nothing until you tick the confirmation.
+3. The script's spoken lines go to HeyGen, and silent b-roll shots become `<break>` pauses so the format's beats survive.
+4. The app polls HeyGen (and resumes after a restart), downloads the finished video, and stores it as a normal take. Shot markers are estimated from the word counts.
+5. **AutoCut**, the editor and export then work on it as on filmed footage.
+
+**Testing without credits:** run `npx tsx scripts/fake-heygen.ts`, then start the app with `HEYGEN_API_BASE=http://127.0.0.1:5199 HEYGEN_API_KEY=test`.
 
 ## Tests
 

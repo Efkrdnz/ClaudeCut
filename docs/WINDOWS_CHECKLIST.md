@@ -51,3 +51,21 @@ These depend on real hardware, so they could not be tested in the build containe
 **Editing**
 - [ ] Try each tool: V select (drag to move, drag edges to trim), B razor, R ripple delete, Y slip, H hand, Z zoom, T text. Then C (cut at playhead), Delete (or Shift+Delete for ripple), Space, the arrow keys, and Ctrl+wheel to zoom.
 - [ ] PiP tab: with b-roll on V2, the face cam should appear in the chosen corner, both in the preview and in the export.
+
+## Slice 6: HeyGen
+
+The API paths come from HeyGen's long-standing v2 API, because docs.heygen.com was blocked from the build container. The first real call on your PC confirms them; any HeyGen error is shown word for word.
+
+**Connect**
+- [ ] On the HeyGen website: Settings → API → copy your API key.
+- [ ] In ARK VIDEO: brand menu → Add Connection → HeyGen → paste the key → Connect. It should show "Connected · N credits". You have about 174 credits this cycle; if the number looks 60× off, tell me.
+
+**Avatar page** (AI Tools → Avatar)
+- [ ] Your photo avatar "XScreenEye Presenter" should appear under Mine. Your voice "Polished Expert" (Turkish) should appear when the language filter is set to Turkish.
+- [ ] Press ▶ to preview a voice. Pick a default avatar and voice for the brand, then Save.
+
+**First generation**
+- [ ] Film Queue → switch a session to "Generate with HeyGen" → Generate → tick the credit confirmation. Use a short script first: the cost is small but real.
+- [ ] Expect "HeyGen is rendering…", then "Ready: take N". It keeps polling even if you close and reopen the app.
+- [ ] Open the timeline, press AutoCut, then Export.
+- [ ] Check the framing: your photo avatar is a landscape image (1280×768), so in 9:16 it will be cropped or letterboxed. A digital twin filmed vertically gives the best reels, and your plan includes 5.

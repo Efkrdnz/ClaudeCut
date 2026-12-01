@@ -139,7 +139,7 @@ Each slice is committed and pushed separately, and comes with screenshots. I sto
 - Export as an ffmpeg filtergraph to H.264 1080x1920 MP4 plus `.srt`.
 - PiP and Live modes.
 
-**Slice 6 — HeyGen.** Adds a Film myself / HeyGen toggle and an avatar and voice picker. The script is sent, the job is polled, and the finished clip lands on V1, after which AutoCut runs.
+**Slice 6 — HeyGen.** ✅ done. Adds a Film myself / HeyGen toggle and an avatar and voice picker. The script is sent, the job is polled, and the finished clip lands on V1, after which AutoCut runs.
 
 **Slice 7 — Deliver.**
 - Per-brand OAuth connections, plus caption, hashtags and a cover-frame picker.

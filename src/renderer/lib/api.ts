@@ -1,5 +1,28 @@
 import type { Asset, AssetKind, AutoCutReport, ExportRow, Brand, Hook, Job, Preflight, StudioSetup, Take, TakeMarker, Project, ProviderStatus, Script, Session, Swipe, TimelineRow, UsageSummary, VideoType, VoiceCheckResult } from '@shared/types';
 
+export interface HgAvatar {
+  id: string;
+  name: string;
+  kind: 'avatar' | 'talking_photo';
+  previewImage: string | null;
+  previewVideo: string | null;
+  gender: string | null;
+}
+export interface HgVoice {
+  id: string;
+  name: string;
+  language: string;
+  gender: string | null;
+  preview: string | null;
+  supportPause: boolean;
+}
+export interface HgDefaults {
+  avatar_id: string;
+  voice_id: string;
+  speed: number;
+  background: string;
+}
+
 declare global {
   interface Window {
     ark?: { token: string; platform: string; pathForFile(f: File): string };
@@ -79,6 +102,18 @@ export const api = {
   deleteHook: (id: string) => req('DELETE', `/api/hooks/${id}`),
 
   sessions: () => req<Session[]>('GET', '/api/sessions'),
+  setSessionMode: (id: string, mode: 'film' | 'heygen') => req('PATCH', `/api/sessions/${id}`, { mode }),
+
+  secrets: () => req<{ canStore: boolean; keys: Record<string, 'env' | 'stored' | 'missing'> }>('GET', '/api/secrets'),
+  saveSecret: (name: string, value: string) => req<{ ok: boolean }>('PUT', `/api/secrets/${name}`, { value }),
+  deleteSecret: (name: string) => req('DELETE', `/api/secrets/${name}`),
+  heygenStatus: () => req<{ connected: boolean; source: string; canStore: boolean; quota: number | null; error: string | null }>('GET', '/api/heygen/status'),
+  heygenAvatars: (refresh = false) => req<HgAvatar[]>('GET', `/api/heygen/avatars${refresh ? '?refresh=1' : ''}`),
+  heygenVoices: (refresh = false) => req<HgVoice[]>('GET', `/api/heygen/voices${refresh ? '?refresh=1' : ''}`),
+  heygenDefaults: () => req<Record<string, HgDefaults>>('GET', '/api/heygen/defaults'),
+  saveHeygenDefaults: (brand: string, d: HgDefaults) => req<Record<string, HgDefaults>>('PUT', '/api/heygen/defaults', { brand, ...d }),
+  heygenGenerate: (b: { session_id: string; avatar_id: string; voice_id: string; speed: number; background: string }) =>
+    req<{ take_id: string; video_id: string }>('POST', '/api/heygen/generate', { ...b, confirm: true }),
   session: (id: string) => req<Session>('GET', `/api/sessions/${id}`),
 
   preflight: () => req<Preflight>('GET', '/api/preflight'),

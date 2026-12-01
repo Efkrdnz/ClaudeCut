@@ -270,7 +270,7 @@ export interface Take {
   idx: number;
   started_at: string;
   duration: number;
-  status: 'recording' | 'processing' | 'ready' | 'error';
+  status: 'recording' | 'generating' | 'processing' | 'ready' | 'error';
   files: TakeFile[];
   markers: TakeMarker[];
   settings: Partial<StudioSetup>;
