@@ -34,3 +34,35 @@ describe('transitions', () => {
     expect(r.changed.sort()).toEqual(['b', 'c']);
   });
 });
+
+import { audioGainAt, audioLayersAt, audioWindow } from '../src/shared/transitions';
+import { pictureFit } from '../src/shared/edl';
+describe('audio crossfades', () => {
+  const v = (id: string, start: number, extra: Partial<Clip> = {}): Clip[] => [
+    { id, lane: 'V1', start, duration: 3, src: '/m/x.mp4', in: start, linkId: id, ...extra },
+    { id: `${id}a`, lane: 'A1', start, duration: 3, src: '/m/x.mp4', in: start, linkId: id },
+  ];
+  it('linked sound crossfades with the picture transition', () => {
+    const e = addClips(emptyEdl(), [...v('a', 0), ...v('b', 3, { transIn: { type: 'push-left', duration: 1 } })]);
+    const A = e.clips.find((c) => c.id === 'aa')!;
+    const B = e.clips.find((c) => c.id === 'ba')!;
+    expect([audioWindow(e, A).to, audioWindow(e, B).from]).toEqual([3.5, 2.5]);
+    expect(audioGainAt(A, audioWindow(e, A), 3)).toBeCloseTo(0.5);
+    expect(audioGainAt(B, audioWindow(e, B), 3.25)).toBeCloseTo(0.75);
+    const at = audioLayersAt(e, 'A1', 3);
+    expect(at.map((x) => x.c.id)).toEqual(['aa', 'ba']);
+    expect(at[0].slot).not.toBe(at[1].slot);
+  });
+  it('dips go silent at the cut', () => {
+    const e = addClips(emptyEdl(), [...v('a', 0), ...v('b', 3, { transIn: { type: 'dip-black', duration: 1 } })]);
+    const B = e.clips.find((c) => c.id === 'ba')!;
+    expect([3, 3.25, 3.5].map((t) => +audioGainAt(B, audioWindow(e, B), t).toFixed(2))).toEqual([0, 0.5, 1]);
+  });
+});
+describe('crop', () => {
+  it('uncropped covers, cropped fits', () => {
+    expect(pictureFit({}, 1920, 1080, 1080, 1920).h).toBeCloseTo(1920);
+    const f = pictureFit({ crop: { l: 0.25, r: 0.25, t: 0, b: 0 } }, 1920, 1080, 1920, 1080);
+    expect([f.sx, f.cw, Math.round(f.w), Math.round(f.h)]).toEqual([480, 960, 1920, 2160].map((x, i) => (i === 2 ? 960 : i === 3 ? 1080 : x)));
+  });
+});

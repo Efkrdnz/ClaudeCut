@@ -56,6 +56,7 @@ export const ClipSchema = z.object({
   // transform + keyframes (see anim.ts)
   tf: z.object(PropNums).partial().optional(), // base values
   kf: z.object(Object.fromEntries(Object.keys(PropNums).map((k) => [k, KfList])) as Record<keyof typeof PropNums, typeof KfList>).partial().optional(),
+  crop: z.object({ l: Num.min(0).max(0.95), t: Num.min(0).max(0.95), r: Num.min(0).max(0.95), b: Num.min(0).max(0.95) }).optional(), // fractions of the source cut off each side
   transIn: z.object({ type: z.string(), duration: Num.min(0.05).max(5) }).optional(), // transition from the previous clip (transitions.ts)
   speed: Num.min(0.05).max(16).optional(), // playback speed (2 = twice as fast); duration is timeline time
   fadeIn: Num.min(0).optional(), // seconds
@@ -108,6 +109,22 @@ export function normaliseEdl(raw: unknown): Edl {
 }
 
 export const clipEnd = (c: Clip) => c.start + c.duration;
+/** Crop fractions (0 = none) and whether a clip is cropped. */
+export const cropOf = (c: Pick<Clip, 'crop'>) => c.crop ?? { l: 0, t: 0, r: 0, b: 0 };
+export const isCropped = (c: Pick<Clip, 'crop'>) => !!c.crop && (c.crop.l > 0 || c.crop.t > 0 || c.crop.r > 0 || c.crop.b > 0);
+/**
+ * Picture geometry for a source of sw×sh in a W×H frame: the (cropped) picture covers the frame, or, once you
+ * crop it, fits inside it (like CapCut). Returns the cropped source rect and the drawn size in frame pixels.
+ */
+export function pictureFit(c: Pick<Clip, 'crop' | 'punchIn'>, sw: number, sh: number, W: number, H: number) {
+  const k0 = cropOf(c);
+  const sx = sw * k0.l;
+  const sy = sh * k0.t;
+  const cw = Math.max(1, sw * (1 - k0.l - k0.r));
+  const ch = Math.max(1, sh * (1 - k0.t - k0.b));
+  const k = (isCropped(c) ? Math.min(W / cw, H / ch) : Math.max(W / cw, H / ch)) * (c.punchIn ?? 1);
+  return { sx, sy, cw, ch, k, w: cw * k, h: ch * k };
+}
 /** Playback speed of a clip (1 = normal). */
 export const spd = (c: Pick<Clip, 'speed'>) => c.speed ?? 1;
 /** Source time shown at timeline time t. */

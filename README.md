@@ -233,6 +233,16 @@ Drag the bar above the toolbar to make the timeline taller or shorter.
 - **Use on every cut** applies the same transition to every cut on the track.
 - **Where the footage runs out:** dissolve, slide, push, wipe and zoom need a little footage past each clip's edit points. Where there isn't any, the edge frame is held.
 
+**Audio crossfades:**
+- **With a picture transition:** a clip's linked sound crossfades over the same stretch. Dips fade the sound out and back in.
+- **Between plain audio clips:** for two clips placed end to end (e.g. two music tracks), select the second and choose Audio → Crossfade from previous (0.3–2 s).
+
+**Crop** (Inspector → Crop):
+- **Crop on the video…** shows the whole picture, with the cut-off part dimmed. Drag the edges, corners or the box itself, then press Done or Esc.
+- **Presets:** 16:9, 9:16, 1:1, 4:5 and 4:3 crop the middle of the picture to that shape.
+- **Sliders:** one per edge.
+- **Fit:** a cropped picture fits inside the frame, like CapCut; use Scale to fill it.
+
 **Fonts:** 22 bundled, open-licence fonts: Anton, Bebas Neue, Bangers, Luckiest Guy, Press Start 2P, Pacifico, Permanent Marker and more. Each is shown in its own style in the picker, and the export uses the same files.
 
 **The AI can keyframe too.** Examples: "slowly zoom in on this clip over 3 seconds", "slide the title in from the left", "fade the music out at the end", "add quick crossfades between all the clips".

@@ -6,7 +6,9 @@
 import { useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, Diamond, RotateCcw } from 'lucide-react';
 import { animated, FONTS, keyframeAt, keyframes, keyTimes, LABELS, propAt, resetProps, setEase, setProp, TEXT_DEFAULT, textStyleOf, toggleKeyframe, type Ease, type Prop, type TextStyle } from '@shared/anim';
-import { setSpeed, updateClip, type Clip, type Edl } from '@shared/edl';
+import { cropOf, isCropped, pictureFit, setSpeed, updateClip, type Clip, type Edl } from '@shared/edl';
+import { startCrop, stopCrop, useCropUi } from '../../lib/fxUi';
+import { mediaSize } from './Preview';
 import { prevOnLane, TRANSITIONS, type TransType } from '@shared/transitions';
 import { apply, preview, setPlayhead, setPlaying, useEdl } from '../../lib/edlStore';
 import { cx } from '../../ui';
@@ -204,11 +206,30 @@ export function TransformSection({ c, partner }: { c: Clip; partner?: Clip }) {
 }
 
 export function AudioSection({ c }: { c: Clip }) {
+  const live = useEdl((s) => s.live)!;
+  const prev = prevOnLane(live, c);
+  const linkedV = c.linkId ? live.clips.find((x) => x.linkId === c.linkId && (x.lane === 'V1' || x.lane === 'V2')) : undefined;
+  const xf = c.transIn?.duration ?? 0;
   return (
     <Section title="Audio">
       <PropRow c={c} p="volume" />
       <FadeRow c={c} />
       <EaseRow c={c} />
+      {prev && (
+        <div className="flex flex-wrap items-center gap-1 text-[12px] text-ink-2" data-testid="crossfade">
+          <span className="mr-1">Crossfade from previous</span>
+          {[0, 0.3, 0.5, 1, 2].map((d) => (
+            <button
+              key={d}
+              onClick={() => apply(edit(c.id, (x) => ({ ...x, transIn: d ? { type: 'dissolve', duration: d } : undefined })), d ? `Crossfade ${d} s` : 'No crossfade')}
+              className={cx('h-6 rounded-[6px] px-2 font-mono text-[11px]', xf === d ? 'bg-gold font-semibold text-black' : 'bg-raised text-ink-2 hover:text-ink')}
+            >
+              {d ? `${d}s` : 'off'}
+            </button>
+          ))}
+        </div>
+      )}
+      {!xf && linkedV?.transIn && <p className="text-[10px] text-ink-3">Crossfades with its video’s transition.</p>}
     </Section>
   );
 }
@@ -407,6 +428,83 @@ export function TransitionSection({ c }: { c: Clip }) {
           Remove all
         </button>
       </div>
+    </Section>
+  );
+}
+
+const ASPECTS: [string, number | null][] = [
+  ['Free', null],
+  ['16:9', 16 / 9],
+  ['9:16', 9 / 16],
+  ['1:1', 1],
+  ['4:5', 4 / 5],
+  ['4:3', 4 / 3],
+];
+/** Crop: cut the edges off the picture (it then fits the frame; scale it up to fill). */
+export function CropSection({ c }: { c: Clip }) {
+  const live = useEdl((s) => s.live)!;
+  const cropping = useCropUi((s) => s.id) === c.id;
+  const cp = cropOf(c);
+  const set = (n: { l: number; t: number; r: number; b: number } | undefined, label = 'Crop') => apply(edit(c.id, (x) => ({ ...x, crop: n && (n.l || n.t || n.r || n.b) ? n : undefined })), label);
+  const size = () => mediaSize(c.src!);
+  const enter = () => {
+    const { w, h } = size();
+    if (!w || !h) return;
+    startCrop(c.id, pictureFit(c, w, h, live.width, live.height).k, cp);
+  };
+  const aspect = (a: number) => {
+    const { w, h } = size();
+    if (!w || !h) return;
+    // Largest centred box of that shape inside the source
+    const src = w / h;
+    const fw = a >= src ? 1 : a / src;
+    const fh = a >= src ? src / a : 1;
+    const r4 = (v: number) => Math.round(v * 10000) / 10000;
+    set({ l: r4((1 - fw) / 2), r: r4((1 - fw) / 2), t: r4((1 - fh) / 2), b: r4((1 - fh) / 2) }, 'Crop to aspect');
+  };
+  const edge = (k: 'l' | 't' | 'r' | 'b', label: string) => (
+    <label className="grid grid-cols-[48px_1fr_40px] items-center gap-1.5 text-[12px] text-ink-2">
+      {label}
+      <input
+        type="range"
+        min={0}
+        max={0.9}
+        step={0.005}
+        value={cp[k]}
+        onChange={(e) => preview(edit(c.id, (x) => ({ ...x, crop: { ...cropOf(x), [k]: Math.min(Number(e.target.value), 0.95 - cp[k === 'l' ? 'r' : k === 'r' ? 'l' : k === 't' ? 'b' : 't']) } })))}
+        onPointerUp={(e) => set({ ...cp, [k]: Math.min(Number((e.target as HTMLInputElement).value), 0.95 - cp[k === 'l' ? 'r' : k === 'r' ? 'l' : k === 't' ? 'b' : 't']) })}
+        className="w-full accent-[var(--color-gold,#d4a72c)]"
+        aria-label={`Crop ${label}`}
+      />
+      <span className="text-right font-mono text-[11px]">{Math.round(cp[k] * 100)}%</span>
+    </label>
+  );
+  return (
+    <Section
+      title={`Crop${isCropped(c) ? ' · on' : ''}`}
+      right={
+        isCropped(c) ? (
+          <button onClick={() => (stopCrop(), set(undefined, 'Remove crop'))} className="flex items-center gap-1 text-[11px] text-ink-3 hover:text-ink">
+            <RotateCcw size={11} /> Reset
+          </button>
+        ) : undefined
+      }
+    >
+      <button onClick={cropping ? stopCrop : enter} className={cx('h-7 w-full rounded-[6px] text-[12px] font-semibold', cropping ? 'btn-gold' : 'bg-raised text-ink hover:bg-line')} data-testid="crop-toggle">
+        {cropping ? 'Done cropping' : 'Crop on the video…'}
+      </button>
+      <div className="flex flex-wrap gap-1">
+        {ASPECTS.map(([label, a]) => (
+          <button key={label} onClick={() => (a ? aspect(a) : enter())} className="h-6 rounded-[6px] bg-raised px-2 font-mono text-[11px] text-ink-2 hover:text-ink" title={a ? `Crop the middle to ${label}` : 'Free crop on the video'}>
+            {label}
+          </button>
+        ))}
+      </div>
+      {edge('l', 'Left')}
+      {edge('r', 'Right')}
+      {edge('t', 'Top')}
+      {edge('b', 'Bottom')}
+      <p className="text-[10px] text-ink-3">A cropped picture fits inside the frame; use Scale to fill it.</p>
     </Section>
   );
 }

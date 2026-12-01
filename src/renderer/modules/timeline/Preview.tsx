@@ -5,14 +5,14 @@
  * sync with the playhead; audio plays from the A lanes.
  */
 import { useEffect, useRef, useState } from 'react';
-import { setRegion, stopDrawing, useFxUi } from '../../lib/fxUi';
-import { clipEnd, edlDuration, spd, srcAt, type Clip, type Edl } from '@shared/edl';
+import { setRegion, stopDrawing, stopCrop, useCropUi, useFxUi } from '../../lib/fxUi';
+import { clipEnd, cropOf, edlDuration, pictureFit, spd, srcAt, type Clip, type Edl } from '@shared/edl';
 import { captionStyle, clipWords, GRAPHIC, TITLE } from '@shared/captions';
 import { LOOKS, type LookPreset } from '@shared/audio';
 import { blinkOn, cameraAt, counterValue, floatAlpha, floatDy, popScale } from '@shared/fx';
 import { trackAt, unionBox } from '@shared/track';
 import { fadeAt, propAt, textStyleOf, transformAt, type TextStyle } from '@shared/anim';
-import { laneLayersAt, transLook } from '@shared/transitions';
+import { audioLayersAt, laneLayersAt, transLook } from '@shared/transitions';
 import { apply, preview, setPlayhead, setPlaying, useEdl } from '../../lib/edlStore';
 import { setProp, type Prop } from '@shared/anim';
 import { updateClip } from '@shared/edl';
@@ -66,6 +66,16 @@ function imageFor(src: string) {
   return i;
 }
 
+/** Natural size of a clip's media, once loaded (0×0 before). */
+export function mediaSize(src: string): { w: number; h: number } {
+  if (IMAGE.test(src)) {
+    const im = images.get(src);
+    return { w: im?.naturalWidth ?? 0, h: im?.naturalHeight ?? 0 };
+  }
+  const v = videos.get(src);
+  return { w: v?.videoWidth ?? 0, h: v?.videoHeight ?? 0 };
+}
+
 /** Keep a media element at the right source time for a clip. */
 function sync(el: HTMLMediaElement, c: Clip, t: number, playing: boolean) {
   const want = srcAt(c, t);
@@ -83,6 +93,22 @@ function drawCover(g: CanvasRenderingContext2D, src: CanvasImageSource, sw: numb
   const w = sw * scale;
   const h = sh * scale;
   g.drawImage(src, box.x + (box.w - w) / 2, box.y + (box.h - h) / 2, w, h);
+}
+
+/** A clip's picture, centred in the frame: cropped (fits) or not (covers); in crop mode the whole source at a frozen scale. */
+function drawPicture(g: CanvasRenderingContext2D, c: Clip, src: CanvasImageSource, sw: number, sh: number, e: Edl) {
+  if (!sw || !sh) return;
+  const cr = useCropUi.getState();
+  if (cr.id === c.id) {
+    const k = cr.kv * S;
+    const cp = cr.c0; // the whole picture stays put while you drag the crop
+    const dx = (sw * (cp.r - cp.l) * k) / 2;
+    const dy = (sh * (cp.b - cp.t) * k) / 2;
+    g.drawImage(src, CW / 2 - (sw * k) / 2 + dx, CH / 2 - (sh * k) / 2 + dy, sw * k, sh * k);
+    return;
+  }
+  const f = pictureFit(c, sw, sh, e.width, e.height);
+  g.drawImage(src, f.sx, f.sy, f.cw, f.ch, CW / 2 - (f.w * S) / 2, CH / 2 - (f.h * S) / 2, f.w * S, f.h * S);
 }
 
 function filterFor(c: Clip) {
@@ -219,12 +245,12 @@ export function render(out: CanvasRenderingContext2D, e: Edl, t: number, playing
     }
     if (IMAGE.test(c.src)) {
       const im = imageFor(c.src);
-      if (im.complete) drawCover(g, im, im.naturalWidth, im.naturalHeight, c.punchIn ?? 1, box);
+      if (im.complete) box ? drawCover(g, im, im.naturalWidth, im.naturalHeight, c.punchIn ?? 1, box) : drawPicture(g, c, im, im.naturalWidth, im.naturalHeight, e);
     } else {
       const v = videoFor(c.src, slot);
       usedVideos.add(slot ? `${c.src}#${slot}` : c.src);
       sync(v, c, t, playing);
-      if (v.readyState >= 2) drawCover(g, v, v.videoWidth, v.videoHeight, c.punchIn ?? 1, box);
+      if (v.readyState >= 2) box ? drawCover(g, v, v.videoWidth, v.videoHeight, c.punchIn ?? 1, box) : drawPicture(g, c, v, v.videoWidth, v.videoHeight, e);
     }
     g.restore();
   };
@@ -446,14 +472,14 @@ export function render(out: CanvasRenderingContext2D, e: Edl, t: number, playing
   const used = new Set<string>();
   const voice = at('A1').length > 0;
   for (const lane of ['A1', 'A2', 'A3'] as const) {
-    if (mutedLanes.has(lane)) continue;
-    for (const c of at(lane)) {
+    if (mutedLanes.has(lane) || hidden.has(lane)) continue;
+    for (const { c, slot, gain } of audioLayersAt(e, lane, t)) {
       if (!c.src || c.muted) continue;
-      const key = `${lane}:${c.src}`;
+      const key = `${lane}:${c.src}#${slot}`;
       used.add(key);
       const a = audioFor(key, c.src);
-      const rel = t - c.start;
-      let vol = Math.pow(10, ((c.gain ?? 0) + propAt(c, 'volume', rel)) / 20) * fadeAt(c, rel);
+      const rel = Math.max(0, Math.min(c.duration, t - c.start));
+      let vol = Math.pow(10, ((c.gain ?? 0) + propAt(c, 'volume', rel)) / 20) * fadeAt(c, rel) * gain;
       if (lane === 'A2' && c.duck !== false && voice) vol *= 0.3;
       a.volume = Math.max(0, Math.min(1, vol));
       sync(a, c, t, playing);
@@ -514,6 +540,7 @@ export function Preview() {
     <div ref={host} className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2" style={{ width: Math.floor(w * k), height: Math.floor(h * k) }}>
       <canvas ref={canvas} width={CW} height={CH} className="h-full w-full rounded-[6px] bg-black" />
       <TransformOverlay />
+      <CropOverlay />
       <RegionOverlay />
     </div>
   );
@@ -584,9 +611,9 @@ function layerBox(c: Clip, rel: number, e: Edl) {
       sw = v?.videoWidth ?? 0;
       sh = v?.videoHeight ?? 0;
     }
-    const k = sw && sh ? Math.max(e.width / sw, e.height / sh) * (c.punchIn ?? 1) : 1;
-    const w = sw && sh ? (sw * k) / e.width : 1;
-    const h = sw && sh ? (sh * k) / e.height : 1;
+    const f = sw && sh ? pictureFit(c, sw, sh, e.width, e.height) : null;
+    const w = f ? f.w / e.width : 1;
+    const h = f ? f.h / e.height : 1;
     return { cx: 0.5 + tr.x, cy: 0.5 + tr.y, w: w * tr.scale, h: h * tr.scale, rot: tr.rotation };
   }
   if ((c.lane === 'T2' || c.lane === 'G1') && c.text) {
@@ -611,9 +638,10 @@ function TransformOverlay() {
   const t = useEdl((s) => s.playhead);
   const playing = useEdl((s) => s.playing);
   const drawing = useFxUi((s) => s.drawing);
+  const cropping = useCropUi((s) => s.id);
   const ref = useRef<HTMLDivElement>(null);
   const c = live?.clips.find((x) => x.id === sel[0] && ['V1', 'V2', 'T2', 'G1'].includes(x.lane) && t >= x.start && t < x.start + x.duration);
-  if (!live || !c || playing || drawing) return null;
+  if (!live || !c || playing || drawing || cropping) return null;
   const rel = t - c.start;
   const b = layerBox(c, rel, live);
   if (!b) return null;
@@ -689,6 +717,117 @@ function TransformOverlay() {
         <span className="absolute -bottom-5 left-1/2 h-5 w-px -translate-x-1/2 bg-white/80" />
         <span className={`${handle} -bottom-8 left-1/2 h-4 w-4 -translate-x-1/2 cursor-grab`} onPointerDown={begin('rotate')} title="Drag to rotate (snaps to 45°; Shift = 15° steps)" />
       </div>
+    </div>
+  );
+}
+
+// ── Crop on the canvas ───────────────────────────────────────────────────────
+type CropBox = { l: number; t: number; r: number; b: number };
+const MIN_C = 0.05;
+
+function CropOverlay() {
+  const crop = useCropUi();
+  const live = useEdl((s) => s.live);
+  const t = useEdl((s) => s.playhead);
+  const host = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const k = (ev: KeyboardEvent) => ev.key === 'Escape' && stopCrop();
+    window.addEventListener('keydown', k);
+    return () => window.removeEventListener('keydown', k);
+  }, []);
+  const c = crop.id ? live?.clips.find((x) => x.id === crop.id) : null;
+  useEffect(() => {
+    if (crop.id && !c) stopCrop();
+  }, [crop.id, c]);
+  if (!live || !c?.src) return null;
+  const { w: sw, h: sh } = mediaSize(c.src);
+  if (!sw || !sh) return null;
+  const tr = transformAt(c, Math.max(0, Math.min(c.duration, t - c.start)));
+  const cp = cropOf(c);
+  const c0 = crop.c0;
+  // Whole picture in frame fractions, placed as when crop mode started
+  const FW = (sw * crop.kv * tr.scale) / live.width;
+  const FH = (sh * crop.kv * tr.scale) / live.height;
+  const cx = 0.5 + tr.x;
+  const cy = 0.5 + tr.y;
+  const left = cx - FW / 2 + (FW * (c0.r - c0.l)) / 2;
+  const top = cy - FH / 2 + (FH * (c0.b - c0.t)) / 2;
+  const ox = ((c0.l + (1 - c0.l - c0.r) / 2) * 100).toFixed(2);
+  const oy = ((c0.t + (1 - c0.t - c0.b) / 2) * 100).toFixed(2);
+
+  const begin = (mode: 'move' | 'l' | 'r' | 't' | 'b' | 'lt' | 'rt' | 'lb' | 'rb') => (ev: React.PointerEvent) => {
+    ev.stopPropagation();
+    ev.preventDefault();
+    const hr = host.current!.getBoundingClientRect();
+    const x0 = ev.clientX;
+    const y0 = ev.clientY;
+    const start = { ...cp };
+    const rad = (-tr.rotation * Math.PI) / 180;
+    let fn: ((e: Edl) => Edl) | null = null;
+    const move = (m: PointerEvent) => {
+      // screen delta → picture axes → fraction of the source
+      const dxs = m.clientX - x0;
+      const dys = m.clientY - y0;
+      const ux = (dxs * Math.cos(rad) - dys * Math.sin(rad)) / (FW * hr.width);
+      const uy = (dxs * Math.sin(rad) + dys * Math.cos(rad)) / (FH * hr.height);
+      const n: CropBox = { ...start };
+      const cl = (v: number) => Math.max(0, Math.min(0.95, v));
+      if (mode === 'move') {
+        const dx = Math.max(-start.l, Math.min(start.r, ux));
+        const dy = Math.max(-start.t, Math.min(start.b, uy));
+        n.l = start.l + dx;
+        n.r = start.r - dx;
+        n.t = start.t + dy;
+        n.b = start.b - dy;
+      } else {
+        if (mode.includes('l')) n.l = cl(Math.min(start.l + ux, 1 - start.r - MIN_C));
+        if (mode.includes('r')) n.r = cl(Math.min(start.r - ux, 1 - start.l - MIN_C));
+        if (mode.includes('t')) n.t = cl(Math.min(start.t + uy, 1 - start.b - MIN_C));
+        if (mode.includes('b')) n.b = cl(Math.min(start.b - uy, 1 - start.t - MIN_C));
+      }
+      const r4 = (v: number) => Math.round(v * 10000) / 10000;
+      const nc = { l: r4(n.l), t: r4(n.t), r: r4(n.r), b: r4(n.b) };
+      fn = (e) => updateClip(e, c.id, { crop: nc.l || nc.t || nc.r || nc.b ? nc : undefined });
+      preview(fn);
+    };
+    const up = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      if (fn) apply(fn, 'Crop');
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+  };
+  const hdl = 'absolute h-3.5 w-3.5 rounded-sm border-2 border-black/60 bg-white';
+  const bar = 'absolute bg-white';
+  return (
+    <div ref={host} className="absolute inset-0 overflow-hidden rounded-[6px]" data-testid="crop-overlay">
+      <div className="absolute" style={{ left: `${left * 100}%`, top: `${top * 100}%`, width: `${FW * 100}%`, height: `${FH * 100}%`, transform: `rotate(${tr.rotation}deg)`, transformOrigin: `${ox}% ${oy}%` }}>
+        <div
+          className="absolute cursor-move border-2 border-white shadow-[0_0_0_9999px_rgba(0,0,0,0.55)]"
+          style={{ left: `${cp.l * 100}%`, top: `${cp.t * 100}%`, width: `${(1 - cp.l - cp.r) * 100}%`, height: `${(1 - cp.t - cp.b) * 100}%` }}
+          onPointerDown={begin('move')}
+          data-testid="crop-box"
+        >
+          {/* rule-of-thirds guides */}
+          <div className="pointer-events-none absolute inset-0 grid grid-cols-3 grid-rows-3">
+            {[...Array(9).keys()].map((i) => (
+              <span key={i} className="border border-white/25" />
+            ))}
+          </div>
+          <span className={`${bar} -left-1 top-1/2 h-8 w-1.5 -translate-y-1/2 cursor-ew-resize`} onPointerDown={begin('l')} data-testid="crop-l" />
+          <span className={`${bar} -right-1 top-1/2 h-8 w-1.5 -translate-y-1/2 cursor-ew-resize`} onPointerDown={begin('r')} data-testid="crop-r" />
+          <span className={`${bar} -top-1 left-1/2 h-1.5 w-8 -translate-x-1/2 cursor-ns-resize`} onPointerDown={begin('t')} data-testid="crop-t" />
+          <span className={`${bar} -bottom-1 left-1/2 h-1.5 w-8 -translate-x-1/2 cursor-ns-resize`} onPointerDown={begin('b')} data-testid="crop-b" />
+          <span className={`${hdl} -left-1.5 -top-1.5 cursor-nwse-resize`} onPointerDown={begin('lt')} />
+          <span className={`${hdl} -right-1.5 -top-1.5 cursor-nesw-resize`} onPointerDown={begin('rt')} />
+          <span className={`${hdl} -bottom-1.5 -left-1.5 cursor-nesw-resize`} onPointerDown={begin('lb')} />
+          <span className={`${hdl} -bottom-1.5 -right-1.5 cursor-nwse-resize`} onPointerDown={begin('rb')} />
+        </div>
+      </div>
+      <button onClick={stopCrop} className="btn-gold absolute right-2 top-2 h-7 rounded-[6px] px-3 text-[12px] font-semibold" data-testid="crop-done">
+        Done (Esc)
+      </button>
     </div>
   );
 }

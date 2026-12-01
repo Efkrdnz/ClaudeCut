@@ -6,7 +6,7 @@ import type { Asset, AssetKind } from '@shared/types';
 import { api } from '../../lib/api';
 import { apply, useEdl } from '../../lib/edlStore';
 import { Button, cx } from '../../ui';
-import { AudioSection, SpeedSection, TextSection, TransformSection, TransitionSection } from './ClipProps';
+import { AudioSection, CropSection, SpeedSection, TextSection, TransformSection, TransitionSection } from './ClipProps';
 
 type PanelTab = 'decisions' | 'media' | 'inspector';
 
@@ -352,6 +352,7 @@ function Inspector() {
       {((info.kind === 'video' && (c.src || c.lane === 'V1')) || c.lane === 'T2' || c.lane === 'G1') && (
         <TransformSection c={c} partner={c.linkId ? live.clips.find((x) => x.linkId === c.linkId && x.lane === 'A1') : undefined} />
       )}
+      {(c.lane === 'V1' || c.lane === 'V2') && c.src && <CropSection c={c} />}
       {(c.lane === 'V1' || c.lane === 'V2') && c.src && <TransitionSection c={c} />}
       {info.kind === 'audio' && <AudioSection c={c} />}
       {c.src && (info.kind === 'audio' || (info.kind === 'video' && !/\.(png|jpe?g|webp|gif)$/i.test(c.src))) && <SpeedSection c={c} />}

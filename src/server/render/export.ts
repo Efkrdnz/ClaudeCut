@@ -9,12 +9,12 @@ import { mediaPath } from '../media/paths';
 import { mediaUrl } from '../swipe/repo';
 import type { JobCtx } from '../jobs';
 import { buildAss, buildSrt } from '../../shared/captions';
-import { clipEnd, edlDuration, normaliseEdl, spd, type Clip, type Edl } from '../../shared/edl';
+import { clipEnd, cropOf, edlDuration, isCropped, normaliseEdl, spd, type Clip, type Edl } from '../../shared/edl';
 import { correctionToFfmpeg, LOOKS, type LookPreset } from '../../shared/audio';
 import { blinkRanges, POP_EXPR, type Fx } from '../../shared/fx';
 import { trackExpr, unionBox, type Track } from '../../shared/track';
 import { animated, baseValue, hasTransform, propExpr } from '../../shared/anim';
-import { dipColor, isDip, layerWindow, transOf } from '../../shared/transitions';
+import { audioWindow, dipColor, isDip, layerWindow, transOf } from '../../shared/transitions';
 
 const IMAGE = /\.(png|jpe?g|webp)$/i;
 
@@ -75,13 +75,19 @@ export function buildRender(e: Edl, opts: { assName: string; fontsDir: string; e
     const p = c.punchIn && c.punchIn > 1 ? c.punchIn : 1;
     const tin = w.pre ? w.tin : null; // overlap transition into this clip
     const tout = w.post ? w.tout : null; // overlap transition out of it (push moves it away)
-    const moved = hasTransform(c) || !!tin || !!tout;
+    const cropped = isCropped(c);
+    const moved = hasTransform(c) || !!tin || !!tout || cropped;
     const o = w.pre; // chain time 0 = c.start - pre
     const hold = IMAGE.test(c.src!) ? 0 : Math.max(0, w.pre - (c.in ?? 0) / spd(c));
     // Cover the frame. Transformed layers keep their whole picture (scaled down you see all of it, like the preview).
     const f = [`[${k}:v]setpts=${spd(c) === 1 ? 'PTS-STARTPTS' : `(PTS-STARTPTS)/${spd(c)}`}`, 'fps=30'];
     if (!IMAGE.test(c.src!) && (hold > 0 || w.post > 0)) f.push(`tpad=start_mode=clone:start_duration=${f3(hold)}:stop_mode=clone:stop_duration=${f3(w.post)}`);
-    f.push(`scale=${Math.ceil(W * p)}:${Math.ceil(H * p)}:force_original_aspect_ratio=increase`, ...(moved ? ['scale=trunc(iw/2)*2:trunc(ih/2)*2'] : [`crop=${W}:${H}`]), 'setsar=1');
+    if (cropped) {
+      const cp = cropOf(c);
+      f.push(`crop=w='iw*${(1 - cp.l - cp.r).toFixed(5)}':h='ih*${(1 - cp.t - cp.b).toFixed(5)}':x='iw*${cp.l.toFixed(5)}':y='ih*${cp.t.toFixed(5)}'`);
+    }
+    // Cropped pictures fit inside the frame; others cover it (see pictureFit).
+    f.push(`scale=${Math.ceil(W * p)}:${Math.ceil(H * p)}:force_original_aspect_ratio=${cropped ? 'decrease' : 'increase'}`, ...(moved ? ['scale=trunc(iw/2)*2:trunc(ih/2)*2'] : [`crop=${W}:${H}`]), 'setsar=1');
     if (c.correction) {
       const cc = correctionToFfmpeg(c.correction);
       if (cc) f.push(cc);
@@ -279,12 +285,29 @@ export function buildRender(e: Edl, opts: { assName: string; fontsDir: string; e
   for (const lane of ['A1', 'A2', 'A3'] as const) {
     if (mutedLanes.has(lane) || hidden.has(lane)) continue;
     for (const c of e.clips.filter((x) => x.lane === lane && x.src && !x.muted).sort((a, b) => a.start - b.start)) {
-      const k = addInput(c, 'a');
-      const ms = Math.round(c.start * 1000);
+      const w = audioWindow(e, c);
+      const k = addInput(c, 'a', w);
+      // Chain time 0 = where the input actually starts (crossfades read a little before the in point when there is source).
+      const pa = Math.min(w.pre, (c.in ?? 0) / spd(c));
+      const ms = Math.max(0, Math.round((c.start - pa) * 1000));
       const af = [`[${k}:a]asetpts=PTS-STARTPTS`, 'aresample=48000', 'aformat=channel_layouts=stereo', ...atempo(spd(c)), `volume=${((c.gain ?? 0) + (animated(c, 'volume') ? 0 : baseValue(c, 'volume'))).toFixed(1)}dB`];
-      if (animated(c, 'volume')) af.push(`volume='pow(10,(${propExpr(c, 'volume')})/20)':eval=frame`);
-      if (c.fadeIn) af.push(`afade=t=in:st=0:d=${f3(c.fadeIn)}`);
-      if (c.fadeOut) af.push(`afade=t=out:st=${f3(Math.max(0, c.duration - c.fadeOut))}:d=${f3(c.fadeOut)}`);
+      if (animated(c, 'volume')) af.push(`volume='pow(10,(${propExpr(c, 'volume', (v) => v, pa)})/20)':eval=frame`);
+      if (c.fadeIn) af.push(`afade=t=in:st=${f3(pa)}:d=${f3(c.fadeIn)}`);
+      if (c.fadeOut) af.push(`afade=t=out:st=${f3(pa + Math.max(0, c.duration - c.fadeOut))}:d=${f3(c.fadeOut)}`);
+      // Crossfades / dips (match audioGainAt)
+      if (w.tin) {
+        const d = w.tin.duration;
+        if (isDip(w.tin.type)) af.push(`afade=t=in:st=${f3(pa)}:d=${f3(d / 2)}`);
+        else {
+          const st = Math.max(0, pa - d / 2);
+          af.push(`afade=t=in:st=${f3(st)}:d=${f3(pa + d / 2 - st)}`);
+        }
+      }
+      if (w.tout) {
+        const d = w.tout.duration;
+        if (isDip(w.tout.type)) af.push(`afade=t=out:st=${f3(pa + c.duration - d / 2)}:d=${f3(d / 2)}`);
+        else af.push(`afade=t=out:st=${f3(pa + c.duration - d / 2)}:d=${f3(d)}`);
+      }
       graph.push(`${af.join(',')},adelay=${ms}:all=1[a${k}]`);
       groups[lane].push(`a${k}`);
     }

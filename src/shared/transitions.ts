@@ -120,3 +120,61 @@ export function laneLayersAt(e: Edl, lane: 'V1' | 'V2', t: number) {
     .filter((x) => x.from > t && x.from - t < 1);
   return { layers, dips, upcoming };
 }
+
+// ── Audio crossfades ─────────────────────────────────────────────────────────
+const AUDIO = new Set(['A1', 'A2', 'A3']);
+
+/**
+ * Transition into an audio clip: its own crossfade (set on the audio clip), or else the transition of the
+ * picture it is linked to. Overlap types become a crossfade; dips fade out to silence and back in.
+ */
+export function audioTransOf(e: Edl, c: Clip): Trans | null {
+  if (!AUDIO.has(c.lane)) return null;
+  let t: Trans | null = null;
+  if (c.transIn) t = { type: c.transIn.type as TransType, duration: c.transIn.duration };
+  else if (c.linkId) {
+    const v = e.clips.find((x) => x.linkId === c.linkId && PICTURE.has(x.lane));
+    if (v) t = transOf(e, v);
+  }
+  if (!t) return null;
+  const prev = prevOnLane(e, c);
+  if (!prev && !isDip(t.type)) return null;
+  const lim = Math.min(c.duration, prev ? prev.duration : c.duration);
+  return { type: isDip(t.type) ? t.type : 'dissolve', duration: Math.max(0.05, Math.min(t.duration, lim)) };
+}
+
+export function audioWindow(e: Edl, c: Clip) {
+  const tin = audioTransOf(e, c);
+  const nxt = nextOnLane(e, c);
+  const tout = nxt ? audioTransOf(e, nxt) : null;
+  const pre = tin && !isDip(tin.type) ? tin.duration / 2 : 0;
+  const post = tout && !isDip(tout.type) ? tout.duration / 2 : 0;
+  return { pre, post, tin, tout, from: c.start - pre, to: clipEnd(c) + post };
+}
+
+/** Crossfade gain (0..1) of an audio clip at timeline time t. */
+export function audioGainAt(c: Clip, w: ReturnType<typeof audioWindow>, t: number): number {
+  let g = 1;
+  if (w.tin) {
+    const p = transP(c.start, w.tin.duration, t);
+    g *= isDip(w.tin.type) ? Math.max(0, 2 * p - 1) : p;
+  }
+  if (w.tout) {
+    const p = transP(clipEnd(c), w.tout.duration, t);
+    g *= isDip(w.tout.type) ? Math.max(0, 1 - 2 * p) : 1 - p;
+  }
+  return g;
+}
+
+/** Audio clips of a lane heard at t, with their crossfade gain and a player slot (two players across a crossfade). */
+export function audioLayersAt(e: Edl, lane: 'A1' | 'A2' | 'A3', t: number) {
+  const clips = e.clips.filter((c) => c.lane === lane).sort((a, b) => a.start - b.start);
+  let slot = 0;
+  const out: { c: Clip; slot: number; gain: number }[] = [];
+  for (const c of clips) {
+    const w = audioWindow(e, c);
+    if (w.pre) slot = 1 - slot;
+    if (t >= w.from && t < w.to) out.push({ c, slot, gain: audioGainAt(c, w, t) });
+  }
+  return out;
+}
