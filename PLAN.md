@@ -42,6 +42,14 @@ The spec is `docs/BUILD_PROMPT.md`. The reference screenshots are in `docs/refs/
 
 ---
 
+### Update after your answers (good GPU, Claude subscription, Gemini key)
+
+- **Claude has no API key, so the app uses your subscription through Claude Code.** The app runs `claude -p --output-format json --json-schema … --tools ""`, and the answer comes back already validated in `structured_output`. Usage is read from the CLI's JSON and feeds the token meter. If you ever add `ANTHROPIC_API_KEY`, the same wrapper switches to the API.
+- **Gemini handles video understanding.** It uploads the whole reel once and labels every detected shot (type, role, on-screen text, notes) in a single call. This works better than sending a keyframe per shot. It is also the fallback transcriber.
+- **GPU:** whisper.cpp's CUDA build is used for transcripts. In Slice 5 the export will use NVENC when your ffmpeg has it (you can override with `FFMPEG_PATH`).
+- **SQLite:** this now uses Node's built-in `node:sqlite` instead of better-sqlite3. That means no native module to rebuild for Electron on Windows.
+- **Still open:** which platforms you have API access for (Slice 7), and your real brands. The app currently starts with 3 demo brands, which you can edit in the Brand pane.
+
 ## 3. Repository layout
 
 ```

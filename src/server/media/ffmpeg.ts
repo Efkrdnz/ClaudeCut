@@ -1,0 +1,145 @@
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import { createRequire } from 'node:module';
+import { config } from '../config';
+
+const require_ = createRequire(import.meta.url ?? __filename);
+
+function fromPkg(name: string, pick: (m: any) => string | undefined): string {
+  try {
+    const p = pick(require_(name));
+    // Electron asar: binaries must live in app.asar.unpacked
+    return p ? p.replace('app.asar', 'app.asar.unpacked') : '';
+  } catch {
+    return '';
+  }
+}
+
+export const ffmpegPath = config.ffmpegPath || fromPkg('ffmpeg-static', (m) => m?.default ?? m) || 'ffmpeg';
+export const ffprobePath = config.ffprobePath || fromPkg('ffprobe-static', (m) => m?.path) || 'ffprobe';
+
+export const ffmpegAvailable = () => ffmpegPath === 'ffmpeg' || fs.existsSync(ffmpegPath);
+
+export interface RunResult {
+  code: number;
+  stdout: string;
+  stderr: string;
+}
+
+export function run(cmd: string, args: string[], opts: { timeoutMs?: number; onStderr?: (s: string) => void } = {}): Promise<RunResult> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(cmd, args, { windowsHide: true });
+    let stdout = '';
+    let stderr = '';
+    const t = opts.timeoutMs ? setTimeout(() => child.kill(), opts.timeoutMs) : null;
+    child.stdout.on('data', (d) => (stdout += d));
+    child.stderr.on('data', (d) => {
+      const s = d.toString();
+      stderr += s;
+      opts.onStderr?.(s);
+    });
+    child.on('error', (e) => {
+      if (t) clearTimeout(t);
+      reject(e);
+    });
+    child.on('close', (code) => {
+      if (t) clearTimeout(t);
+      resolve({ code: code ?? -1, stdout, stderr });
+    });
+  });
+}
+
+export async function ffmpeg(args: string[], timeoutMs = 10 * 60_000) {
+  const r = await run(ffmpegPath, ['-hide_banner', '-y', ...args], { timeoutMs });
+  if (r.code !== 0) throw new Error(`ffmpeg failed: ${r.stderr.split('\n').slice(-6).join('\n')}`);
+  return r;
+}
+
+export interface Probe {
+  duration: number;
+  width: number;
+  height: number;
+  fps: number;
+  vcodec: string;
+  hasAudio: boolean;
+}
+
+export async function probe(file: string): Promise<Probe> {
+  const r = await run(ffprobePath, ['-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', file]);
+  if (r.code !== 0) throw new Error(`ffprobe failed: ${r.stderr}`);
+  const j = JSON.parse(r.stdout);
+  const v = j.streams.find((s: any) => s.codec_type === 'video');
+  if (!v) throw new Error('No video stream');
+  const [n, d] = String(v.avg_frame_rate || v.r_frame_rate || '30/1').split('/').map(Number);
+  return {
+    duration: Number(j.format.duration ?? v.duration ?? 0),
+    width: v.width,
+    height: v.height,
+    fps: d ? n / d : n,
+    vcodec: v.codec_name,
+    hasAudio: j.streams.some((s: any) => s.codec_type === 'audio'),
+  };
+}
+
+/** Per-frame scene-change scores, computed once on a downscaled copy. */
+export async function sceneScores(file: string): Promise<{ t: number; score: number }[]> {
+  const r = await run(
+    ffmpegPath,
+    ['-hide_banner', '-i', file, '-an', '-vf', "scale=320:-2,select='gte(scene,0)',metadata=print", '-f', 'null', '-'],
+    { timeoutMs: 10 * 60_000 },
+  );
+  const out: { t: number; score: number }[] = [];
+  let t = NaN;
+  for (const line of r.stderr.split('\n')) {
+    const m = line.match(/pts_time:([\d.]+)/);
+    if (m) t = Number(m[1]);
+    const s = line.match(/lavfi\.scene_score=([\d.]+)/);
+    if (s && !Number.isNaN(t)) out.push({ t, score: Number(s[1]) });
+  }
+  return out;
+}
+
+/**
+ * Pick cuts from per-frame scene scores.
+ * A frame is a cut when it is a local peak (±3 frames) and either clears the hard threshold or
+ * stands well above the local median (adaptive). The adaptive rule catches cuts between
+ * similar-looking shots; the median term stops fast camera motion from producing false cuts.
+ * `sensitivity` is the lowest score that can still count as a cut.
+ */
+export function pickCuts(scores: { t: number; score: number }[], hard = 0.28, sensitivity = 0.06): number[] {
+  const cuts: number[] = [];
+  const win = 15;
+  for (let i = 1; i < scores.length; i++) {
+    const s = scores[i].score;
+    if (s < sensitivity) continue;
+    let peak = true;
+    for (let j = Math.max(0, i - 3); j <= Math.min(scores.length - 1, i + 3); j++) {
+      if (j !== i && scores[j].score > s) peak = false;
+    }
+    if (!peak) continue;
+    const local = scores
+      .slice(Math.max(0, i - win), i + win + 1)
+      .filter((_, k) => k !== Math.min(i, win))
+      .map((x) => x.score)
+      .sort((a, b) => a - b);
+    const median = local[Math.floor(local.length / 2)] ?? 0;
+    if (s >= hard || s >= median * 4 + 0.04) cuts.push(scores[i].t);
+  }
+  return cuts;
+}
+
+export async function extractFrame(file: string, t: number, out: string, width = 360) {
+  await ffmpeg(['-ss', t.toFixed(3), '-i', file, '-frames:v', '1', '-vf', `scale=${width}:-2`, '-q:v', '4', out], 60_000);
+}
+
+export async function extractWav16k(file: string, out: string) {
+  await ffmpeg(['-i', file, '-vn', '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', out]);
+}
+
+/** Make sure the browser can play it (H.264/AAC MP4, faststart). */
+export async function ensurePlayableMp4(file: string, out: string): Promise<string> {
+  const p = await probe(file);
+  if (p.vcodec === 'h264' && file.toLowerCase().endsWith('.mp4')) return file;
+  await ffmpeg(['-i', file, '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-c:a', 'aac', '-movflags', '+faststart', out]);
+  return out;
+}

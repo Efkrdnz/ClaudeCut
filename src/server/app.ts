@@ -1,0 +1,43 @@
+import Fastify from 'fastify';
+import cors from '@fastify/cors';
+import multipart from '@fastify/multipart';
+import fastifyStatic from '@fastify/static';
+import fs from 'node:fs';
+import { ZodError } from 'zod';
+import { config } from './config';
+import { coreRoutes } from './routes/core';
+import { brandRoutes } from './routes/brands';
+import { swipeRoutes } from './routes/swipes';
+
+export async function buildServer(opts: { rendererDir?: string } = {}) {
+  const app = Fastify({ logger: { level: 'warn' }, bodyLimit: 10 * 1024 * 1024 });
+
+  // Local only. The dev server (vite) proxies; Electron loads from this origin.
+  await app.register(cors, { origin: [/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/] });
+  await app.register(multipart, { limits: { fileSize: 2 * 1024 * 1024 * 1024 } });
+  await app.register(fastifyStatic, { root: config.mediaDir, prefix: '/media/', decorateReply: false });
+
+  // Per-launch token (set by Electron). Stops other local pages/apps from driving the API.
+  const token = process.env.ARK_TOKEN;
+  if (token) {
+    app.addHook('onRequest', async (req, reply) => {
+      if (!req.url.startsWith('/api/')) return; // static UI + media are read-only
+      if (req.headers['x-ark-token'] !== token) return reply.code(401).send({ error: 'Unauthorized' });
+    });
+  }
+
+  app.setErrorHandler((err, _req, reply) => {
+    if (err instanceof ZodError) return reply.code(400).send({ error: 'Invalid input', issues: err.issues });
+    const e = err as Error & { statusCode?: number };
+    reply.code(e.statusCode && e.statusCode >= 400 ? e.statusCode : 500).send({ error: e.message });
+  });
+
+  await app.register(coreRoutes);
+  await app.register(brandRoutes);
+  await app.register(swipeRoutes);
+
+  if (opts.rendererDir && fs.existsSync(opts.rendererDir)) {
+    await app.register(fastifyStatic, { root: opts.rendererDir, prefix: '/', decorateReply: false });
+  }
+  return app;
+}

@@ -1,0 +1,20 @@
+{
+  "type": "object",
+  "properties": {
+    "shots": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "index": { "type": "integer" },
+          "type": { "type": "string", "enum": ["talking_head", "screen_recording", "broll", "text_card", "product", "other"] },
+          "role": { "type": "string", "enum": ["hook", "setup", "payoff", "cta"] },
+          "onscreen_text": { "type": "string" },
+          "notes": { "type": "string" }
+        },
+        "required": ["index", "type", "role", "onscreen_text", "notes"]
+      }
+    }
+  },
+  "required": ["shots"]
+}
