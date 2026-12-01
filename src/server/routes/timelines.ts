@@ -114,10 +114,10 @@ export async function timelineRoutes(app: FastifyInstance) {
 export async function commandRoutes(app: FastifyInstance) {
   app.post<{ Params: { id: string } }>('/api/timelines/:id/command', (req) => {
     const b = z
-      .object({ command: z.string().min(3).max(1000), edl: z.unknown(), playhead: z.number().min(0), selection: z.object({ start: z.number(), end: z.number() }).nullable().default(null) })
+      .object({ command: z.string().min(3).max(1000), edl: z.unknown(), playhead: z.number().min(0), selection: z.object({ start: z.number(), end: z.number() }).nullable().default(null), selectedIds: z.array(z.string()).max(500).default([]) })
       .parse(req.body);
     const edl = normaliseEdl(b.edl);
-    return { job: startJob('edit-command', (ctx) => runCommand({ command: b.command, edl, playhead: b.playhead, selection: b.selection }, ctx)) };
+    return { job: startJob('edit-command', (ctx) => runCommand({ command: b.command, edl, playhead: b.playhead, selection: b.selection, selectedIds: b.selectedIds }, ctx)) };
   });
   // Clean-up without Claude: words + waveform of the main video
   app.post('/api/timelines/cleanup-sources', (req) => {

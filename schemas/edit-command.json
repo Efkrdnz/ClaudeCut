@@ -77,7 +77,9 @@
               "zoom",
               "shake",
               "animate",
-              "transition"
+              "transition",
+              "crop",
+              "adjust"
             ]
           },
           "offset": {
@@ -207,6 +209,70 @@
           },
           "all_cuts": {
             "type": "boolean"
+          },
+          "scope": {
+            "type": "string",
+            "enum": [
+              "at_moments",
+              "all",
+              "selected",
+              "same_source"
+            ]
+          },
+          "crop": {
+            "type": "object",
+            "properties": {
+              "l": {
+                "type": "number"
+              },
+              "t": {
+                "type": "number"
+              },
+              "r": {
+                "type": "number"
+              },
+              "b": {
+                "type": "number"
+              }
+            }
+          },
+          "detect": {
+            "type": "string",
+            "enum": [
+              "bars"
+            ]
+          },
+          "fill": {
+            "type": "boolean"
+          },
+          "grade": {
+            "type": "object",
+            "properties": {
+              "exposure": {
+                "type": "number"
+              },
+              "brightness": {
+                "type": "number"
+              },
+              "contrast": {
+                "type": "number"
+              },
+              "saturation": {
+                "type": "number"
+              },
+              "hue": {
+                "type": "number"
+              },
+              "temperature": {
+                "type": "number"
+              },
+              "tint": {
+                "type": "number"
+              },
+              "fade": {
+                "type": "number"
+              }
+            }
           }
         },
         "required": [

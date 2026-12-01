@@ -9,7 +9,15 @@ const N = z.number().finite();
 export const RegionSchema = z.object({ x: N, y: N, w: N, h: N }); // top-left + size, 0..1
 export type Region = z.infer<typeof RegionSchema>;
 
+const CN = z.number().finite();
+/** Colour adjustments (see color.ts). */
+export const ColorAdjustSchema = z
+  .object({ exposure: CN, brightness: CN, contrast: CN, saturation: CN, hue: CN, temperature: CN, tint: CN, fade: CN })
+  .partial();
+
 export const FxSchema = z.discriminatedUnion('type', [
+  // Adjustment layer: colours everything below it while it's on the timeline
+  z.object({ type: z.literal('adjust'), color: ColorAdjustSchema }),
   z.object({
     type: z.literal('sticker'),
     image: z.string(),
@@ -49,7 +57,7 @@ export const FxSchema = z.discriminatedUnion('type', [
 ]);
 export type Fx = z.infer<typeof FxSchema>;
 
-export const FX_LABEL: Record<Fx['type'], string> = { sticker: 'Sticker', text: 'Text', counter: 'Counter', flash: 'Flash', zoom: 'Zoom', shake: 'Shake' };
+export const FX_LABEL: Record<Fx['type'], string> = { adjust: 'Adjustment', sticker: 'Sticker', text: 'Text', counter: 'Counter', flash: 'Flash', zoom: 'Zoom', shake: 'Shake' };
 
 /** Blink on/off: `count` blinks evenly spread over the clip; count 0 = solid tint. */
 export function blinkOn(count: number, rel: number, dur: number) {

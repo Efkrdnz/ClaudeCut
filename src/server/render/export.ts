@@ -15,6 +15,7 @@ import { blinkRanges, POP_EXPR, type Fx } from '../../shared/fx';
 import { trackExpr, unionBox, type Track } from '../../shared/track';
 import { animated, baseValue, hasTransform, propExpr } from '../../shared/anim';
 import { audioWindow, dipColor, isDip, layerWindow, transOf } from '../../shared/transitions';
+import { colorAffine, ffmpegMixer, isNeutral, type ColorAdjust } from '../../shared/color';
 
 const IMAGE = /\.(png|jpe?g|webp)$/i;
 
@@ -94,6 +95,7 @@ export function buildRender(e: Edl, opts: { assName: string; fontsDir: string; e
     }
     const look = c.look ? LOOKS[c.look as LookPreset]?.ffmpeg : '';
     if (look) f.push(look);
+    if (!isNeutral(c.color)) f.push('format=rgba', ffmpegMixer(colorAffine(c.color!)));
     if (!moved) {
       f.push('format=yuv420p', `setpts=PTS+${f3(c.start)}/TB[${label}]`);
       graph.push(f.join(','));
@@ -179,6 +181,15 @@ export function buildRender(e: Edl, opts: { assName: string; fontsDir: string; e
     last = `o${k}`;
   }
   dips(v2);
+  // Adjustment layers (X1): recolour the picture underneath while they're on the timeline
+  if (!hidden.has('X1')) {
+    for (const [i, c] of e.clips.filter((x) => x.lane === 'X1' && x.fx?.type === 'adjust').entries()) {
+      const a = (c.fx as { color: ColorAdjust }).color;
+      if (isNeutral(a)) continue;
+      graph.push(`[${last}]format=rgba,${ffmpegMixer(colorAffine(a))}:enable='between(t,${f3(c.start)},${f3(clipEnd(c))})',format=yuv420p[adj${i}]`);
+      last = `adj${i}`;
+    }
+  }
   // PiP: face cam in a corner while b-roll / screen recording is up.
   if (pip) {
     const pw = Math.round((W * e.pip.size) / 2) * 2;

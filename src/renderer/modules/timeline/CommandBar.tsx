@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Bot, Crosshair, RotateCcw, Scissors, Sparkles, Wand2, X } from 'lucide-react';
 import { DEFAULT_CLEANUP, type CleanupOptions, type SourceInfo } from '@shared/cleanup';
 import { CleanupCard } from './CleanupCard';
-import { addClips, edlDuration, newId } from '@shared/edl';
+import { addClips, edlDuration, newId, type Clip } from '@shared/edl';
 import { applyAnimations, applyTransitions, buildFxClips, resolveTrigger, type EditPlan, type Moment } from '@shared/fxbuild';
 import type { Job } from '@shared/types';
 import { api } from '../../lib/api';
@@ -32,7 +32,12 @@ interface Proposal {
   moments: Moment[];
   picked: Record<number, boolean>;
   wordsSource: string;
+  patches: { id: string; set: Partial<Clip> }[];
 }
+
+/** Actions that don't need moments: crop / colour, scoped animation, transitions on every cut. */
+const needsMoments = (plan: EditPlan) =>
+  plan.actions.some((a) => !(a.type === 'crop' || a.type === 'adjust' || (a.type === 'animate' && a.scope && a.scope !== 'at_moments') || (a.type === 'transition' && a.all_cuts)));
 
 interface CleanupProp {
   title: string;
@@ -60,7 +65,13 @@ export function CommandBar({ timelineId }: { timelineId: string }) {
   useEffect(() => {
     if (cjob?.status === 'done') {
       const r = cjob.result as { sources: Record<string, SourceInfo>; wordsSource: string };
-      setClean({ title: 'Clean up the main video', sources: r.sources, wordsSource: r.wordsSource, notes: Object.keys(r.sources).length ? [] : ['There is no video on the main picture lane (V1) to clean up.'], initial: DEFAULT_CLEANUP });
+      setClean({
+        title: 'Clean up the main video',
+        sources: r.sources,
+        wordsSource: r.wordsSource,
+        notes: Object.keys(r.sources).length ? [] : ['There is no video on the main picture lane (V1) to clean up.'],
+        initial: DEFAULT_CLEANUP,
+      });
       setCleanJob(null);
     }
     if (cjob?.status === 'error') setErr(cjob.error ?? 'Clean-up failed');
@@ -81,7 +92,7 @@ export function CommandBar({ timelineId }: { timelineId: string }) {
 
   useEffect(() => {
     if (job?.status === 'done') {
-      const r = job.result as { plan: EditPlan; moments: Moment[]; wordsSource: string; cleanup?: { sources: Record<string, SourceInfo> } };
+      const r = job.result as { plan: EditPlan; moments: Moment[]; wordsSource: string; cleanup?: { sources: Record<string, SourceInfo> }; patches?: { id: string; set: Partial<Clip> }[] };
       if (r.cleanup) {
         const op = r.plan.operation ?? { type: 'cleanup' };
         setClean({
@@ -94,7 +105,7 @@ export function CommandBar({ timelineId }: { timelineId: string }) {
         setText('');
         return;
       }
-      setProp({ command: started ? text : '', plan: r.plan, moments: r.moments, picked: Object.fromEntries(r.moments.map((_, i) => [i, true])), wordsSource: r.wordsSource });
+      setProp({ command: started ? text : '', plan: r.plan, moments: r.moments, picked: Object.fromEntries(r.moments.map((_, i) => [i, true])), wordsSource: r.wordsSource, patches: r.patches ?? [] });
       if (r.plan.needs_region && !useFxUi.getState().region) startDrawing(r.plan.region_prompt || 'Drag a box around the target');
     }
     if (job?.status === 'error') setErr(job.error ?? 'The command failed');
@@ -111,14 +122,14 @@ export function CommandBar({ timelineId }: { timelineId: string }) {
     await flushSave();
     // "this clip": the selected one, or else the picture under the playhead
     const sel =
-      e.live.clips.find((c) => c.id === e.selection[0]) ??
-      ['V2', 'V1'].map((l) => e.live!.clips.find((c) => c.lane === l && e.playhead >= c.start && e.playhead < c.start + c.duration)).find(Boolean);
+      e.live.clips.find((c) => c.id === e.selection[0]) ?? ['V2', 'V1'].map((l) => e.live!.clips.find((c) => c.lane === l && e.playhead >= c.start && e.playhead < c.start + c.duration)).find(Boolean);
     try {
       const r = await api.editCommand(timelineId, {
         command: text.trim(),
         edl: e.live,
         playhead: e.playhead,
         selection: sel ? { start: sel.start, end: sel.start + sel.duration } : null,
+        selectedIds: e.selection,
       });
       setStarted(r.job);
     } catch (x) {
@@ -144,20 +155,32 @@ export function CommandBar({ timelineId }: { timelineId: string }) {
       const e = useEdl.getState().live!;
       const chosen = prop.moments.filter((_, i) => prop.picked[i]);
       const ts = chosen.map((m) => m.t);
-      const built = buildFxClips(prop.plan, chosen.map((m) => ({ t: m.t, track: m.track?.length ? m.track : undefined, mask: m.mask })), {
-        region: useFxUi.getState().region,
-        duration: edlDuration(e),
-        icon: (i) => icons.get(i) ?? null,
-        sfxUrl: (n) => `/media/sfx/${n}.wav`,
-        sfxNames: SFX,
-      });
+      const built = buildFxClips(
+        prop.plan,
+        chosen.map((m) => ({ t: m.t, track: m.track?.length ? m.track : undefined, mask: m.mask })),
+        {
+          region: useFxUi.getState().region,
+          duration: edlDuration(e),
+          icon: (i) => icons.get(i) ?? null,
+          sfxUrl: (n) => `/media/sfx/${n}.wav`,
+          sfxNames: SFX,
+        },
+      );
       const sel = useEdl.getState().selection[0] ?? null;
+      const patched = (x: typeof e) => ({
+        ...x,
+        clips: x.clips.map((c) => {
+          const p = prop.patches.find((q) => q.id === c.id);
+          return p ? { ...c, ...p.set } : c;
+        }),
+      });
       const step = (x: typeof e) => {
-        const a1 = applyAnimations(addClips(x, built.clips), prop.plan, ts, sel);
+        const a1 = applyAnimations(addClips(patched(x), built.clips), prop.plan, ts, sel);
         const t1 = applyTransitions(a1.edl, prop.plan, ts);
         return { edl: t1.edl, changed: [...a1.changed, ...t1.changed], warnings: [...a1.warnings, ...t1.warnings] };
       };
       const anim = step(e);
+      anim.changed.push(...prop.patches.map((p) => p.id));
       if (!built.clips.length && !anim.changed.length) throw new Error([...built.warnings, ...anim.warnings][0] ?? 'Nothing to add: tick at least one moment.');
       const warns = [...built.warnings, ...anim.warnings];
       apply(
@@ -188,6 +211,7 @@ export function CommandBar({ timelineId }: { timelineId: string }) {
   };
 
   const pickedCount = prop ? prop.moments.filter((_, i) => prop.picked[i]).length : 0;
+  const moments = !!prop && needsMoments(prop.plan);
   const tracked = prop ? prop.moments.filter((m, i) => prop.picked[i] && m.track?.length).length : 0;
   const needsRegion = !!prop && prop.plan.actions.some((a) => a.at_region) && (prop.plan.needs_region || (!!prop.plan.target_object && tracked < pickedCount));
 
@@ -259,40 +283,58 @@ export function CommandBar({ timelineId }: { timelineId: string }) {
             </div>
           )}
 
-          <div className="flex items-center justify-between">
-            <span className="font-semibold">
-              {prop.moments.length} moment{prop.moments.length === 1 ? '' : 's'} found · {pickedCount} selected
-            </span>
-            <button onClick={refind} className="flex items-center gap-1 text-ink-3 hover:text-gold" title="Look again (e.g. after dropping more markers with M)">
-              <RotateCcw size={12} /> Find again
-            </button>
-          </div>
-          {prop.plan.target_object && tracked > 0 && (
-            <div className="text-[11px] text-payoff">
-              Found “{prop.plan.target_object}” at {tracked} of {pickedCount} moment{pickedCount === 1 ? '' : 's'}: the effect follows it
-              {prop.moments.some((m) => m.mask) ? ' and tints its outline' : ''} ({[...new Set(prop.moments.map((m) => m.tracker).filter(Boolean))].join(', ')}).
+          {prop.patches.length > 0 && (
+            <div className="rounded-[6px] bg-payoff/10 px-2 py-1.5 text-payoff" data-testid="patch-summary">
+              Changes {prop.patches.length} clip{prop.patches.length === 1 ? '' : 's'}:{' '}
+              {[
+                prop.patches.some((p) => p.set.crop) && 'crop',
+                prop.patches.some((p) => p.set.tf?.scale) && `scale to fill (${prop.patches.find((p) => p.set.tf?.scale)?.set.tf?.scale}×)`,
+                prop.patches.some((p) => p.set.color) && 'colour',
+              ]
+                .filter(Boolean)
+                .join(' + ')}
             </div>
           )}
-          <div className="grid max-h-[210px] grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-1.5 overflow-y-auto pr-1">
-            {prop.moments.map((m, i) => (
-              <MomentCard
-                key={i}
-                m={m}
-                on={!!prop.picked[i]}
-                toggle={(v) => setProp({ ...prop, picked: { ...prop.picked, [i]: v } })}
-                jump={() => {
-                  setPlaying(false);
-                  setPlayhead(Math.max(0, m.t - 0.5));
-                }}
-              />
-            ))}
-          </div>
+          {moments && (
+            <>
+              <div className="flex items-center justify-between">
+                <span className="font-semibold">
+                  {prop.moments.length} moment{prop.moments.length === 1 ? '' : 's'} found · {pickedCount} selected
+                </span>
+                <button onClick={refind} className="flex items-center gap-1 text-ink-3 hover:text-gold" title="Look again (e.g. after dropping more markers with M)">
+                  <RotateCcw size={12} /> Find again
+                </button>
+              </div>
+              {prop.plan.target_object && tracked > 0 && (
+                <div className="text-[11px] text-payoff">
+                  Found “{prop.plan.target_object}” at {tracked} of {pickedCount} moment{pickedCount === 1 ? '' : 's'}: the effect follows it
+                  {prop.moments.some((m) => m.mask) ? ' and tints its outline' : ''} ({[...new Set(prop.moments.map((m) => m.tracker).filter(Boolean))].join(', ')}).
+                </div>
+              )}
+            </>
+          )}
+          {moments && (
+            <div className="grid max-h-[210px] grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-1.5 overflow-y-auto pr-1">
+              {prop.moments.map((m, i) => (
+                <MomentCard
+                  key={i}
+                  m={m}
+                  on={!!prop.picked[i]}
+                  toggle={(v) => setProp({ ...prop, picked: { ...prop.picked, [i]: v } })}
+                  jump={() => {
+                    setPlaying(false);
+                    setPlayhead(Math.max(0, m.t - 0.5));
+                  }}
+                />
+              ))}
+            </div>
+          )}
           <div className="flex justify-end gap-2">
             <Button size="sm" onClick={() => (setProp(null), setRegion(null), stopDrawing())}>
               Cancel
             </Button>
-            <Button size="sm" variant="gold" disabled={busy || !pickedCount || (needsRegion && !region)} onClick={doApply} title={needsRegion && !region ? 'Draw the region first' : ''}>
-              {busy ? 'Applying…' : `Apply to ${pickedCount} moment${pickedCount === 1 ? '' : 's'}`}
+            <Button size="sm" variant="gold" disabled={busy || (moments && !pickedCount) || (needsRegion && !region)} onClick={doApply} title={needsRegion && !region ? 'Draw the region first' : ''}>
+              {busy ? 'Applying…' : moments ? `Apply to ${pickedCount} moment${pickedCount === 1 ? '' : 's'}` : 'Apply'}
             </Button>
           </div>
         </div>
@@ -310,11 +352,7 @@ function MomentCard({ m, on, toggle, jump }: { m: Moment; on: boolean; toggle(v:
         <button type="button" onClick={jump} className="relative block w-full" title="Jump there">
           <img src={`/api/media/frame?src=${encodeURIComponent(m.thumb.src)}&t=${m.thumb.t.toFixed(1)}`} alt="" className="aspect-video w-full bg-black object-cover" />
           {key?.boxes.map((b, j) => (
-            <span
-              key={j}
-              className="absolute border-2 border-rec"
-              style={{ left: `${b.x * 100}%`, top: `${b.y * 100}%`, width: `${b.w * 100}%`, height: `${b.h * 100}%` }}
-            />
+            <span key={j} className="absolute border-2 border-rec" style={{ left: `${b.x * 100}%`, top: `${b.y * 100}%`, width: `${b.w * 100}%`, height: `${b.h * 100}%` }} />
           ))}
         </button>
       )}
@@ -323,7 +361,11 @@ function MomentCard({ m, on, toggle, jump }: { m: Moment; on: boolean; toggle(v:
         <button type="button" onClick={jump} className="font-mono text-gold hover:underline">
           {fmt(m.t)}
         </button>
-        {m.mask && <span className="rounded bg-payoff/20 px-1 text-[9px] font-bold text-payoff" title={`Outline from ${m.tracker}`}>OUTLINE</span>}
+        {m.mask && (
+          <span className="rounded bg-payoff/20 px-1 text-[9px] font-bold text-payoff" title={`Outline from ${m.tracker}`}>
+            OUTLINE
+          </span>
+        )}
         {m.confidence != null && <span className="ml-auto text-[10px] text-ink-3">{Math.round(m.confidence * 100)}%</span>}
       </label>
       <div className="truncate px-1.5 pb-1 text-[11px] text-ink-2" title={m.label}>

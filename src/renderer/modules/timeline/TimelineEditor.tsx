@@ -23,6 +23,7 @@ import {
   Diamond,
   Trash2,
   TextCursorInput,
+  SlidersHorizontal,
 } from 'lucide-react';
 import { useUi } from '../../lib/store';
 import { keyframeAt, TEXT_DEFAULT, toggleKeyframe, type Prop } from '@shared/anim';
@@ -112,6 +113,16 @@ function addText() {
   apply((x) => addClips(x, [{ id, lane: 'T2', start: s.playhead, duration: 3, text: 'Your text', textStyle: { ...TEXT_DEFAULT } }]), 'Add text');
   select([id]);
 }
+/** Adjustment layer on X1 from the playhead to the end (colours everything underneath). */
+function addAdjustLayer() {
+  const s = useEdl.getState();
+  if (!s.live) return;
+  const id = newId();
+  const end = Math.max(s.playhead + 3, edlDuration(s.live));
+  apply((x) => addClips(x, [{ id, lane: 'X1', start: s.playhead, duration: end - s.playhead, fx: { type: 'adjust', color: { contrast: 0.1, saturation: 0.15 } }, name: 'Adjustment' }]), 'Add adjustment layer');
+  select([id]);
+}
+
 /** CapCut's keyframe button: key every transform property of the selected clip at the playhead (or remove them). */
 function keyAll() {
   const s = useEdl.getState();
@@ -185,6 +196,8 @@ export function TimelineEditor({ timelineId }: { timelineId: string }) {
         if (s.selection.length) apply((x) => deleteClips(x, s.selection, e.shiftKey), e.shiftKey ? 'Ripple delete' : 'Delete');
       } else if ((e.key.toLowerCase() === 'c' && !mod) || (mod && e.key.toLowerCase() === 'b')) splitHere();
       else if (mod && e.key.toLowerCase() === 'd') duplicateSel();
+      else if (mod && e.key.toLowerCase() === 'a') select(s.live.clips.filter((c) => !s.live!.lanes.find((l) => l.id === c.lane)?.locked).map((c) => c.id));
+      else if (e.key === 'Escape') select([]);
       else if ((e.key === 'k' || e.key === 'K') && !mod) keyAll();
       else if (e.key === 'ArrowLeft') setPlayhead(s.playhead - (e.shiftKey ? 1 : 1 / 30));
       else if (e.key === 'ArrowRight') setPlayhead(s.playhead + (e.shiftKey ? 1 : 1 / 30));
@@ -437,6 +450,9 @@ function Toolbar() {
       </button>
       <button title="Add text at the playhead" onClick={addText} className="flex h-8 items-center gap-1 rounded-[7px] px-2 text-[12px] font-semibold text-ink-2 hover:bg-raised" aria-label="Add text">
         <TextCursorInput size={15} /> Text
+      </button>
+      <button title="Adjustment layer: colour everything underneath (from the playhead)" onClick={addAdjustLayer} className="flex h-8 items-center gap-1 rounded-[7px] px-2 text-[12px] font-semibold text-ink-2 hover:bg-raised" aria-label="Add adjustment layer">
+        <SlidersHorizontal size={15} /> Adjust
       </button>
       <select
         value={live.captionStyle}

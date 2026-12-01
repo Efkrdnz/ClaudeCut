@@ -243,6 +243,28 @@ Drag the bar above the toolbar to make the timeline taller or shorter.
 - **Sliders:** one per edge.
 - **Fit:** a cropped picture fits inside the frame, like CapCut; use Scale to fill it.
 
+**Colour** (Inspector → Colour):
+- **Sliders:** Exposure, Brightness, Contrast, Saturation, Hue, Temperature, Tint and Fade. Double-click a slider to reset it.
+- **Looks:** Vivid, Warm, Cool, B&W, Sepia, Faded, Punchy, Dreamy, Night, Golden.
+- **Matching:** every adjustment combines into one colour transform, applied the same way in the preview and the export.
+- **Adjustment layer:** **Adjust** in the toolbar adds one on X1. It colours everything underneath for as long as it's on the timeline.
+
+**Selecting several clips:**
+- Drag a box on empty timeline space, or Ctrl/Shift-click clips. Ctrl+A selects all; Esc clears.
+- Drag any selected clip to move the group.
+- Del deletes them all, and Colour changes apply to every selected clip.
+
+**The AI knows your clips:**
+- It sees every clip on the timeline (which recording each comes from, what's selected, what's under the playhead).
+- It can **crop** and **colour-grade**.
+- It applies changes to the right set of clips:
+  - all of them,
+  - the selected ones,
+  - every clip cut from the same recording (the default for "the footage" / "the video"),
+  - or the clip at each moment.
+
+  For example, "make the game fullscreen by cutting out the taskbar and window bar" finds the static bars automatically (rows that never change, or are black), crops them off every clip of that recording, and scales the picture to fill the frame.
+
 **Fonts:** 22 bundled, open-licence fonts: Anton, Bebas Neue, Bangers, Luckiest Guy, Press Start 2P, Pacifico, Permanent Marker and more. Each is shown in its own style in the picker, and the export uses the same files.
 
 **The AI can keyframe too.** Examples: "slowly zoom in on this clip over 3 seconds", "slide the title in from the left", "fade the music out at the end", "add quick crossfades between all the clips".

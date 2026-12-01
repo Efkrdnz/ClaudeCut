@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Eye, EyeOff, Lock, Unlock, Volume2, VolumeX } from 'lucide-react';
-import { addClips, clipEnd, deleteClips, edlDuration, LANE_INFO, moveClip, newId, setLane, slipClip, snapTime, splitAt, trimClip, type Clip, type Edl, type LaneId } from '@shared/edl';
+import { addClips, clipEnd, deleteClips, edlDuration, LANE_INFO, moveClip, moveMany, newId, setLane, slipClip, snapTime, splitAt, trimClip, type Clip, type Edl, type LaneId } from '@shared/edl';
 import { keyTimes } from '@shared/anim';
 import { api } from '../../lib/api';
 import { FX_LABEL } from '@shared/fx';
@@ -86,6 +86,48 @@ export function Lanes() {
     }
   };
 
+  // Rubber-band selection: drag on empty timeline space (Shift/Ctrl adds to the selection)
+  const [band, setBand] = useState<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
+  const startBand = (ev: React.PointerEvent) => {
+    const el = scroller.current!;
+    const r = el.getBoundingClientRect();
+    const toContent = (x: number, y: number) => ({ x: x - r.left + el.scrollLeft, y: y - r.top + el.scrollTop });
+    const p0 = toContent(ev.clientX, ev.clientY);
+    const additive = ev.shiftKey || ev.ctrlKey || ev.metaKey;
+    const before = additive ? useEdl.getState().selection : [];
+    let moved = false;
+    const move = (m: PointerEvent) => {
+      const p1 = toContent(m.clientX, m.clientY);
+      if (!moved && Math.hypot(p1.x - p0.x, p1.y - p0.y) < 5) return;
+      moved = true;
+      setBand({ x0: p0.x, y0: p0.y, x1: p1.x, y1: p1.y });
+      // clips whose box touches the band
+      const bx0 = Math.min(m.clientX, ev.clientX);
+      const bx1 = Math.max(m.clientX, ev.clientX);
+      const by0 = Math.min(m.clientY, ev.clientY);
+      const by1 = Math.max(m.clientY, ev.clientY);
+      const hit: string[] = [];
+      el.querySelectorAll<HTMLElement>('[data-clip-id]').forEach((n) => {
+        const b = n.getBoundingClientRect();
+        if (b.right >= bx0 && b.left <= bx1 && b.bottom >= by0 && b.top <= by1) hit.push(n.dataset.clipId!);
+      });
+      select([...new Set([...before, ...hit])]);
+    };
+    const up = (u: PointerEvent) => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      setBand(null);
+      if (!moved) {
+        // plain click on empty space: clear the selection and move the playhead
+        if (!additive) select([]);
+        setPlaying(false);
+        setPlayhead(timeAt(u.clientX));
+      }
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+  };
+
   return (
     <div
       ref={scroller}
@@ -96,8 +138,15 @@ export function Lanes() {
       <div style={{ width: width + HEADER_W }} className="relative">
         <Ruler width={width} zoom={zoom} timeAt={timeAt} />
         {live.lanes.map((l) => (
-          <LaneRow key={l.id} edl={live} lane={l.id} width={width} zoom={zoom} timeAt={timeAt} />
+          <LaneRow key={l.id} edl={live} lane={l.id} width={width} zoom={zoom} timeAt={timeAt} onBand={startBand} />
         ))}
+        {band && (
+          <div
+            className="pointer-events-none absolute z-40 border border-gold bg-gold/10"
+            style={{ left: Math.min(band.x0, band.x1), top: Math.min(band.y0, band.y1), width: Math.abs(band.x1 - band.x0), height: Math.abs(band.y1 - band.y0) }}
+            data-testid="select-band"
+          />
+        )}
         {/* playhead */}
         <div className="pointer-events-none absolute bottom-0 top-0 z-30 w-px bg-rec" style={{ left: HEADER_W + playhead * zoom }}>
           <div className="absolute -left-[5px] top-0 h-0 w-0 border-x-[5px] border-t-[8px] border-x-transparent border-t-rec" />
@@ -148,7 +197,7 @@ function Ruler({ width, zoom, timeAt }: { width: number; zoom: number; timeAt(x:
   );
 }
 
-function LaneRow({ edl, lane, width, zoom, timeAt }: { edl: Edl; lane: LaneId; width: number; zoom: number; timeAt(x: number): number }) {
+function LaneRow({ edl, lane, width, zoom, timeAt, onBand }: { edl: Edl; lane: LaneId; width: number; zoom: number; timeAt(x: number): number; onBand(ev: React.PointerEvent): void }) {
   const info = LANE_INFO[lane];
   const l = edl.lanes.find((x) => x.id === lane)!;
   const clips = edl.clips.filter((c) => c.lane === lane);
@@ -169,6 +218,7 @@ function LaneRow({ edl, lane, width, zoom, timeAt }: { edl: Edl; lane: LaneId; w
       apply((e) => addClips(e, [{ id: newId(), lane, start: t, duration: lane === 'G1' ? 2 : 1.5, text: lane === 'T1' ? undefined : text.trim(), words }]), 'Add text');
       return;
     }
+    if (tool === 'select') return onBand(ev);
     select([]);
     setPlaying(false);
     setPlayhead(t);
@@ -237,6 +287,8 @@ function ClipView({ c, edl, zoom, h, top, timeAt, dim }: { c: Clip; edl: Edl; zo
         const s1 = snapTime(e, orig.start + dt, tol, c.id, [ph]);
         const s2 = snapTime(e, orig.start + dt + c.duration, tol, c.id, [ph]) - c.duration;
         const ns = Math.abs(s1 - (orig.start + dt)) <= Math.abs(s2 - (orig.start + dt)) ? s1 : s2;
+        const group = useEdl.getState().selection;
+        if (group.length > 1 && group.includes(c.id)) return moveMany(e, group, ns - orig.start);
         return moveClip(e, c.id, ns);
       }
       if (mode === 'slip') return slipClip(e, c.id, orig.in - dt * (c.speed ?? 1));
@@ -263,7 +315,14 @@ function ClipView({ c, edl, zoom, h, top, timeAt, dim }: { c: Clip; edl: Edl; zo
     const t = timeAt(ev.clientX);
     if (tool === 'razor') return apply((e) => splitAt(e, t, c.lane), 'Razor');
     if (tool === 'ripple') return apply((e) => deleteClips(e, [c.id], true), 'Ripple delete');
-    select([c.id], ev.shiftKey);
+    const additive = ev.shiftKey || ev.ctrlKey || ev.metaKey;
+    const cur = useEdl.getState().selection;
+    if (additive) {
+      // toggle this clip in the selection (no drag)
+      select(cur.includes(c.id) ? cur.filter((x) => x !== c.id) : [...cur, c.id]);
+      return;
+    }
+    if (!cur.includes(c.id)) select([c.id]); // clicking a selected clip keeps the group (to drag it)
     if (tool === 'slip' && c.in != null) return drag(ev, 'slip');
     if (tool === 'select') drag(ev, 'move');
   };
@@ -272,6 +331,7 @@ function ClipView({ c, edl, zoom, h, top, timeAt, dim }: { c: Clip; edl: Edl; zo
   const label = c.placeholder ? `⚠ ${c.placeholder}` : fxLabel ?? c.text ?? (c.words?.map((x) => x.w).join(' ') || c.name || (c.src ? c.src.split('/').pop() : ''));
   return (
     <div
+      data-clip-id={c.id}
       onPointerDown={onDown}
       onDoubleClick={() => setPlayhead(c.start)}
       title={label}

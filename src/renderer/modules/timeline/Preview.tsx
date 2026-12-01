@@ -13,6 +13,7 @@ import { blinkOn, cameraAt, counterValue, floatAlpha, floatDy, popScale } from '
 import { trackAt, unionBox } from '@shared/track';
 import { fadeAt, propAt, textStyleOf, transformAt, type TextStyle } from '@shared/anim';
 import { audioLayersAt, laneLayersAt, transLook } from '@shared/transitions';
+import { colorAffine, isNeutral, svgMatrix, type ColorAdjust } from '@shared/color';
 import { apply, preview, setPlayhead, setPlaying, useEdl } from '../../lib/edlStore';
 import { setProp, type Prop } from '@shared/anim';
 import { updateClip } from '@shared/edl';
@@ -111,8 +112,40 @@ function drawPicture(g: CanvasRenderingContext2D, c: Clip, src: CanvasImageSourc
   g.drawImage(src, f.sx, f.sy, f.cw, f.ch, CW / 2 - (f.w * S) / 2, CH / 2 - (f.h * S) / 2, f.w * S, f.h * S);
 }
 
+/** Colour adjustments → an SVG colour-matrix filter (same maths as the export), referenced as url(#id). */
+const colorFilters = new Map<string, string>();
+let svgHost: SVGSVGElement | null = null;
+export function colorFilter(a?: ColorAdjust | null): string {
+  if (isNeutral(a)) return '';
+  const values = svgMatrix(colorAffine(a!));
+  let id = colorFilters.get(values);
+  if (!id) {
+    const NS = 'http://www.w3.org/2000/svg';
+    if (!svgHost) {
+      svgHost = document.createElementNS(NS, 'svg');
+      svgHost.setAttribute('width', '0');
+      svgHost.setAttribute('height', '0');
+      svgHost.style.position = 'absolute';
+      document.body.appendChild(svgHost);
+    }
+    id = `ark-cm-${colorFilters.size}`;
+    const f = document.createElementNS(NS, 'filter');
+    f.setAttribute('id', id);
+    f.setAttribute('color-interpolation-filters', 'sRGB');
+    const m = document.createElementNS(NS, 'feColorMatrix');
+    m.setAttribute('type', 'matrix');
+    m.setAttribute('values', values);
+    f.appendChild(m);
+    svgHost.appendChild(f);
+    colorFilters.set(values, id);
+  }
+  return `url(#${id})`;
+}
+
 function filterFor(c: Clip) {
   const parts: string[] = [];
+  const cf = colorFilter(c.color);
+  if (cf) parts.push(cf);
   if (c.correction && c.correction.exposure !== 1) parts.push(`brightness(${c.correction.exposure.toFixed(3)})`);
   const look = c.look ? LOOKS[c.look as LookPreset]?.css : '';
   if (look) parts.push(look);
@@ -192,6 +225,8 @@ export function freeText(g: CanvasRenderingContext2D, text: string, st: TextStyl
   });
 }
 
+// Scratch canvas for adjustment layers.
+let adjCanvas: HTMLCanvasElement | null = null;
 // Scratch canvas for tinting through outline masks.
 let tint: HTMLCanvasElement | null = null;
 
@@ -277,6 +312,24 @@ export function render(out: CanvasRenderingContext2D, e: Edl, t: number, playing
   };
   drawLane('V1');
   drawLane('V2');
+  // Adjustment layers: recolour the picture underneath while they're on the timeline
+  if (!hidden.has('X1')) {
+    for (const c of e.clips) {
+      if (c.lane !== 'X1' || c.fx?.type !== 'adjust' || t < c.start || t >= clipEnd(c)) continue;
+      const cf = colorFilter(c.fx.color);
+      if (!cf) continue;
+      adjCanvas ??= document.createElement('canvas');
+      if (adjCanvas.width !== CW || adjCanvas.height !== CH) Object.assign(adjCanvas, { width: CW, height: CH });
+      const ag = adjCanvas.getContext('2d')!;
+      ag.clearRect(0, 0, CW, CH);
+      ag.drawImage(layerCanvas!, 0, 0);
+      g.save();
+      g.filter = cf;
+      g.globalCompositeOperation = 'copy';
+      g.drawImage(adjCanvas, 0, 0);
+      g.restore();
+    }
+  }
   for (const c of v2) {
     if (c.src) continue;
     else if (c.placeholder) {

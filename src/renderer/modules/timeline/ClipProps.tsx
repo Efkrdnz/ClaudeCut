@@ -10,6 +10,7 @@ import { cropOf, isCropped, pictureFit, setSpeed, updateClip, type Clip, type Ed
 import { startCrop, stopCrop, useCropUi } from '../../lib/fxUi';
 import { mediaSize } from './Preview';
 import { prevOnLane, TRANSITIONS, type TransType } from '@shared/transitions';
+import { COLOR_INFO, COLOR_KEYS, COLOR_PRESETS, isNeutral, type ColorAdjust, type ColorKey } from '@shared/color';
 import { apply, preview, setPlayhead, setPlaying, useEdl } from '../../lib/edlStore';
 import { cx } from '../../ui';
 
@@ -505,6 +506,79 @@ export function CropSection({ c }: { c: Clip }) {
       {edge('t', 'Top')}
       {edge('b', 'Bottom')}
       <p className="text-[10px] text-ink-3">A cropped picture fits inside the frame; use Scale to fill it.</p>
+    </Section>
+  );
+}
+
+/**
+ * Colour: sliders + looks. Edits every selected picture clip at once (or the adjustment layer's colour).
+ * Dragging previews live; letting go is one undo step.
+ */
+export function ColorSection({ ids }: { ids: string[] }) {
+  const live = useEdl((s) => s.live)!;
+  const dragging = useRef<{ k: ColorKey; v: number } | null>(null);
+  const clips = live.clips.filter((c) => ids.includes(c.id));
+  const first = clips[0];
+  if (!first) return null;
+  const isLayer = first.fx?.type === 'adjust';
+  const get = (c: Clip): ColorAdjust => (c.fx?.type === 'adjust' ? c.fx.color : c.color) ?? {};
+  const put = (c: Clip, a: ColorAdjust): Clip => {
+    const clean = Object.fromEntries(Object.entries(a).filter(([, v]) => v)) as ColorAdjust;
+    if (c.fx?.type === 'adjust') return { ...c, fx: { ...c.fx, color: clean } };
+    return { ...c, color: Object.keys(clean).length ? clean : undefined };
+  };
+  const all = (fn: (a: ColorAdjust) => ColorAdjust) => (e: Edl) => ({ ...e, clips: e.clips.map((c) => (ids.includes(c.id) ? put(c, fn(get(c))) : c)) });
+  const cur = get(first);
+  const row = (k: ColorKey) => {
+    const info = COLOR_INFO[k];
+    const v = cur[k] ?? 0;
+    return (
+      <div key={k} className="grid grid-cols-[78px_1fr_44px] items-center gap-1.5 text-[12px]" data-testid={`color-${k}`}>
+        <span className={cx('truncate', v ? 'text-gold' : 'text-ink-2')}>{info.label}</span>
+        <input
+          type="range"
+          min={info.min}
+          max={info.max}
+          step={info.step}
+          value={v}
+          onChange={(e) => {
+            dragging.current = { k, v: Number(e.target.value) };
+            preview(all((a) => ({ ...a, [k]: Number(e.target.value) })));
+          }}
+          onPointerUp={() => dragging.current && apply(all((a) => ({ ...a, [dragging.current!.k]: dragging.current!.v })), info.label)}
+          onKeyUp={() => dragging.current && apply(all((a) => ({ ...a, [dragging.current!.k]: dragging.current!.v })), info.label)}
+          onDoubleClick={() => apply(all((a) => ({ ...a, [k]: 0 })), `Reset ${info.label}`)}
+          className="w-full accent-[var(--color-gold,#d4a72c)]"
+          aria-label={info.label}
+          title="Double-click to reset"
+        />
+        <span className="text-right font-mono text-[11px] text-ink-2">
+          {Math.round(v * info.scale * 10) / 10}
+          {info.unit}
+        </span>
+      </div>
+    );
+  };
+  return (
+    <Section
+      title={`${isLayer ? 'Adjustment layer' : 'Colour'}${clips.length > 1 ? ` · ${clips.length} clips` : ''}`}
+      right={
+        !isNeutral(cur) ? (
+          <button onClick={() => apply(all(() => ({})), 'Reset colour')} className="flex items-center gap-1 text-[11px] text-ink-3 hover:text-ink">
+            <RotateCcw size={11} /> Reset
+          </button>
+        ) : undefined
+      }
+    >
+      <div className="flex flex-wrap gap-1">
+        {COLOR_PRESETS.map((p) => (
+          <button key={p.id} onClick={() => apply(all(() => ({ ...p.adjust })), `Look: ${p.label}`)} className="h-6 rounded-[6px] bg-raised px-2 text-[11px] text-ink-2 hover:text-ink" data-testid={`look-${p.id}`}>
+            {p.label}
+          </button>
+        ))}
+      </div>
+      {COLOR_KEYS.map(row)}
+      {isLayer && <p className="text-[10px] text-ink-3">Colours every picture underneath it for as long as it’s on the timeline. Trim it on X1 to choose when.</p>}
     </Section>
   );
 }

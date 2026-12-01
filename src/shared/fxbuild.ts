@@ -4,6 +4,7 @@
  */
 import { findOccurrences, type TWord } from './align';
 import { newId, r3, type Clip } from './edl';
+export type { Clip };
 import type { Fx, Region } from './fx';
 import { trackAt, unionBox, type Track } from './track';
 import { keyframes, propAt, type Keyframe, type Prop } from './anim';
@@ -11,7 +12,9 @@ import { clipEnd, type Edl } from './edl';
 import { prevOnLane, TRANS_IDS } from './transitions';
 
 export type TriggerKind = 'phrase' | 'visual' | 'markers' | 'times' | 'playhead' | 'selection' | 'every';
-export type ActionType = 'sticker' | 'text' | 'counter' | 'sfx' | 'flash' | 'zoom' | 'shake' | 'animate' | 'transition';
+export type ActionType = 'sticker' | 'text' | 'counter' | 'sfx' | 'flash' | 'zoom' | 'shake' | 'animate' | 'transition' | 'crop' | 'adjust';
+/** Which clips an action changes: the clip at each moment (default), every picture clip, the selected ones, or every clip cut from the same video. */
+export type Scope = 'at_moments' | 'all' | 'selected' | 'same_source';
 
 export interface EditAction {
   type: ActionType;
@@ -51,6 +54,14 @@ export interface EditAction {
   // transition between clips
   transition?: string; // dissolve, dip-black, slide-left, push-left, wipe-left, zoom-in, …
   all_cuts?: boolean; // every cut on the main video instead of the cuts at the moments
+  // which clips (animate / crop / adjust)
+  scope?: Scope;
+  // crop: fractions to cut off, or detect the bars (taskbar, title bar, black bars) automatically
+  crop?: { l?: number; t?: number; r?: number; b?: number };
+  detect?: 'bars';
+  fill?: boolean; // scale the cropped picture up so it fills the frame
+  // adjust: colour grade (see color.ts)
+  grade?: { exposure?: number; brightness?: number; contrast?: number; saturation?: number; hue?: number; temperature?: number; tint?: number; fade?: number };
   intensity?: number;
 }
 
@@ -126,7 +137,7 @@ export function resolveTrigger(trig: EditPlan['trigger'], ctx: TriggerContext): 
   }
 }
 
-const DEFAULT_DUR: Record<ActionType, number> = { sticker: 1.2, text: 1.5, counter: 0, sfx: 0, flash: 0.8, zoom: 0.8, shake: 0.5, animate: 1, transition: 0.5 };
+const DEFAULT_DUR: Record<ActionType, number> = { sticker: 1.2, text: 1.5, counter: 0, sfx: 0, flash: 0.8, zoom: 0.8, shake: 0.5, animate: 1, transition: 0.5, crop: 0, adjust: 0 };
 const SFX_LEN: Record<string, number> = { whoosh: 0.6, pop: 0.09, hit: 0.5, riser: 1.2, bing: 0.6, ding: 0.9, coin: 0.43, boom: 0.9 };
 
 export interface BuildContext {
@@ -239,6 +250,18 @@ export function buildFxClips(plan: EditPlan, input: (number | { t: number; track
   return { clips, group, warnings: [...new Set(warnings)] };
 }
 
+/** Picture clips an action with a scope applies to. `anchor` = the selected clip, or the picture under the playhead. */
+export function scopeTargets(e: Edl, scope: Scope | undefined, selectedIds: string[], anchor: Clip | null): Clip[] {
+  const pics = e.clips.filter((c) => (c.lane === 'V1' || c.lane === 'V2') && c.src);
+  if (scope === 'all') return pics;
+  if (scope === 'selected') {
+    const sel = pics.filter((c) => selectedIds.includes(c.id));
+    if (sel.length) return sel;
+  }
+  if (scope === 'same_source' || scope === 'selected') return anchor?.src ? pics.filter((c) => c.src === anchor.src) : pics;
+  return [];
+}
+
 /**
  * `animate` actions: keyframes on clips that already exist (CapCut-style), e.g. "slowly zoom in on the video over 3 s",
  * "fade the music down at the end", "spin the title in". One pair (or trio, with hold) of keyframes per moment.
@@ -253,11 +276,16 @@ export function applyAnimations(e: Edl, plan: EditPlan, moments: number[], selec
       warnings.push(`Animate ${p}: no target value.`);
       continue;
     }
-    for (const t0 of moments) {
+    // With a scope, every target clip animates from its own start (e.g. "slowly zoom in on every clip").
+    const anchor = selectedId ? e.clips.find((c) => c.id === selectedId) ?? null : null;
+    const scoped = a.scope && a.scope !== 'at_moments' ? scopeTargets({ ...e, clips }, a.scope, selectedId ? [selectedId] : [], anchor ?? clips.find((c) => c.lane === 'V1' && moments[0] != null && moments[0] >= c.start && moments[0] < clipEnd(c)) ?? null) : null;
+    const runs: { t0: number; only?: string }[] = scoped ? scoped.map((c) => ({ t0: c.start, only: c.id })) : moments.map((t0) => ({ t0 }));
+    for (const { t0, only } of runs) {
       const at = t0 + (a.offset ?? 0);
       const lanes = a.target === 'text' ? ['T2', 'G1'] : p === 'volume' ? ['A1', 'A2'] : ['V2', 'V1'];
-      const c =
-        a.target === 'selected' && selectedId
+      const c = only
+        ? clips.find((x) => x.id === only)
+        : a.target === 'selected' && selectedId
           ? clips.find((x) => x.id === selectedId)
           : lanes.map((l) => clips.find((x) => x.lane === l && at >= x.start - 1e-3 && at < clipEnd(x))).find(Boolean);
       if (!c) {

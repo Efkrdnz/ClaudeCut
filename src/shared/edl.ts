@@ -4,7 +4,7 @@
  * only ever referenced, never modified.
  */
 import { z } from 'zod';
-import { FxSchema } from './fx';
+import { ColorAdjustSchema, FxSchema } from './fx';
 import { keyframes, PROPS, propAt, shiftKeyframes, type Prop } from './anim';
 
 export const LANES = ['X1', 'G1', 'T2', 'T1', 'V2', 'V1', 'A1', 'A2', 'A3'] as const;
@@ -56,6 +56,7 @@ export const ClipSchema = z.object({
   // transform + keyframes (see anim.ts)
   tf: z.object(PropNums).partial().optional(), // base values
   kf: z.object(Object.fromEntries(Object.keys(PropNums).map((k) => [k, KfList])) as Record<keyof typeof PropNums, typeof KfList>).partial().optional(),
+  color: ColorAdjustSchema.optional(), // colour adjustments (color.ts)
   crop: z.object({ l: Num.min(0).max(0.95), t: Num.min(0).max(0.95), r: Num.min(0).max(0.95), b: Num.min(0).max(0.95) }).optional(), // fractions of the source cut off each side
   transIn: z.object({ type: z.string(), duration: Num.min(0.05).max(5) }).optional(), // transition from the previous clip (transitions.ts)
   speed: Num.min(0.05).max(16).optional(), // playback speed (2 = twice as fast); duration is timeline time
@@ -164,6 +165,17 @@ export function moveClip(e: Edl, id: string, newStart: number, newLane?: LaneId)
       return x;
     }),
   };
+}
+
+/** Move several clips (and their linked partners) by the same dt; never before 0. */
+export function moveMany(e: Edl, ids: string[], dt: number): Edl {
+  const sel = e.clips.filter((c) => ids.includes(c.id) && !locked(e, c.lane));
+  const links = new Set(sel.map((c) => c.linkId).filter(Boolean));
+  const moving = e.clips.filter((c) => !locked(e, c.lane) && (ids.includes(c.id) || (c.linkId && links.has(c.linkId))));
+  if (!moving.length) return e;
+  const d = Math.max(dt, -Math.min(...moving.map((c) => c.start)));
+  const set = new Set(moving.map((c) => c.id));
+  return { ...e, clips: e.clips.map((c) => (set.has(c.id) ? { ...c, start: r3(c.start + d) } : c)) };
 }
 
 /** Trim the left or right edge to timeline time t (media clips keep their source in sync). */

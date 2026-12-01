@@ -181,7 +181,7 @@ export const api = {
   storage: () =>
     req<{ dataDir: string; total: number; free: number | null; items: { id: string; label: string; detail: string; path: string; bytes: number; cleanable: boolean }[] }>('GET', '/api/storage'),
   cleanStorage: (id: 'cache' | 'vision' | 'uv-cache') => req<{ freed: number }>('POST', '/api/storage/clean', { id }),
-  editCommand: (id: string, b: { command: string; edl: unknown; playhead: number; selection: { start: number; end: number } | null }) =>
+  editCommand: (id: string, b: { command: string; edl: unknown; playhead: number; selection: { start: number; end: number } | null; selectedIds?: string[] }) =>
     req<{ job: Job }>('POST', `/api/timelines/${id}/command`, b),
   cleanupSources: (edl: unknown, words = true) => req<{ job: Job }>('POST', '/api/timelines/cleanup-sources', { edl, words }),
   timelineWords: (edl: unknown) => req<{ words: { w: string; start: number; end: number }[]; source: string }>('POST', '/api/timelines/words', { edl }),

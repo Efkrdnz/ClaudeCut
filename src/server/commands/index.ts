@@ -13,7 +13,8 @@ import { mediaPath } from '../media/paths';
 import { SFX_NAMES } from '../media/sfx';
 import { rowToAsset } from '../routes/assets';
 import { clipEnd, edlDuration, srcAt, srcSpan, tlAt, type Edl } from '../../shared/edl';
-import { resolveTrigger, type EditPlan, type Moment } from '../../shared/fxbuild';
+import { detectBorders } from '../media/borders';
+import { resolveTrigger, scopeTargets, type EditPlan, type Moment } from '../../shared/fxbuild';
 import type { TWord } from '../../shared/align';
 import { alignBoxes, srcToOut, type Track } from '../../shared/track';
 import type { Region } from '../../shared/fx';
@@ -70,6 +71,119 @@ export interface CommandInput {
   edl: Edl;
   playhead: number;
   selection: { start: number; end: number } | null;
+  selectedIds?: string[];
+}
+
+/** Changes to existing clips (crop / colour) worked out on the server, applied by the app in the same undo step. */
+export interface ClipPatch {
+  id: string;
+  set: Partial<Clip>;
+}
+
+const dimsCache = new Map<string, Promise<{ w: number; h: number }>>();
+const srcDims = (src: string) => {
+  let p = dimsCache.get(src);
+  if (!p) {
+    p = probe(mediaPath(src)).then((r) => ({ w: r.width, h: r.height }));
+    dimsCache.set(src, p);
+    p.catch(() => dimsCache.delete(src));
+  }
+  return p;
+};
+
+/** The picture clips, for Claude: which are there, what they show, what's selected. */
+async function clipsContext(inp: CommandInput): Promise<string> {
+  const pics = inp.edl.clips.filter((c) => (c.lane === 'V1' || c.lane === 'V2') && c.src).sort((a, b) => a.start - b.start);
+  const files = [...new Set(pics.map((c) => c.src!))];
+  const lines: string[] = [];
+  for (const c of pics.slice(0, 40)) {
+    const d = await srcDims(c.src!).catch(() => null);
+    const file = files.indexOf(c.src!) + 1;
+    const bits = [
+      `${c.lane} ${c.start.toFixed(1)}–${clipEnd(c).toFixed(1)} s`,
+      `video #${file}${d ? ` (${d.w}×${d.h})` : ''}`,
+      c.name ? `"${c.name}"` : '',
+      c.crop ? 'cropped' : '',
+      c.tf?.scale && c.tf.scale !== 1 ? `scale ${c.tf.scale}` : '',
+      c.kf?.scale?.length ? 'zoom keyframes' : '',
+      c.color ? 'colour graded' : '',
+      c.speed && c.speed !== 1 ? `${c.speed}×` : '',
+      inp.selectedIds?.includes(c.id) ? 'SELECTED' : '',
+      inp.playhead >= c.start && inp.playhead < clipEnd(c) ? 'under the playhead' : '',
+    ].filter(Boolean);
+    lines.push(`- ${bits.join(', ')}`);
+  }
+  if (pics.length > 40) lines.push(`- … and ${pics.length - 40} more`);
+  return lines.length ? `${pics.length} picture clip(s) from ${files.length} video file(s):\n${lines.join('\n')}` : 'No picture clips yet.';
+}
+
+/** Crop / adjust actions → per-clip changes (detecting bars and the fill scale per source video). */
+async function resolvePatches(plan: EditPlan, inp: CommandInput, moments: Moment[], ctx: JobCtx): Promise<ClipPatch[]> {
+  const e = inp.edl;
+  const anchor =
+    e.clips.find((c) => inp.selectedIds?.includes(c.id) && (c.lane === 'V1' || c.lane === 'V2') && c.src) ??
+    ['V2', 'V1'].map((l) => e.clips.find((c) => c.lane === l && c.src && inp.playhead >= c.start && inp.playhead < clipEnd(c))).find(Boolean) ??
+    e.clips.find((c) => c.lane === 'V1' && c.src) ??
+    null;
+  const patches = new Map<string, Partial<Clip>>();
+  const patch = (id: string, p: Partial<Clip>) => patches.set(id, { ...(patches.get(id) ?? {}), ...p });
+  for (const a of plan.actions.filter((x) => x.type === 'crop' || x.type === 'adjust')) {
+    let targets = scopeTargets(e, a.scope ?? 'same_source', inp.selectedIds ?? [], anchor);
+    if ((a.scope ?? 'same_source') === 'at_moments') {
+      targets = moments
+        .map((m) => ['V2', 'V1'].map((l) => e.clips.find((c) => c.lane === l && c.src && m.t >= c.start && m.t < clipEnd(c))).find(Boolean))
+        .filter((c): c is Clip => !!c);
+    }
+    if (!targets.length) {
+      plan.notes.push('There’s no video on the timeline to change.');
+      continue;
+    }
+    if (a.type === 'adjust') {
+      for (const c of targets) patch(c.id, { color: { ...(c.color ?? {}), ...(a.grade ?? {}) } });
+      continue;
+    }
+    // crop: per source video (all its clips get the same crop)
+    const bySrc = new Map<string, Clip[]>();
+    for (const c of targets) bySrc.set(c.src!, [...(bySrc.get(c.src!) ?? []), c]);
+    for (const [src, cs] of bySrc) {
+      let crop = { l: a.crop?.l ?? 0, t: a.crop?.t ?? 0, r: a.crop?.r ?? 0, b: a.crop?.b ?? 0 };
+      if (a.detect === 'bars') {
+        ctx.step(`Looking for the taskbar / window bars in ${path.basename(src)}`, 0.6);
+        const from = Math.min(...cs.map((c) => c.in ?? 0));
+        const to = Math.max(...cs.map((c) => (c.in ?? 0) + srcSpan(c)));
+        const found = await detectBorders(mediaPath(src), from, to).catch(() => null);
+        if (!found || (!found.l && !found.t && !found.r && !found.b)) {
+          plan.notes.push(`Didn’t find bars to cut off in ${path.basename(src)}${found?.found.length ? ` (${found.found.join('; ')})` : ''}. Crop it by hand in Inspector → Crop.`);
+          if (!a.crop) continue;
+        } else {
+          crop = { l: Math.max(crop.l, found.l), t: Math.max(crop.t, found.t), r: Math.max(crop.r, found.r), b: Math.max(crop.b, found.b) };
+          plan.notes.push(`${path.basename(src)}: found ${found.found.join(', ')}; cut off on ${cs.length} clip${cs.length === 1 ? '' : 's'}.`);
+        }
+      }
+      const r4 = (v: number) => Math.round(Math.max(0, Math.min(0.45, v)) * 10000) / 10000;
+      crop = { l: r4(crop.l), t: r4(crop.t), r: r4(crop.r), b: r4(crop.b) };
+      const any = crop.l || crop.t || crop.r || crop.b;
+      let fill = 1;
+      if (any && a.fill !== false) {
+        const d = await srcDims(src).catch(() => null);
+        if (d) {
+          const cw = d.w * (1 - crop.l - crop.r);
+          const ch = d.h * (1 - crop.t - crop.b);
+          fill = Math.max(e.width / cw, e.height / ch) / Math.min(e.width / cw, e.height / ch);
+        }
+      }
+      for (const c of cs) {
+        const set: Partial<Clip> = { crop: any ? crop : undefined };
+        if (fill > 1.0005) {
+          // fill the frame: base scale, and any zoom keyframes scaled with it
+          set.tf = { ...(c.tf ?? {}), scale: Math.round(fill * 10000) / 10000 };
+          if (c.kf?.scale?.length) set.kf = { ...c.kf, scale: c.kf.scale.map((k) => ({ ...k, v: Math.round(k.v * fill * 10000) / 10000 })) };
+        }
+        patch(c.id, set);
+      }
+    }
+  }
+  return [...patches.entries()].map(([id, set]) => ({ id, set }));
 }
 
 /** Words + waveform of every main-video source, for clean-up (cuts are computed in the app so options can change live). */
@@ -92,7 +206,7 @@ export async function cleanupSources(e: Edl, needWords: boolean, ctx?: JobCtx): 
 export async function runCommand(
   inp: CommandInput,
   ctx: JobCtx,
-): Promise<{ plan: EditPlan; moments: Moment[]; wordsSource: string; cleanup?: { sources: Record<string, SourceInfo> } }> {
+): Promise<{ plan: EditPlan; moments: Moment[]; wordsSource: string; cleanup?: { sources: Record<string, SourceInfo> }; patches?: ClipPatch[] }> {
   ctx.step('Reading what’s said on the timeline', 0.1);
   const { words, source } = await timelineWords(inp.edl);
   const duration = edlDuration(inp.edl);
@@ -115,6 +229,7 @@ export async function runCommand(
     .replace('{{TRANSCRIPT}}', transcript || '(none)')
     .replace('{{IMAGES}}', images.length ? images.map((a) => `${a.id} = "${a.name}"`).join(', ') : 'none (use an emoji)')
     .replace('{{SFX}}', SFX_NAMES.join(', '))
+    .replace('{{CLIPS}}', await clipsContext(inp))
     .replace('{{VISION}}', visionProvider() ? 'ON: you can use `visual` triggers and `target_object`' : 'OFF (no Gemini key): use markers for visual moments and needs_region for on-screen targets');
 
   ctx.step('Claude is planning the edit', 0.35);
@@ -178,7 +293,8 @@ export async function runCommand(
   if (plan.trigger.kind === 'phrase' && !words.length) plan.notes.push('There is no transcript for this timeline, so the phrase can’t be found. Set up whisper.cpp or Gemini, or drop markers (M) and say “at the markers”.');
   else if (plan.trigger.kind === 'phrase' && !moments.length) plan.notes.push(`“${plan.trigger.phrase}” wasn’t found in what’s said. Try different wording, or drop markers (M).`);
   if (plan.trigger.kind === 'markers' && !moments.length) plan.notes.push('No markers yet: play the video and press M at each moment, then press “Find again”.');
-  return { plan, moments, wordsSource: source };
+  const patches = plan.actions.some((a) => a.type === 'crop' || a.type === 'adjust') ? await resolvePatches(plan, inp, moments, ctx) : [];
+  return { plan, moments, wordsSource: source, patches };
 }
 
 /** Picture source on top at timeline time t (V2 over V1). */

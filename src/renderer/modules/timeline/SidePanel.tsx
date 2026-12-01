@@ -6,7 +6,7 @@ import type { Asset, AssetKind } from '@shared/types';
 import { api } from '../../lib/api';
 import { apply, useEdl } from '../../lib/edlStore';
 import { Button, cx } from '../../ui';
-import { AudioSection, CropSection, SpeedSection, TextSection, TransformSection, TransitionSection } from './ClipProps';
+import { AudioSection, ColorSection, CropSection, SpeedSection, TextSection, TransformSection, TransitionSection } from './ClipProps';
 
 type PanelTab = 'decisions' | 'media' | 'inspector';
 
@@ -320,7 +320,21 @@ function Inspector() {
   const live = useEdl((s) => s.live)!;
   const sel = useEdl((s) => s.selection);
   const c = live.clips.find((x) => x.id === sel[0]);
-  if (!c) return <p className="p-2 text-[12px] text-ink-3">Select a clip.</p>;
+  if (!c) return <p className="p-2 text-[12px] text-ink-3">Select a clip. Drag a box on the timeline, or Ctrl/Shift-click, to select several.</p>;
+  if (sel.length > 1) {
+    const many = live.clips.filter((x) => sel.includes(x.id));
+    const pics = many.filter((x) => (x.lane === 'V1' || x.lane === 'V2') && x.src);
+    return (
+      <div className="space-y-2" data-testid="multi-inspector">
+        <div className="text-[13px] font-semibold">{many.length} clips selected</div>
+        <p className="text-[11px] text-ink-3">Drag any of them to move them together. Del deletes them all. Changes below apply to every selected picture clip.</p>
+        {pics.length > 0 && <ColorSection ids={pics.map((x) => x.id)} />}
+        <Button size="sm" variant="ghost" className="text-rec" onClick={() => apply((e) => deleteClips(e, sel), `Delete ${many.length} clips`)}>
+          <Trash2 size={13} /> Delete {many.length} clips
+        </Button>
+      </div>
+    );
+  }
   const info = LANE_INFO[c.lane];
   const upd = (patch: Partial<Clip>, label = 'Edit clip') => apply((e) => updateClip(e, c.id, patch), label);
   const num = (label: string, value: number | undefined, onChange: (n: number) => void, step = 0.01) => (
@@ -352,6 +366,7 @@ function Inspector() {
       {((info.kind === 'video' && (c.src || c.lane === 'V1')) || c.lane === 'T2' || c.lane === 'G1') && (
         <TransformSection c={c} partner={c.linkId ? live.clips.find((x) => x.linkId === c.linkId && x.lane === 'A1') : undefined} />
       )}
+      {(((c.lane === 'V1' || c.lane === 'V2') && c.src) || c.fx?.type === 'adjust') && <ColorSection ids={[c.id]} />}
       {(c.lane === 'V1' || c.lane === 'V2') && c.src && <CropSection c={c} />}
       {(c.lane === 'V1' || c.lane === 'V2') && c.src && <TransitionSection c={c} />}
       {info.kind === 'audio' && <AudioSection c={c} />}
