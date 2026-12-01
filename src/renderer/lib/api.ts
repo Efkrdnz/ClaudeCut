@@ -25,7 +25,18 @@ export interface HgDefaults {
 
 declare global {
   interface Window {
-    ark?: { token: string; platform: string; pathForFile(f: File): string; showItemInFolder?(path: string): void };
+    ark?: {
+      token: string;
+      platform: string;
+      pathForFile(f: File): string;
+      showItemInFolder?(path: string): void;
+      updates?: {
+        state(): Promise<import('@shared/update').UpdateState>;
+        check(): Promise<import('@shared/update').UpdateState>;
+        install(): Promise<void>;
+        onStatus(fn: (s: import('@shared/update').UpdateState) => void): () => void;
+      };
+    };
   }
 }
 

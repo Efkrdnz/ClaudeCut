@@ -3,6 +3,7 @@
  * per-launch token, then opens the UI from that same origin.
  */
 import { app, BrowserWindow, ipcMain, session, shell } from 'electron';
+import { setupUpdater } from './updater';
 import path from 'node:path';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
@@ -135,6 +136,9 @@ async function boot() {
   log(`server on ${origin}`);
   win.webContents.on('render-process-gone', (_e, d) => log('renderer gone', d));
   win.webContents.on('did-fail-load', (_e, code, desc, url) => log('did-fail-load', { code, desc, url }));
+  setupUpdater(log, async () => {
+    await server.close();
+  });
   await loadWithRetry(win, devUrl ?? `${origin}/index.html`);
 
   app.on('before-quit', () => server.close());

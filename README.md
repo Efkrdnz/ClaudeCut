@@ -224,6 +224,19 @@ Timelines can now be **9:16, 16:9, 1:1 or 4:5** (16:9 for gameplay). Add any vid
 - **GPU:** NVIDIA, SAM 2.1, about 5 GB.
 - Details are in `docs/AI_EDIT_PLAN.md`.
 
+## Updates
+
+The installed app (**ARK-VIDEO-Setup**) updates itself from this repo's GitHub Releases.
+
+1. **It checks for you.** It checks about 8 s after starting, then every 4 hours. Click the version number at the top right to check now.
+2. **It downloads in the background.** When there's a new version, it downloads while you keep working. Only the changed parts are fetched, thanks to the blockmap.
+3. **You choose when to restart.** The button turns gold: **Restart to update · v0.1.N**. Click it: your edit is saved, the new version installs silently into the same folder, and ARK opens again. If you don't click it, the update installs the next time you close the app.
+4. **Your data stays put.** Your projects, media, `.env` and connections live in `%APPDATA%\ark-video` and are not touched.
+
+The **portable** exe can't replace itself. It shows **v0.1.N available**, which opens the download page.
+
+How releases are made: every push to the branch builds on GitHub Actions as version `0.1.<run number>`. The build publishes a release `v0.1.N` with the Setup exe, its `.blockmap` and `latest.yml`, which the updater reads. Builds from before this change (`v0.1.0-build.*`) have no updater, so download one new Setup once; after that it updates itself.
+
 ## Tests
 
 `npm test` runs the unit tests: stats, cut picking, scripts, the audio chain, EDL operations, captions, alignment and assembly.

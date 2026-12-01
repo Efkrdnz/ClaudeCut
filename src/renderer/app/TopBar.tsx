@@ -7,6 +7,7 @@ import { useUi } from '../lib/store';
 import { cx } from '../ui';
 import { BrandMark } from './BrandMark';
 import { AddConnectionDialog } from './AddConnectionDialog';
+import { UpdateButton } from './UpdateButton';
 import { useState } from 'react';
 
 const menu =
@@ -28,6 +29,8 @@ export function TopBar({ project, projects }: { project: Project | null; project
       {mode === 'studio' ? <BrandMenu /> : <ConnectionsButton />}
       <ProjectMenu project={project} projects={projects} />
       <TokenMeter />
+      <div className="flex-1" />
+      <UpdateButton />
     </header>
   );
 }

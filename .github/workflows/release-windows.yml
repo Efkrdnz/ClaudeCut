@@ -27,6 +27,11 @@ jobs:
       - name: Tests
         run: npm test
 
+      # Every build gets its own version (0.1.<run>), so installed copies can see it's newer and update in place.
+      - name: Version
+        shell: bash
+        run: npm version "0.1.${{ github.run_number }}" --no-git-tag-version
+
       - name: Build
         run: npm run build
 
@@ -40,6 +45,7 @@ jobs:
         run: |
           $exe = Get-ChildItem release/win-unpacked -Filter *.exe | Select-Object -First 1
           $env:ARK_ELECTRON_PORT = '5790'
+          $env:ARK_NO_UPDATE_CHECK = '1'
           $p = Start-Process -FilePath $exe.FullName -PassThru
           $ok = $false
           for ($i = 0; $i -lt 30; $i++) {
@@ -50,19 +56,29 @@ jobs:
           Get-Content "$env:APPDATA/ark-video/ark.log" -ErrorAction SilentlyContinue
           if (-not $ok) { throw 'packaged app did not serve its UI' }
 
+      - name: Check the update files exist
+        shell: bash
+        run: |
+          ls -la release
+          test -f release/latest.yml || { echo 'latest.yml missing: in-app updates would not find this build'; exit 1; }
+          cat release/latest.yml
+
       - uses: actions/upload-artifact@v4
         with:
           name: ARK-VIDEO-windows
-          path: release/*.exe
+          path: |
+            release/*.exe
+            release/latest.yml
 
-      - name: Publish GitHub pre-release
+      # A full (not pre-) release: the in-app updater reads latest.yml from the newest one.
+      - name: Publish GitHub release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           VER=$(node -p "require('./package.json').version")
-          TAG="v$VER-build.${{ github.run_number }}"
-          gh release create "$TAG" release/*.exe \
-            --target "${{ github.sha }}" --prerelease \
-            --title "ARK VIDEO $VER (build ${{ github.run_number }})" \
-            --notes "Windows build of ${{ github.sha }}. ARK-VIDEO-Setup installs it; the portable exe runs without installing. Put your .env in %APPDATA%\\ark-video\\ (see README)."
+          TAG="v$VER"
+          gh release create "$TAG" release/*.exe release/*.exe.blockmap release/latest.yml \
+            --target "${{ github.sha }}" --latest \
+            --title "ARK VIDEO $VER" \
+            --notes "Windows build of ${{ github.sha }}. ARK-VIDEO-Setup installs it and then updates itself from here (top bar: Restart to update); the portable exe runs without installing but only tells you when a new version is out. Put your .env in %APPDATA%\\ark-video\\ (see README)."

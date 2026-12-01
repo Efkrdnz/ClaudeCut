@@ -42,3 +42,13 @@ describe('clean-up', () => {
     expect(edl.clips.filter((c) => c.lane === 'T1').flatMap((c) => c.words!.map((w) => w.w))).toEqual(['okay', 'look', 'there']);
   });
 });
+
+import { newerThan } from '../src/shared/update';
+describe('update versions', () => {
+  it('compares build numbers numerically', () => {
+    expect(newerThan('0.1.12', '0.1.9')).toBe(true);
+    expect(newerThan('v0.1.3', '0.1.3')).toBe(false);
+    expect(newerThan('0.1.3', '0.1.0')).toBe(true);
+    expect(newerThan('0.1.0', '0.1.0-build.2')).toBe(true);
+  });
+});

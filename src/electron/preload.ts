@@ -9,4 +9,15 @@ contextBridge.exposeInMainWorld('ark', {
   pathForFile: (f: File) => webUtils.getPathForFile(f),
   /** Reveal an exported file in Explorer. */
   showItemInFolder: (p: string) => ipcRenderer.invoke('show-item', p),
+  /** In-app updates from GitHub Releases. */
+  updates: {
+    state: () => ipcRenderer.invoke('update-state'),
+    check: () => ipcRenderer.invoke('update-check'),
+    install: () => ipcRenderer.invoke('update-install'),
+    onStatus: (fn: (s: unknown) => void) => {
+      const h = (_e: unknown, s: unknown) => fn(s);
+      ipcRenderer.on('update-status', h);
+      return () => ipcRenderer.removeListener('update-status', h);
+    },
+  },
 });
