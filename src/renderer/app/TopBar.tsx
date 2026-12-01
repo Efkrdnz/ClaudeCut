@@ -1,6 +1,6 @@
 import * as DM from '@radix-ui/react-dropdown-menu';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ChevronDown, Clapperboard, Folder, Plus } from 'lucide-react';
+import { ChevronDown, Clapperboard, Folder, Plug, Plus } from 'lucide-react';
 import type { Brand, Project } from '@shared/types';
 import { api } from '../lib/api';
 import { useUi } from '../lib/store';
@@ -15,6 +15,7 @@ const item =
   'flex cursor-pointer items-center gap-2.5 rounded-[7px] px-2.5 py-2 text-[13px] outline-none data-[highlighted]:bg-raised';
 
 export function TopBar({ project, projects }: { project: Project | null; projects: Project[] }) {
+  const mode = useUi((s) => s.mode);
   return (
     <header className="flex h-[52px] shrink-0 items-center gap-2 border-b border-line bg-panel-2 px-3">
       <div className="mr-2 flex items-center gap-2 text-[13px] font-bold tracking-[0.08em]">
@@ -23,10 +24,53 @@ export function TopBar({ project, projects }: { project: Project | null; project
         </span>
         ARK VIDEO
       </div>
-      <BrandMenu />
+      <ModeSwitch />
+      {mode === 'studio' ? <BrandMenu /> : <ConnectionsButton />}
       <ProjectMenu project={project} projects={projects} />
       <TokenMeter />
     </header>
+  );
+}
+
+/** Editor = just the video editor. Studio = the whole reel workflow (swipe, scripts, filming, publishing). */
+function ModeSwitch() {
+  const { mode, setMode } = useUi();
+  return (
+    <div className="flex h-9 items-center rounded-[8px] border border-line bg-panel p-0.5 text-[12px] font-semibold" role="tablist" aria-label="App mode">
+      {(
+        [
+          ['editor', 'Editor', 'Just the video editor: import a video, cut it, talk to the AI, export'],
+          ['studio', 'Studio', 'The full reel workflow: swipe, scripts, filming, HeyGen, publishing'],
+        ] as const
+      ).map(([m, label, tip]) => (
+        <button
+          key={m}
+          role="tab"
+          aria-selected={mode === m}
+          title={tip}
+          onClick={() => setMode(m)}
+          className={cx('h-full rounded-[6px] px-3', mode === m ? 'btn-gold' : 'text-ink-3 hover:text-ink')}
+        >
+          {label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function ConnectionsButton() {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <button
+        onClick={() => setOpen(true)}
+        title="Gemini, vision pack, HeyGen and other connections"
+        className="flex h-9 items-center gap-2 rounded-[8px] border border-line bg-panel px-3 text-[13px] font-medium hover:bg-raised"
+      >
+        <Plug size={14} className="text-ink-2" /> Connections
+      </button>
+      <AddConnectionDialog open={open} onOpenChange={setOpen} brand={null} />
+    </>
   );
 }
 
@@ -95,7 +139,7 @@ function ProjectMenu({ project, projects }: { project: Project | null; projects:
   const { setProject, brandId } = useUi();
   const qc = useQueryClient();
   const create = useMutation({
-    mutationFn: () => api.createProject(`Swipe IG ${new Date().toISOString().slice(0, 10)}`, brandId),
+    mutationFn: () => api.createProject(`${useUi.getState().mode === 'editor' ? 'Edits' : 'Swipe IG'} ${new Date().toISOString().slice(0, 10)}`, brandId),
     onSuccess: (p) => {
       qc.invalidateQueries({ queryKey: ['projects'] });
       setProject(p.id);

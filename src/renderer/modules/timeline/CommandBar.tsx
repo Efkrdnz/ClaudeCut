@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
-import { Bot, Crosshair, RotateCcw, Sparkles, Wand2, X } from 'lucide-react';
+import { Bot, Crosshair, RotateCcw, Scissors, Sparkles, Wand2, X } from 'lucide-react';
+import { DEFAULT_CLEANUP, type CleanupOptions, type SourceInfo } from '@shared/cleanup';
+import { CleanupCard } from './CleanupCard';
 import { addClips, edlDuration, newId } from '@shared/edl';
 import { buildFxClips, resolveTrigger, type EditPlan, type Moment } from '@shared/fxbuild';
 import type { Job } from '@shared/types';
@@ -12,6 +14,8 @@ import { Button, cx } from '../../ui';
 
 const SFX = ['bing', 'ding', 'coin', 'pop', 'whoosh', 'hit', 'boom', 'riser'];
 const EXAMPLES = [
+  'remove the silences and the ums',
+  'only keep the talking and add captions',
   'every time I say "look at those obsidian towers" make the towers blink red twice',
   'at each marker add a 🍉 with +1 that floats up, a bing sound, and a counter top right',
   'shake the screen and zoom in 1.3× here',
@@ -27,6 +31,14 @@ interface Proposal {
   wordsSource: string;
 }
 
+interface CleanupProp {
+  title: string;
+  sources: Record<string, SourceInfo>;
+  wordsSource: string;
+  notes: string[];
+  initial: CleanupOptions;
+}
+
 /** "Ask ARK to edit…": Claude plans, you review the moments, apply as one undo step. */
 export function CommandBar({ timelineId }: { timelineId: string }) {
   const [text, setText] = useState('');
@@ -34,14 +46,51 @@ export function CommandBar({ timelineId }: { timelineId: string }) {
   const [prop, setProp] = useState<Proposal | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [clean, setClean] = useState<CleanupProp | null>(null);
+  const [cleanJob, setCleanJob] = useState<Job | null>(null);
   const job = useJob(started, [['usage']]);
+  const cjob = useJob(cleanJob, []);
   const region = useFxUi((s) => s.region);
   const drawing = useFxUi((s) => s.drawing);
   const running = job?.status === 'running';
 
   useEffect(() => {
+    if (cjob?.status === 'done') {
+      const r = cjob.result as { sources: Record<string, SourceInfo>; wordsSource: string };
+      setClean({ title: 'Clean up the main video', sources: r.sources, wordsSource: r.wordsSource, notes: Object.keys(r.sources).length ? [] : ['There is no video on the main picture lane (V1) to clean up.'], initial: DEFAULT_CLEANUP });
+      setCleanJob(null);
+    }
+    if (cjob?.status === 'error') setErr(cjob.error ?? 'Clean-up failed');
+  }, [cjob?.status]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const quickClean = async () => {
+    const e = useEdl.getState();
+    if (!e.live) return;
+    setErr(null);
+    setProp(null);
+    setClean(null);
+    try {
+      setCleanJob((await api.cleanupSources(e.live)).job);
+    } catch (x) {
+      setErr((x as Error).message);
+    }
+  };
+
+  useEffect(() => {
     if (job?.status === 'done') {
-      const r = job.result as { plan: EditPlan; moments: Moment[]; wordsSource: string };
+      const r = job.result as { plan: EditPlan; moments: Moment[]; wordsSource: string; cleanup?: { sources: Record<string, SourceInfo> } };
+      if (r.cleanup) {
+        const op = r.plan.operation ?? { type: 'cleanup' };
+        setClean({
+          title: r.plan.understood,
+          sources: r.cleanup.sources,
+          wordsSource: r.wordsSource,
+          notes: r.plan.notes,
+          initial: { silences: !!op.silences, fillers: !!op.fillers, speechOnly: !!op.speech_only, captions: !!op.captions, maxPause: op.max_pause ?? DEFAULT_CLEANUP.maxPause },
+        });
+        setText('');
+        return;
+      }
       setProp({ command: started ? text : '', plan: r.plan, moments: r.moments, picked: Object.fromEntries(r.moments.map((_, i) => [i, true])), wordsSource: r.wordsSource });
       if (r.plan.needs_region && !useFxUi.getState().region) startDrawing(r.plan.region_prompt || 'Drag a box around the target');
     }
@@ -53,6 +102,7 @@ export function CommandBar({ timelineId }: { timelineId: string }) {
     if (!e.live || !text.trim()) return;
     setErr(null);
     setProp(null);
+    setClean(null);
     setRegion(null);
     stopDrawing();
     await flushSave();
@@ -156,8 +206,12 @@ export function CommandBar({ timelineId }: { timelineId: string }) {
         <Button variant="gold" className="h-10" disabled={running || !text.trim()}>
           <Sparkles size={14} /> {running ? `${job?.step ?? 'Thinking'}…` : 'Do it'}
         </Button>
+        <Button type="button" className="h-10" disabled={cjob?.status === 'running'} onClick={quickClean} title="Cut dead air and filler words from the main video (no AI planning needed)">
+          <Scissors size={14} /> {cjob?.status === 'running' ? `${cjob.step}…` : 'Clean up'}
+        </Button>
       </form>
       {err && <p className="rounded-[6px] border border-rec/50 bg-rec/10 px-2 py-1 text-[12px] text-rec">{err}</p>}
+      {clean && <CleanupCard key={clean.title + Object.keys(clean.sources).join()} {...clean} onClose={() => setClean(null)} />}
 
       {prop && (
         <div className="space-y-2 rounded-[8px] border border-gold/50 bg-gold/5 p-2.5 text-[12px]">

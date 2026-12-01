@@ -19,6 +19,8 @@ import { alignBoxes, srcToOut, type Track } from '../../shared/track';
 import type { Region } from '../../shared/fx';
 import type { Clip } from '../../shared/edl';
 import { probe } from '../media/ffmpeg';
+import { peaks } from '../media/peaks';
+import type { SourceInfo } from '../../shared/cleanup';
 import { packReady, packTrack } from '../vision/pack';
 import { findEventsCached, snapToSound, visionProvider } from '../vision';
 import type { JobCtx } from '../jobs';
@@ -70,7 +72,27 @@ export interface CommandInput {
   selection: { start: number; end: number } | null;
 }
 
-export async function runCommand(inp: CommandInput, ctx: JobCtx): Promise<{ plan: EditPlan; moments: Moment[]; wordsSource: string }> {
+/** Words + waveform of every main-video source, for clean-up (cuts are computed in the app so options can change live). */
+export async function cleanupSources(e: Edl, needWords: boolean, ctx?: JobCtx): Promise<{ sources: Record<string, SourceInfo>; wordsSource: string }> {
+  const srcs = [...new Set(e.clips.filter((c) => c.lane === 'V1' && c.src && !/\.(png|jpe?g|webp|gif)$/i.test(c.src)).map((c) => c.src!))];
+  const out: Record<string, SourceInfo> = {};
+  const via = new Set<string>();
+  for (const [i, src] of srcs.entries()) {
+    ctx?.step(`Listening to ${path.basename(src)}`, 0.1 + (0.8 * i) / Math.max(1, srcs.length));
+    const file = mediaPath(src);
+    if (!fs.existsSync(file)) continue;
+    const w = needWords ? await sourceWords(src, true).catch(() => ({ words: [] as TWord[], source: 'none' })) : { words: [] as TWord[], source: 'none' };
+    if (w.words.length) via.add(w.source);
+    const pk = await peaks(file).catch(() => null);
+    out[src] = { words: w.words, peaks: pk && pk.peaks.length ? pk : null };
+  }
+  return { sources: out, wordsSource: [...via].join('+') || 'none' };
+}
+
+export async function runCommand(
+  inp: CommandInput,
+  ctx: JobCtx,
+): Promise<{ plan: EditPlan; moments: Moment[]; wordsSource: string; cleanup?: { sources: Record<string, SourceInfo> } }> {
   ctx.step('Reading what’s said on the timeline', 0.1);
   const { words, source } = await timelineWords(inp.edl);
   const duration = edlDuration(inp.edl);
@@ -104,6 +126,7 @@ export async function runCommand(inp: CommandInput, ctx: JobCtx): Promise<{ plan
     prompt,
     schema: JSON.parse(readResource('schemas/edit-command.json')),
     validate: (p: EditPlan) => {
+      if (p.operation?.type === 'cleanup') return null;
       if (!p.actions?.length) return 'The plan has no actions.';
       if (p.trigger.kind === 'phrase' && !p.trigger.phrase?.trim()) return 'A phrase trigger needs the phrase.';
       if (p.trigger.kind === 'visual' && !p.trigger.event?.trim()) return 'A visual trigger needs the event description.';
@@ -111,6 +134,16 @@ export async function runCommand(inp: CommandInput, ctx: JobCtx): Promise<{ plan
     },
   });
   plan.notes ??= [];
+  plan.actions ??= [];
+
+  if (plan.operation?.type === 'cleanup') {
+    const o = plan.operation;
+    const needWords = !!(o.fillers || o.speech_only || o.captions);
+    const r = await cleanupSources(inp.edl, needWords, ctx);
+    if (!Object.keys(r.sources).length) plan.notes.push('There is no video on the main picture lane (V1) to clean up.');
+    if (needWords && r.wordsSource === 'none') plan.notes.push('No transcript (set up whisper.cpp or a Gemini key), so filler words, speech-only and captions are off. Silence cutting from the waveform still works.');
+    return { plan, moments: [], wordsSource: r.wordsSource, cleanup: { sources: r.sources } };
+  }
 
   ctx.step('Finding the moments', 0.5);
   const vision = visionProvider();

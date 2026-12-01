@@ -154,6 +154,7 @@ export const api = {
   saveEdl: (id: string, edl: unknown) => req<{ ok: boolean; duration: number }>('PUT', `/api/timelines/${id}/edl`, { edl }),
   renameTimeline: (id: string, name: string) => req('PATCH', `/api/timelines/${id}`, { name }),
   createTimeline: (project_id: string, name: string, session_id?: string | null) => req<{ id: string }>('POST', '/api/timelines', { project_id, name, session_id }),
+  timelineFromAsset: (project_id: string, asset_id: string, name?: string) => req<{ id: string; width: number; height: number }>('POST', '/api/timelines/from-asset', { project_id, asset_id, name }),
   deleteTimeline: (id: string) => req('DELETE', `/api/timelines/${id}`),
   vision: (refresh = false) =>
     req<{ gemini: boolean; pack: { installed: 'none' | 'lite' | 'full'; opencv: boolean; sam2: boolean; cuda: boolean; device: string; errors: string[]; backend: 'sam2' | 'opencv' | null } }>(
@@ -163,6 +164,7 @@ export const api = {
   installVision: (tier: 'lite' | 'full') => req<{ job: Job }>('POST', '/api/vision/install', { tier }),
   editCommand: (id: string, b: { command: string; edl: unknown; playhead: number; selection: { start: number; end: number } | null }) =>
     req<{ job: Job }>('POST', `/api/timelines/${id}/command`, b),
+  cleanupSources: (edl: unknown, words = true) => req<{ job: Job }>('POST', '/api/timelines/cleanup-sources', { edl, words }),
   timelineWords: (edl: unknown) => req<{ words: { w: string; start: number; end: number }[]; source: string }>('POST', '/api/timelines/words', { edl }),
   autocut: (id: string, useClaude = true) => req<{ job: Job }>('POST', `/api/timelines/${id}/autocut`, { useClaude }),
   exportTimeline: (id: string) => req<{ job: Job }>('POST', `/api/timelines/${id}/export`),

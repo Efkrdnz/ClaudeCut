@@ -59,6 +59,8 @@ export interface EditPlan {
   region_prompt: string; // e.g. "Drag a box around the obsidian towers"
   actions: EditAction[];
   notes: string[]; // caveats shown to the user
+  /** "effects" (default) adds clips at moments; "cleanup" cuts dead air / fillers from the main video instead. */
+  operation?: { type: 'effects' | 'cleanup'; silences?: boolean; fillers?: boolean; speech_only?: boolean; max_pause?: number; captions?: boolean };
 }
 
 export interface Moment {

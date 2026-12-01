@@ -3,7 +3,11 @@ import type { ModuleId } from '@shared/types';
 
 export type PaneKey = 'left' | 'middle' | 'right';
 
+export type AppMode = 'editor' | 'studio';
+
 interface UiState {
+  mode: AppMode; // editor = just the video editor; studio = the full reel workflow
+  setMode(m: AppMode): void;
   brandId: string | null; // null = all brands
   projectId: string | null;
   focusedPane: PaneKey;
@@ -35,6 +39,8 @@ const saved = (() => {
 })();
 
 export const useUi = create<UiState>((set, get) => ({
+  mode: saved.mode === 'studio' ? 'studio' : 'editor',
+  setMode: (mode) => set({ mode }),
   brandId: saved.brandId ?? null,
   projectId: saved.projectId ?? null,
   focusedPane: 'middle',
@@ -55,7 +61,7 @@ export const useUi = create<UiState>((set, get) => ({
 
 useUi.subscribe((s) => {
   try {
-    localStorage.setItem('ark.ui', JSON.stringify({ brandId: s.brandId, projectId: s.projectId, selectedScriptId: s.selectedScriptId }));
+    localStorage.setItem('ark.ui', JSON.stringify({ mode: s.mode, brandId: s.brandId, projectId: s.projectId, selectedScriptId: s.selectedScriptId }));
   } catch {
     /* ignore */
   }

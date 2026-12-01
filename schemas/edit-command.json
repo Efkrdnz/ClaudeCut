@@ -164,6 +164,36 @@
     },
     "target_object": {
       "type": "string"
+    },
+    "operation": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "effects",
+            "cleanup"
+          ]
+        },
+        "silences": {
+          "type": "boolean"
+        },
+        "fillers": {
+          "type": "boolean"
+        },
+        "speech_only": {
+          "type": "boolean"
+        },
+        "max_pause": {
+          "type": "number"
+        },
+        "captions": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "type"
+      ]
     }
   },
   "required": [

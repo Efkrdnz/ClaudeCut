@@ -165,6 +165,34 @@ Connect HeyGen in **Add Connection** (or set `HEYGEN_API_KEY` in `.env`). In the
 
 **Testing without real accounts:** run `npx tsx scripts/fake-platforms.ts`, then start the app with `ARK_PLATFORM_BASE=http://127.0.0.1:5299 ARK_DEV_PLAIN_SECRETS=1`.
 
+## Editor mode: just edit a video
+
+The **Editor / Studio** switch in the top bar sets the mode. Editor is the default for new installs.
+
+- **Editor** shows only the video editor, full window.
+- **Studio** brings back the whole reel workflow: swipe, scripts, filming, HeyGen and publishing.
+
+**To edit a video:**
+1. **Start the edit.** Press **New edit from video**, or drop a video file on the list. ARK imports it and picks the format from the video's shape: 16:9, 9:16 or 1:1. It puts the video on the timeline with picture (V1) and sound (A1) linked.
+2. **Clean it up.** Press **Clean up**, or just type a request, e.g. "remove the silences and the ums", "only keep the talking and add captions", or "make it snappy".
+   - A card shows the result before anything changes (e.g. `0:12.0 → 0:07.5 · 4 cuts · 2 pauses, 2 fillers`).
+   - You can toggle **Cut dead air**, **Cut um / uh**, **Only keep talking** and **Add captions**, and set how long a pause may be before it's cut.
+   - **Preview** shows the cut on the timeline so you can play it first.
+   - **Apply** commits it as one undo step and logs it in Claude's decisions.
+3. **Add effects** by typing them, as in the AI edit commands below.
+4. **Export.**
+
+How it works:
+- **Dead air** is found from the audio waveform, so gameplay with sound is kept and only real quiet is cut.
+- **Fillers, speech-only and captions** need a transcript (whisper.cpp or a Gemini key). Without one, those options are greyed out.
+- The cutting itself is pure code: `src/shared/cleanup.ts`, tested in `tests/cleanup.test.ts`.
+  - It splits the linked V1/A1 pair into pieces.
+  - It ripples everything else (effects, B-roll, music, markers) by the removed time.
+  - It rebuilds the captions on the new timing.
+
+![Editor mode](docs/screenshots/editor-mode-new.png)
+![Clean-up preview](docs/screenshots/editor-cleanup-preview.png)
+
 ## AI edit commands (phase A of `docs/AI_EDIT_PLAN.md`)
 
 In any timeline, type into **Ask ARK to edit…**. For example:

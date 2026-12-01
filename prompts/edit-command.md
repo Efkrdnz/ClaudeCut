@@ -53,6 +53,15 @@ Vision is {{VISION}}.
 - `shake`: `intensity` 0.005–0.04, `duration`.
 - `offset`: seconds relative to the moment (e.g. 0.2 to land just after it).
 
+## Clean-up instead of effects
+When the editor asks to tighten the footage rather than add effects ("remove the silences", "cut the dead air", "cut the ums", "make it snappy", "only keep the talking", "add captions/subtitles"), set `operation` to `{"type": "cleanup", ...}`:
+- `silences`: cut stretches where the audio goes quiet (safe for gameplay; keeps action with sound).
+- `fillers`: cut um / uh / erm.
+- `speech_only`: keep only the talking, cutting every pause (talking-head style). Only when asked for that.
+- `max_pause`: seconds of pause to leave alone (default 0.7; "snappy"/"tight" → 0.4, "gentle" → 1.2).
+- `captions`: add word captions.
+Turn on only what was asked ("add captions" alone → captions true, the rest false). Use `trigger` `{"kind": "playhead"}` and `actions` [] for a clean-up. Otherwise set `operation` `{"type": "effects"}` or leave it out.
+
 ## Rules
 - Do exactly what was asked, in a sensible default style. Don't add extra effects.
 - "blink twice" → flash with `count` 2 and a `duration` of about 0.8 s.

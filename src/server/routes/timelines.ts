@@ -4,10 +4,11 @@ import { z } from 'zod';
 import { db } from '../db';
 import { startJob } from '../jobs';
 import { autoCut } from '../autocut';
-import { runCommand, timelineWords } from '../commands';
+import { runCommand, cleanupSources, timelineWords } from '../commands';
 import { exportTimeline } from '../render/export';
 import { mediaUrl } from '../swipe/repo';
-import { edlDuration, emptyEdl, EdlSchema, normaliseEdl } from '../../shared/edl';
+import { edlDuration, emptyEdl, EdlSchema, newId, normaliseEdl } from '../../shared/edl';
+import { rowToAsset } from './assets';
 import type { ExportRow } from '../../shared/types';
 
 const rowToExport = (r: any): ExportRow => ({
@@ -65,6 +66,33 @@ export async function timelineRoutes(app: FastifyInstance) {
     return { id };
   });
 
+  // New edit from an imported video: format from its shape, V1 picture + A1 sound linked, ready to cut.
+  app.post('/api/timelines/from-asset', (req, reply) => {
+    const b = z.object({ project_id: z.string(), asset_id: z.string(), name: z.string().max(160).optional() }).parse(req.body);
+    const row = db.prepare('SELECT * FROM assets WHERE id=?').get(b.asset_id) as any;
+    if (!row) return reply.code(404).send({ error: 'Video not found' });
+    const a = rowToAsset(row);
+    if (!a.duration || !a.width) return reply.code(400).send({ error: 'That file has no readable video (is it a video file?).' });
+    const r = a.width / (a.height || 1);
+    const [width, height] = r > 1.2 ? [1920, 1080] : r < 0.85 ? [1080, 1920] : r < 1.05 ? [1080, 1080] : [1920, 1080];
+    const link = newId();
+    const clips = [
+      { id: newId(), lane: 'V1', start: 0, duration: a.duration, src: a.url, in: 0, muted: true, linkId: link, name: a.name },
+      ...(a.hasAudio ? [{ id: newId(), lane: 'A1', start: 0, duration: a.duration, src: a.url, in: 0, linkId: link, name: `${a.name} audio` }] : []),
+    ];
+    const edl = normaliseEdl({ ...emptyEdl(), width, height, clips });
+    const id = nanoid(10);
+    db.prepare('INSERT INTO timelines (id,project_id,session_id,name,edl_json,duration,rec) VALUES (?,?,?,?,?,?,0)').run(
+      id,
+      b.project_id,
+      null,
+      b.name?.trim() || a.name,
+      JSON.stringify(edl),
+      edlDuration(edl),
+    );
+    return { id, width, height };
+  });
+
   app.delete<{ Params: { id: string } }>('/api/timelines/:id', (req) => {
     db.prepare('DELETE FROM timelines WHERE id=?').run(req.params.id);
     return { ok: true };
@@ -90,6 +118,12 @@ export async function commandRoutes(app: FastifyInstance) {
       .parse(req.body);
     const edl = normaliseEdl(b.edl);
     return { job: startJob('edit-command', (ctx) => runCommand({ command: b.command, edl, playhead: b.playhead, selection: b.selection }, ctx)) };
+  });
+  // Clean-up without Claude: words + waveform of the main video
+  app.post('/api/timelines/cleanup-sources', (req) => {
+    const b = z.object({ edl: z.unknown(), words: z.boolean().default(true) }).parse(req.body);
+    const edl = normaliseEdl(b.edl);
+    return { job: startJob('cleanup', (ctx) => cleanupSources(edl, b.words, ctx)) };
   });
   // Re-resolve moments for an existing plan (e.g. after dropping more markers)
   app.post('/api/timelines/words', async (req) => {

@@ -145,6 +145,8 @@ Each slice is committed and pushed separately, and comes with screenshots. I sto
 - Per-brand OAuth connections, plus caption, hashtags and a cover-frame picker.
 - Schedule or **Publish now**, always behind a confirmation dialog, with a post log.
 
+**Editor mode (done).** An Editor / Studio switch, "New edit from video" (import or drop, format from the video's shape), and talk-to-cut clean-up (dead air, fillers, speech-only, captions), previewed and applied as one undo step.
+
 **Slice 8 — Extras.** Thumbnail and Templates, Viral Studio ranking, Whiteboard, and the Intake folder watcher.
 
 ---
