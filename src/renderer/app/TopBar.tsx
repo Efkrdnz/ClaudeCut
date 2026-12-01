@@ -1,6 +1,6 @@
 import * as DM from '@radix-ui/react-dropdown-menu';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ChevronDown, Clapperboard, Folder, Plug, Plus } from 'lucide-react';
+import { ChevronDown, Clapperboard, Folder, Plus, Settings } from 'lucide-react';
 import type { Brand, Project } from '@shared/types';
 import { api } from '../lib/api';
 import { useUi } from '../lib/store';
@@ -67,10 +67,10 @@ function ConnectionsButton() {
     <>
       <button
         onClick={() => setOpen(true)}
-        title="Gemini, vision pack, HeyGen and other connections"
+        title="Claude, Gemini, AI vision pack, HeyGen, storage"
         className="flex h-9 items-center gap-2 rounded-[8px] border border-line bg-panel px-3 text-[13px] font-medium hover:bg-raised"
       >
-        <Plug size={14} className="text-ink-2" /> Connections
+        <Settings size={14} className="text-ink-2" /> Settings
       </button>
       <AddConnectionDialog open={open} onOpenChange={setOpen} brand={null} />
     </>

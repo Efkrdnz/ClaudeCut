@@ -85,6 +85,13 @@ export function VisionPackCard() {
         </div>
       </div>
       {p?.errors?.length && installed && (p.installed === 'full' || !p.backend) ? <p className="mt-1.5 text-[11px] text-ink-3">{p.errors.join(' · ')}</p> : null}
+      {v && (
+        <p className={cx('mt-1.5 flex items-center gap-1 text-[11px]', v.free != null && v.free < 7e9 ? 'text-rec' : 'text-ink-3')} data-testid="pack-target">
+          <HardDrive size={11} /> Installs to <span className="font-mono">{v.dir}</span>
+          {v.free != null && ` · ${fmtBytes(v.free)} free on ${v.drive}`}
+          {v.free != null && v.free < 7e9 && ' (the GPU pack needs about 7 GB while installing)'}
+        </p>
+      )}
       {running && job ? <JobProgress job={job} /> : null}
       {job?.status === 'error' && <p className="mt-1.5 rounded-[6px] bg-rec/10 px-2 py-1 text-rec">{job.error}</p>}
       {msg && !running && <p className="mt-1.5 rounded-[6px] bg-payoff/10 px-2 py-1 text-payoff">{msg}</p>}
@@ -138,7 +145,7 @@ export function StorageCard() {
         <div className="flex-1">
           <div className="text-[13px] font-semibold text-ink">Storage {d ? `· ${fmtBytes(d.total)}` : ''}</div>
           <div className="truncate text-[11px] text-ink-3" title={d?.dataDir}>
-            {d?.dataDir ?? 'Measuring…'}
+            {d ? `${d.dataDir}${d.free != null ? ` · ${fmtBytes(d.free)} free` : ''}` : 'Measuring…'}
           </div>
         </div>
         {d && window.ark?.openFolder && (

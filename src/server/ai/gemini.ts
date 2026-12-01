@@ -5,12 +5,21 @@
 import { GoogleGenAI, createPartFromUri, createUserContent, FileState } from '@google/genai';
 import { config } from '../config';
 import { recordUsage } from './usage';
+import { getSecret } from '../secrets';
 
 let client: GoogleGenAI | null = null;
+let clientKey = '';
+/** The Gemini key: .env first, then the one saved in the app (encrypted). */
+export const geminiKey = () => getSecret('GEMINI_API_KEY') || config.gemini.key;
 /** One client for the app. v1beta: model aliases like gemini-flash-latest, file uploads and JSON schemas all live there. */
 export function ai() {
-  if (!config.gemini.key) throw new Error('GEMINI_API_KEY is not set');
-  return (client ??= new GoogleGenAI({ apiKey: config.gemini.key, apiVersion: 'v1beta' }));
+  const key = geminiKey();
+  if (!key) throw new Error('No Gemini API key: add one in Connections → AI connections');
+  if (!client || clientKey !== key) {
+    client = new GoogleGenAI({ apiKey: key, apiVersion: 'v1beta' });
+    clientKey = key;
+  }
+  return client;
 }
 
 let resolved: string | null = null;
@@ -57,7 +66,7 @@ export async function generate(req: Omit<Parameters<ReturnType<typeof ai>['model
   }
 }
 
-export const geminiAvailable = () => !!config.gemini.key;
+export const geminiAvailable = () => !!geminiKey();
 
 export interface UploadedVideo {
   uri: string;

@@ -91,7 +91,7 @@ async function sideCacheFiles(): Promise<string[]> {
   return out;
 }
 
-export async function storageReport(): Promise<{ dataDir: string; total: number; items: StorageItem[] }> {
+export async function storageReport(): Promise<{ dataDir: string; total: number; free: number | null; items: StorageItem[] }> {
   const media = await dirSize(config.mediaDir);
   const exportsB = await dirSize(path.join(config.mediaDir, 'exports'));
   const cacheDirs = await Promise.all(caches().map(dirSize));
@@ -112,7 +112,14 @@ export async function storageReport(): Promise<{ dataDir: string; total: number;
   ];
   if (uvB > 0) items.push({ id: 'uv-cache', label: 'Old download cache (uv)', detail: 'Left by earlier vision-pack installs; only a cache', path: uv.cache, bytes: uvB, cleanable: true });
   const total = items.filter((i) => i.id !== 'uv-cache').reduce((a, b) => a + b.bytes, 0) + (await dirSize(config.dbPath));
-  return { dataDir: config.dataDir, total, items };
+  let free: number | null = null;
+  try {
+    const st = await fs.promises.statfs(config.dataDir);
+    free = Number(st.bavail) * Number(st.bsize);
+  } catch {
+    free = null;
+  }
+  return { dataDir: config.dataDir, total, free, items };
 }
 
 /** Delete something cleanable. Returns bytes freed. */

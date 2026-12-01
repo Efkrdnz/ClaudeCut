@@ -16,6 +16,7 @@ import { assetRoutes } from './routes/assets';
 import { heygenRoutes } from './routes/heygen';
 import { deliverRoutes } from './routes/deliver';
 import { visionRoutes } from './routes/vision';
+import { aiRoutes } from './routes/ai';
 import { ensureSfx } from './media/sfx';
 import { ensureFfmpeg } from './media/ffmpeg';
 
@@ -54,6 +55,7 @@ export async function buildServer(opts: { rendererDir?: string } = {}) {
   await app.register(heygenRoutes);
   await app.register(deliverRoutes);
   await app.register(visionRoutes);
+  await app.register(aiRoutes);
   // ffmpeg first (downloads once if npm skipped it), then the built-in sound effects.
   ensureFfmpeg()
     .then(() => ensureSfx())

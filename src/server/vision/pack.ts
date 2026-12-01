@@ -59,6 +59,19 @@ export const forgetPackInfo = () => {
   infoCache = null;
 };
 
+/** Free bytes on the drive holding p (null if unknown). */
+export async function freeSpace(p: string): Promise<number | null> {
+  let d = p;
+  while (!fs.existsSync(d) && path.dirname(d) !== d) d = path.dirname(d);
+  try {
+    const s = await fs.promises.statfs(d);
+    return Number(s.bavail) * Number(s.bsize);
+  } catch {
+    return null;
+  }
+}
+export const driveOf = (p: string) => (WIN ? path.parse(path.resolve(p)).root.replace(/\\$/, '') : path.parse(path.resolve(p)).root) || p;
+
 const GB = (b: number) => (b >= 1e9 ? `${(b / 1e9).toFixed(2)} GB` : `${Math.round(b / 1e6)} MB`);
 
 // ── install ──────────────────────────────────────────────────────────────────
@@ -105,7 +118,15 @@ export async function installPack(tier: 'lite' | 'full', ctx: JobCtx) {
   // Keep everything uv downloads inside the pack folder (so Remove / uninstall frees it), and drop uv's
   // download cache afterwards: the environment keeps its own copy of what it needs.
   const uvCache = path.join(packDir, 'uv-cache');
-  const uvEnv = { UV_CACHE_DIR: uvCache, UV_PYTHON_INSTALL_DIR: path.join(packDir, 'python'), UV_LINK_MODE: 'copy' };
+  // Temp files too: nothing big may land on the system drive when the data folder lives elsewhere.
+  const tmp = path.join(packDir, 'tmp');
+  fs.mkdirSync(tmp, { recursive: true });
+  const uvEnv = { UV_CACHE_DIR: uvCache, UV_PYTHON_INSTALL_DIR: path.join(packDir, 'python'), UV_LINK_MODE: 'copy', TMP: tmp, TEMP: tmp, TMPDIR: tmp };
+  // Enough room? (peak use is the download + the unpacked environment)
+  const need = tier === 'full' ? 7e9 : 0.6e9;
+  const free = await freeSpace(packDir);
+  if (free != null && free < need)
+    throw new Error(`Not enough space on ${driveOf(packDir)}: ${GB(free)} free, the ${tier === 'full' ? 'GPU' : 'Lite'} pack needs about ${GB(need)} while installing. Free some space, or move ARK’s data to another drive (see the README: ARK_DATA_DIR).`);
   const base = await dirSize(packDir);
   /**
    * One install step. While it runs, report how much has been downloaded/unpacked into the pack folder;
@@ -132,12 +153,17 @@ export async function installPack(tier: 'lite' | 'full', ctx: JobCtx) {
     }
   };
   const uv = await uvPath(ctx);
+  let r: Awaited<ReturnType<typeof installSteps>>;
   try {
-    return await installSteps(tier, ctx, uv, step, base);
+    r = await installSteps(tier, ctx, uv, step);
   } finally {
     forgetPackInfo();
     await fs.promises.rm(uvCache, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
+    await fs.promises.rm(tmp, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
   }
+  // Size once the download cache is gone
+  const bytes = await dirSize(packDir);
+  return { ...r, bytes, added: bytes - base };
 }
 
 async function installSteps(
@@ -145,10 +171,11 @@ async function installSteps(
   ctx: JobCtx,
   uv: string,
   step: (label: string, p: number, to: number, expectMB: number, cmd: string, args: string[], env?: Record<string, string>) => Promise<void>,
-  base: number,
 ) {
   const venv = path.join(packDir, 'venv');
-  if (!fs.existsSync(venvPython())) await step('Downloading Python 3.11', 0.05, 0.12, 60, uv, ['venv', venv, '--python', '3.11']);
+  // (Re)create the environment unless it's there and runs: a half-made or moved one is replaced.
+  const healthy = fs.existsSync(venvPython()) && (await run(venvPython(), ['-c', 'import sys; print(sys.version)'], { timeoutMs: 60_000 }).catch(() => ({ code: 1 }))).code === 0;
+  if (!healthy) await step('Downloading Python 3.11', 0.05, 0.12, 60, uv, ['venv', venv, '--python', '3.11', '--clear']);
   const py = venvPython();
   await step('Installing OpenCV', 0.12, tier === 'full' ? 0.2 : 0.9, 280, uv, ['pip', 'install', '--python', py, '-r', reqFile('lite')]);
   if (tier === 'full') {
@@ -181,10 +208,9 @@ async function installSteps(
   fs.writeFileSync(path.join(packDir, 'tier.txt'), tier);
   ctx.step('Checking that it works', 0.97);
   const info = await packInfo(true);
-  const bytes = await dirSize(packDir);
   if (!info.opencv) throw new Error(`Installed, but the pack doesn’t start: ${info.errors.join('; ')}`);
-  if (tier === 'full' && !info.sam2) return { info, bytes, added: bytes - base, warning: `SAM 2 isn’t usable (${info.errors.join('; ') || 'no CUDA GPU'}); the Lite tracker will be used.` };
-  return { info, bytes, added: bytes - base };
+  if (tier === 'full' && !info.sam2) return { info, warning: `SAM 2 isn’t usable (${info.errors.join('; ') || 'no CUDA GPU'}); the Lite tracker will be used.` };
+  return { info, warning: undefined as string | undefined };
 }
 
 // ── run ──────────────────────────────────────────────────────────────────────

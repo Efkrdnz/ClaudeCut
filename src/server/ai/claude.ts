@@ -38,16 +38,34 @@ export function resolveClaudeCli(): { cmd: string; pre: string[] } | null {
   const p = config.claude.cliPath;
   try {
     if (process.platform === 'win32') {
-      const hits = path.isAbsolute(p)
-        ? [p]
-        : execFileSync('where', [p], { encoding: 'utf8' }).split(/\r?\n/).filter(Boolean);
+      let hits: string[] = [];
+      if (path.isAbsolute(p)) hits = [p];
+      else {
+        try {
+          hits = execFileSync('where', [p], { encoding: 'utf8', windowsHide: true }).split(/\r?\n/).filter(Boolean);
+        } catch {
+          hits = [];
+        }
+        // Default install places, for when the app started before PATH was updated
+        const home = process.env.USERPROFILE ?? '';
+        const appdata = process.env.APPDATA ?? '';
+        const local = process.env.LOCALAPPDATA ?? '';
+        for (const c of [
+          path.join(home, '.local', 'bin', 'claude.exe'),
+          path.join(local, 'Programs', 'claude', 'claude.exe'),
+          path.join(local, 'AnthropicClaude', 'claude.exe'),
+          path.join(appdata, 'npm', 'claude.cmd'),
+        ])
+          if (c && fs.existsSync(c)) hits.push(c);
+      }
       const exe = hits.find((h) => h.toLowerCase().endsWith('.exe'));
       if (exe) resolved = { cmd: exe, pre: [] };
       else {
         const cmd = hits.find((h) => h.toLowerCase().endsWith('.cmd'));
         if (cmd) {
           const cli = path.join(path.dirname(cmd), 'node_modules', '@anthropic-ai', 'claude-code', 'cli.js');
-          if (fs.existsSync(cli)) resolved = { cmd: 'node', pre: [cli] };
+          // Node itself may not be installed: Electron can run the script as Node.
+          if (fs.existsSync(cli)) resolved = { cmd: process.versions.electron ? process.execPath : 'node', pre: [cli] };
         }
       }
     } else {
@@ -59,6 +77,11 @@ export function resolveClaudeCli(): { cmd: string; pre: string[] } | null {
   }
   return resolved;
 }
+
+/** Forget the found CLI (after installing Claude Code). */
+export const recheckClaude = () => {
+  resolved = undefined;
+};
 
 export function claudeStatus(): { available: boolean; via: 'cli' | 'api' | 'none'; detail: string } {
   if (config.claude.apiKey) return { available: true, via: 'api', detail: 'ANTHROPIC_API_KEY' };
@@ -105,7 +128,8 @@ function viaCli<T>(req: ClaudeJsonRequest): Promise<T> {
     '--json-schema', JSON.stringify(req.schema),
   ];
   return new Promise((resolve, reject) => {
-    const child = spawn(cli.cmd, args, { cwd: workDir, windowsHide: true, env: process.env });
+    const env = cli.cmd === process.execPath ? { ...process.env, ELECTRON_RUN_AS_NODE: '1' } : process.env;
+    const child = spawn(cli.cmd, args, { cwd: workDir, windowsHide: true, env });
     let out = '';
     let err = '';
     const timer = setTimeout(() => {
