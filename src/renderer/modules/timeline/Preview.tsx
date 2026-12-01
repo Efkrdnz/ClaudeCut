@@ -11,7 +11,7 @@ import { captionStyle, clipWords, GRAPHIC, TITLE } from '@shared/captions';
 import { LOOKS, type LookPreset } from '@shared/audio';
 import { blinkOn, cameraAt, counterValue, floatAlpha, floatDy, popScale } from '@shared/fx';
 import { trackAt, unionBox } from '@shared/track';
-import { colorAnimated, colorAt, fadeAt, propAt, textStyleOf, transformAt, type TextStyle } from '@shared/anim';
+import { colorAnimated, colorAt, wheelsAnimated, wheelsAt, fadeAt, propAt, textStyleOf, transformAt, type TextStyle } from '@shared/anim';
 import { audioLayersAt, laneLayersAt, transLook } from '@shared/transitions';
 import { colorAffine, curvesLut, toneNeutral, isNeutral, svgMatrix, vignetteOn, vignetteRadii, type ColorAdjust, type Curves, type Vignette } from '@shared/color';
 import { bake3d, BAKE_N, parseCube, type CubeLut, type Wheels } from '@shared/lut';
@@ -222,9 +222,38 @@ export function colorFilter(a?: ColorAdjust | null, slot?: string): string {
 
 /** Curves → SVG feComponentTransfer tables (the same 256-entry LUT the export writes). */
 const curveFilters = new Map<string, string>();
-export function curvesFilter(cv?: Curves | null, wh?: Wheels | null): string {
+const toneSlots = new Map<string, { funcs: SVGElement[]; key: string }>();
+export function curvesFilter(cv?: Curves | null, wh?: Wheels | null, slot?: string): string {
   if (toneNeutral(cv, wh)) return '';
   const key = JSON.stringify([cv ?? null, wh ?? null]);
+  // Animated wheels: one filter per clip whose tables are rewritten when the values change
+  if (slot) {
+    let st = toneSlots.get(slot);
+    if (!st) {
+      colorFilter({ brightness: 0.0001 });
+      const NS = 'http://www.w3.org/2000/svg';
+      const f = document.createElementNS(NS, 'filter');
+      f.setAttribute('id', `ark-cvs-${slot}`);
+      f.setAttribute('color-interpolation-filters', 'sRGB');
+      const ct = document.createElementNS(NS, 'feComponentTransfer');
+      const funcs = (['feFuncR', 'feFuncG', 'feFuncB'] as const).map((tag) => {
+        const fn = document.createElementNS(NS, tag);
+        fn.setAttribute('type', 'table');
+        ct.appendChild(fn);
+        return fn;
+      });
+      f.appendChild(ct);
+      svgHost!.appendChild(f);
+      st = { funcs, key: '' };
+      toneSlots.set(slot, st);
+    }
+    if (st.key !== key) {
+      const lut = curvesLut(cv ?? {}, wh ?? undefined);
+      [lut.r, lut.g, lut.b].forEach((vals, i) => st!.funcs[i].setAttribute('tableValues', vals.join(' ')));
+      st.key = key;
+    }
+    return `url(#ark-cvs-${slot})`;
+  }
   let id = curveFilters.get(key);
   if (!id) {
     colorFilter({ brightness: 0.0001 });
@@ -278,7 +307,7 @@ function filterFor(c: Clip, t: number) {
   const parts: string[] = [];
   const cf = colorAnimated(c) ? colorFilter(colorAt(c, Math.max(0, Math.min(c.duration, t - c.start))), c.id) : colorFilter(c.color);
   if (cf) parts.push(cf);
-  const cv = curvesFilter(c.curves, c.wheels);
+  const cv = wheelsAnimated(c) ? curvesFilter(c.curves, wheelsAt(c, Math.max(0, Math.min(c.duration, t - c.start))), c.id) : curvesFilter(c.curves, c.wheels);
   if (cv) parts.push(cv);
   if (c.correction && c.correction.exposure !== 1) parts.push(`brightness(${c.correction.exposure.toFixed(3)})`);
   const look = c.look ? LOOKS[c.look as LookPreset]?.css : '';
@@ -450,7 +479,7 @@ export function render(out: CanvasRenderingContext2D, e: Edl, t: number, playing
   if (!hidden.has('X1')) {
     for (const c of e.clips) {
       if (c.lane !== 'X1' || c.fx?.type !== 'adjust' || t < c.start || t >= clipEnd(c)) continue;
-      const cf = [colorAnimated(c) ? colorFilter(colorAt(c, t - c.start), c.id) : colorFilter(c.fx.color), curvesFilter(c.fx.curves, c.fx.wheels)].filter(Boolean).join(' ');
+      const cf = [colorAnimated(c) ? colorFilter(colorAt(c, t - c.start), c.id) : colorFilter(c.fx.color), wheelsAnimated(c) ? curvesFilter(c.fx.curves, wheelsAt(c, t - c.start), c.id) : curvesFilter(c.fx.curves, c.fx.wheels)].filter(Boolean).join(' ');
       const g3 = gradeOf(c);
       const lut3 = needs3d(g3) ? lut3dFor(g3) : null;
       if (!cf && !vignetteOn(c.fx.vignette) && !lut3) continue;
@@ -696,10 +725,15 @@ export function stopAllMedia() {
   for (const a of audios.values()) a.pause();
 }
 
+let previewEl: HTMLCanvasElement | null = null;
+/** The live preview canvas (for scopes). */
+export const getPreviewCanvas = () => previewEl;
+
 /** Canvas + playback clock. */
 export function Preview() {
   const canvas = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
+    previewEl = canvas.current;
     const g = canvas.current!.getContext('2d')!;
     let raf = 0;
     let lastNow = performance.now();

@@ -9,10 +9,25 @@
  */
 import type { Clip } from './edl';
 import { COLOR_INFO, COLOR_KEYS, type ColorAdjust, type ColorKey } from './color';
+import { WHEEL_LABEL, WHEELS, type Wheel, type WheelId, type Wheels } from './lut';
 
-export const PROPS = ['x', 'y', 'scale', 'rotation', 'opacity', 'volume', ...COLOR_KEYS] as const;
+/** Colour-wheel properties: <wheel>_<x|y|l> (puck position and luminance). */
+export const WHEEL_KEYS = ['lift_x', 'lift_y', 'lift_l', 'gamma_x', 'gamma_y', 'gamma_l', 'gain_x', 'gain_y', 'gain_l'] as const;
+export type WheelKey = (typeof WHEEL_KEYS)[number];
+export const wheelKeys = (w: WheelId) => [`${w}_x`, `${w}_y`, `${w}_l`] as WheelKey[];
+
+export const PROPS = ['x', 'y', 'scale', 'rotation', 'opacity', 'volume', ...COLOR_KEYS, ...WHEEL_KEYS] as const;
 export type Prop = (typeof PROPS)[number];
 export const isColorProp = (p: Prop): p is ColorKey => (COLOR_KEYS as readonly string[]).includes(p);
+export const isWheelProp = (p: Prop): p is WheelKey => (WHEEL_KEYS as readonly string[]).includes(p);
+const wheelsBase = (c: Clip): Wheels => (c.fx?.type === 'adjust' ? c.fx.wheels : c.wheels) ?? {};
+function withWheel(c: Clip, p: WheelKey, v: number | undefined): Clip {
+  const [w, k] = p.split('_') as [WheelId, 'x' | 'y' | 'l'];
+  const cur: Wheel = { x: 0, y: 0, l: 0, ...(wheelsBase(c)[w] ?? {}) };
+  const next: Wheels = { ...wheelsBase(c), [w]: { ...cur, [k]: v ?? 0 } };
+  if (c.fx?.type === 'adjust') return { ...c, fx: { ...c.fx, wheels: next } };
+  return { ...c, wheels: next };
+}
 const colorBase = (c: Clip): ColorAdjust => (c.fx?.type === 'adjust' ? c.fx.color : c.color) ?? {};
 /** Write a colour base value where it lives (the clip's colour, or the adjustment layer's). */
 function withColor(c: Clip, p: ColorKey, v: number | undefined): Clip {
@@ -21,7 +36,7 @@ function withColor(c: Clip, p: ColorKey, v: number | undefined): Clip {
   if (c.fx?.type === 'adjust') return { ...c, fx: { ...c.fx, color: next } };
   return { ...c, color: Object.keys(next).length ? next : undefined };
 }
-const withBase = (c: Clip, p: Prop, v: number): Clip => (isColorProp(p) ? withColor(c, p, v) : { ...c, tf: { ...(c.tf ?? {}), [p]: v } });
+const withBase = (c: Clip, p: Prop, v: number): Clip => (isColorProp(p) ? withColor(c, p, v) : isWheelProp(p) ? withWheel(c, p, v) : { ...c, tf: { ...(c.tf ?? {}), [p]: v } });
 export type Ease = 'linear' | 'ease' | 'hold';
 export interface Keyframe {
   t: number; // seconds from the clip start
@@ -30,7 +45,8 @@ export interface Keyframe {
 }
 
 const colorRec = <T,>(f: (k: ColorKey) => T) => Object.fromEntries(COLOR_KEYS.map((k) => [k, f(k)])) as Record<ColorKey, T>;
-export const DEFAULTS: Record<Prop, number> = { x: 0, y: 0, scale: 1, rotation: 0, opacity: 1, volume: 0, ...colorRec(() => 0) };
+const wheelRec = <T,>(f: (k: WheelKey) => T) => Object.fromEntries(WHEEL_KEYS.map((k) => [k, f(k)])) as Record<WheelKey, T>;
+export const DEFAULTS: Record<Prop, number> = { x: 0, y: 0, scale: 1, rotation: 0, opacity: 1, volume: 0, ...colorRec(() => 0), ...wheelRec(() => 0) };
 export const LIMITS: Record<Prop, [number, number]> = {
   x: [-2, 2],
   y: [-2, 2],
@@ -39,8 +55,18 @@ export const LIMITS: Record<Prop, [number, number]> = {
   opacity: [0, 1],
   volume: [-60, 12],
   ...colorRec((k) => [COLOR_INFO[k].min, COLOR_INFO[k].max] as [number, number]),
+  ...wheelRec(() => [-1, 1] as [number, number]),
 };
-export const LABELS: Record<Prop, string> = { x: 'Position X', y: 'Position Y', scale: 'Scale', rotation: 'Rotation', opacity: 'Opacity', volume: 'Volume', ...colorRec((k) => COLOR_INFO[k].label) };
+export const LABELS: Record<Prop, string> = {
+  x: 'Position X',
+  y: 'Position Y',
+  scale: 'Scale',
+  rotation: 'Rotation',
+  opacity: 'Opacity',
+  volume: 'Volume',
+  ...colorRec((k) => COLOR_INFO[k].label),
+  ...wheelRec((k) => `${WHEEL_LABEL[k.split('_')[0] as WheelId]} ${k.endsWith('_l') ? 'brightness' : 'colour'}`),
+};
 
 const clampP = (p: Prop, v: number) => Math.max(LIMITS[p][0], Math.min(LIMITS[p][1], v));
 const EPS = 1 / 60;
@@ -66,7 +92,25 @@ export function kfAt(kfs: Keyframe[], rel: number): number {
 
 export const keyframes = (c: Clip, p: Prop): Keyframe[] => (c.kf?.[p] ?? []) as Keyframe[];
 export const animated = (c: Clip, p: Prop) => keyframes(c, p).length > 0;
-export const baseValue = (c: Clip, p: Prop) => (isColorProp(p) ? (colorBase(c)[p] ?? 0) : (c.tf?.[p] ?? DEFAULTS[p])) as number;
+export function baseValue(c: Clip, p: Prop): number {
+  if (isColorProp(p)) return colorBase(c)[p] ?? 0;
+  if (isWheelProp(p)) {
+    const [w, k] = p.split('_') as [WheelId, 'x' | 'y' | 'l'];
+    return wheelsBase(c)[w]?.[k] ?? 0;
+  }
+  return (c.tf?.[p as keyof NonNullable<Clip['tf']>] ?? DEFAULTS[p]) as number;
+}
+
+/** The colour wheels at clip-relative time (keyframes over the base wheels). */
+export function wheelsAt(c: Clip, rel: number): Wheels {
+  const out: Wheels = {};
+  for (const w of WHEELS) {
+    const [x, y, l] = wheelKeys(w).map((k) => propAt(c, k, rel));
+    if (x || y || l) out[w] = { x, y, l };
+  }
+  return out;
+}
+export const wheelsAnimated = (c: Clip) => WHEEL_KEYS.some((k) => animated(c, k));
 
 /** All colour values at clip-relative time (keyframes over the base colour). */
 export function colorAt(c: Clip, rel: number): ColorAdjust {
@@ -157,6 +201,7 @@ export function resetProps(c: Clip, props: readonly Prop[]): Clip {
     delete kf[p];
     delete tf[p];
     if (isColorProp(p)) out = withColor(out, p, undefined);
+    if (isWheelProp(p)) out = withWheel(out, p, undefined);
   }
   return { ...out, kf, tf };
 }

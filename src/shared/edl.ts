@@ -41,6 +41,16 @@ const PropNums = {
   temperature: Num,
   tint: Num,
   fade: Num,
+  // colour wheels (keyframeable)
+  lift_x: Num,
+  lift_y: Num,
+  lift_l: Num,
+  gamma_x: Num,
+  gamma_y: Num,
+  gamma_l: Num,
+  gain_x: Num,
+  gain_y: Num,
+  gain_l: Num,
 };
 
 export const WordSchema = z.object({ w: z.string(), start: Num, end: Num }); // timeline seconds, relative to the clip start

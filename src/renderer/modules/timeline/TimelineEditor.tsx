@@ -24,7 +24,9 @@ import {
   Trash2,
   TextCursorInput,
   SlidersHorizontal,
+  Activity,
 } from 'lucide-react';
+import { ScopesPanel } from './Scopes';
 import { useUi } from '../../lib/store';
 import { keyframeAt, TEXT_DEFAULT, toggleKeyframe, type Prop } from '@shared/anim';
 import { addClips, clipEnd, deleteClips, edlDuration, newId, normaliseEdl, splitAt, type Clip, type Edl } from '@shared/edl';
@@ -147,6 +149,7 @@ export function TimelineEditor({ timelineId }: { timelineId: string }) {
   const autocut = useJob(acJob, [['usage']]);
   const exporting = useJob(exJob, [['timeline', timelineId]]);
   const editorMode = useUi((s) => s.mode) === 'editor';
+  const [scopes, setScopes] = useState(false);
   const [lanesH, setLanesH] = useState(() => {
     try {
       return Number(localStorage.getItem('ark.lanesH')) || 300;
@@ -302,8 +305,9 @@ export function TimelineEditor({ timelineId }: { timelineId: string }) {
         <div className="flex min-w-0 flex-1 flex-col items-center gap-1.5">
           <div className="relative min-h-0 w-full flex-1">
             <Preview />
+            {scopes && <ScopesPanel onClose={() => setScopes(false)} />}
           </div>
-          <Transport />
+          <Transport scopes={scopes} toggleScopes={() => setScopes(!scopes)} />
         </div>
         <div className="w-[330px] shrink-0">{tab === 'live' ? <LivePanel sessionId={t.session_id} /> : <SidePanel sessionId={t.session_id} tab={tab} />}</div>
       </div>
@@ -360,7 +364,7 @@ function ReportBar({ r, onClose }: { r: AutoCutReport; onClose(): void }) {
   );
 }
 
-function Transport() {
+function Transport({ scopes, toggleScopes }: { scopes: boolean; toggleScopes(): void }) {
   const playing = useEdl((s) => s.playing);
   const playhead = useEdl((s) => s.playhead);
   const live = useEdl((s) => s.live)!;
@@ -392,6 +396,9 @@ function Transport() {
       </B>
       <span className="ml-1 font-mono text-[12px] tabular-nums text-ink">{fmt(playhead)}</span>
       <span className="font-mono text-[12px] text-ink-3">/ {fmt(dur)}</span>
+      <button onClick={toggleScopes} title="Colour scopes: waveform, RGB parade, vectorscope, histogram" className={cx('ml-1 flex h-8 items-center gap-1 rounded-[7px] px-2 text-[12px]', scopes ? 'bg-raised text-gold' : 'text-ink-2 hover:bg-raised')} aria-label="Scopes">
+        <Activity size={14} /> Scopes
+      </button>
     </div>
   );
 }

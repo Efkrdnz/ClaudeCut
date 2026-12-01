@@ -9,7 +9,7 @@ import { HSL_BANDS, hslNeutral, WHEEL_LABEL, wheelRgb, WHEELS, wheelsNeutral, ty
 import { gradeOf, withGrade, type Grade } from '@shared/grade';
 import { api } from '../../lib/api';
 import { ChevronLeft, ChevronRight, Diamond, RotateCcw } from 'lucide-react';
-import { animated, FONTS, keyframeAt, keyframes, keyTimes, LABELS, propAt, resetProps, setEase, setProp, TEXT_DEFAULT, textStyleOf, toggleKeyframe, type Ease, type Prop, type TextStyle } from '@shared/anim';
+import { animated, FONTS, keyframeAt, keyframes, keyTimes, LABELS, propAt, resetProps, setEase, setProp, TEXT_DEFAULT, textStyleOf, toggleKeyframe, WHEEL_KEYS, wheelKeys, wheelsAnimated, wheelsAt, type Ease, type Prop, type TextStyle, type WheelKey } from '@shared/anim';
 import { cropOf, isCropped, pictureFit, setSpeed, updateClip, type Clip, type Edl } from '@shared/edl';
 import { startCrop, stopCrop, useCropUi } from '../../lib/fxUi';
 import { mediaSize } from './Preview';
@@ -31,6 +31,10 @@ const UNITS: Record<Prop, { min: number; max: number; step: number; show(v: numb
       return [k, { min: i.min, max: i.max, step: i.step, show: (v: number) => Math.round(v * i.scale * 10) / 10, read: (n: number) => n / i.scale, unit: i.unit }];
     }),
   ) as Record<ColorKey, { min: number; max: number; step: number; show(v: number): number; read(n: number): number; unit: string }>),
+  ...(Object.fromEntries(WHEEL_KEYS.map((k) => [k, { min: -1, max: 1, step: 0.01, show: (v: number) => Math.round(v * 100), read: (n: number) => n / 100, unit: '' }])) as Record<
+    WheelKey,
+    { min: number; max: number; step: number; show(v: number): number; read(n: number): number; unit: string }
+  >),
 };
 
 /** Edit one clip (by id) through a pure function, live (preview) or committed (one undo step). */
@@ -823,33 +827,71 @@ function WheelPad({ w, label, onLive, onCommit }: { w: Wheel; label: string; onL
 
 export function WheelsSection({ ids }: { ids: string[] }) {
   const live = useEdl((s) => s.live)!;
+  const playhead = useEdl((s) => s.playhead);
   const first = live.clips.find((c) => ids.includes(c.id));
   if (!first) return null;
-  const wh = gradeOf(first).wheels ?? {};
-  const set = (k: WheelId, w: Wheel) => (g: Grade) => ({ wheels: { ...(g.wheels ?? {}), [k]: w } });
+  const relOf = (c: Clip) => Math.max(0, Math.min(c.duration, playhead - c.start));
+  const inside = playhead >= first.start - 1e-3 && playhead <= first.start + first.duration + 1e-3;
+  const rel = relOf(first);
+  const wh = wheelsAt(first, rel);
+  const anyOn = !wheelsNeutral(gradeOf(first).wheels) || wheelsAnimated(first);
+  // set all three values of a wheel on every selected clip (a keyframe at the playhead when animated)
+  const setW = (k: WheelId, w: Wheel) => (e: Edl) => ({
+    ...e,
+    clips: e.clips.map((c) => (ids.includes(c.id) ? wheelKeys(k).reduce((acc, p, i) => setProp(acc, p, relOf(c), [w.x, w.y, w.l][i]), c) : c)),
+  });
   return (
     <Section
-      title={`Colour wheels${wheelsNeutral(wh) ? '' : ' · on'}`}
+      title={`Colour wheels${anyOn ? ' · on' : ''}${wheelsAnimated(first) ? ' · animated' : ''}`}
       right={
-        !wheelsNeutral(wh) ? (
-          <button onClick={() => apply(gradeEdit(ids, () => ({ wheels: undefined })), 'Reset wheels')} className="flex items-center gap-1 text-[11px] text-ink-3 hover:text-ink">
+        anyOn ? (
+          <button onClick={() => apply((e) => ({ ...e, clips: e.clips.map((c) => (ids.includes(c.id) ? withGrade(resetProps(c, WHEEL_KEYS), { wheels: undefined }) : c)) }), 'Reset wheels')} className="flex items-center gap-1 text-[11px] text-ink-3 hover:text-ink">
             <RotateCcw size={11} /> Reset
           </button>
         ) : undefined
       }
     >
       <div className="flex justify-between">
-        {WHEELS.map((k) => (
-          <WheelPad
-            key={k}
-            label={WHEEL_LABEL[k]}
-            w={wh[k] ?? { x: 0, y: 0, l: 0 }}
-            onLive={(w) => preview(gradeEdit(ids, set(k, w)))}
-            onCommit={(w) => apply(gradeEdit(ids, set(k, w)), `${WHEEL_LABEL[k]} wheel`)}
-          />
-        ))}
+        {WHEELS.map((k) => {
+          const keys = wheelKeys(k);
+          const onKey = keys.some((p) => keyframeAt(first, p, rel));
+          const anim = keys.some((p) => animated(first, p));
+          const times = [...new Set(keys.flatMap((p) => keyframes(first, p).map((x) => first.start + x.t)))].sort((a, b) => a - b);
+          const prev = [...times].reverse().find((x) => x < playhead - 1e-3);
+          const next = times.find((x) => x > playhead + 1e-3);
+          const jump = (t?: number) => t != null && (setPlaying(false), setPlayhead(t));
+          return (
+            <div key={k} className="flex flex-col items-center gap-0.5">
+              <WheelPad label={WHEEL_LABEL[k]} w={wh[k] ?? { x: 0, y: 0, l: 0 }} onLive={(w) => preview(setW(k, w))} onCommit={(w) => apply(setW(k, w), `${WHEEL_LABEL[k]} wheel${anim ? ' keyframe' : ''}`)} />
+              {ids.length === 1 && (
+                <span className="flex items-center">
+                  <button onClick={() => jump(prev)} disabled={prev == null} className="text-ink-3 hover:text-ink disabled:opacity-20" title="Previous keyframe">
+                    <ChevronLeft size={13} />
+                  </button>
+                  <button
+                    disabled={!inside}
+                    onClick={() =>
+                      apply(
+                        (e) => ({ ...e, clips: e.clips.map((c) => (c.id === first.id ? keys.reduce((acc, p) => (!!keyframeAt(acc, p, rel) === onKey ? toggleKeyframe(acc, p, rel) : acc), c) : c)) }),
+                        onKey ? 'Remove wheel keyframe' : 'Add wheel keyframe',
+                      )
+                    }
+                    className={cx('grid h-5 w-5 place-items-center rounded', onKey ? 'text-gold' : anim ? 'text-gold/60 hover:text-gold' : 'text-ink-3 hover:text-ink', !inside && 'opacity-30')}
+                    title={onKey ? 'Remove the keyframe here' : 'Keyframe this wheel here (then move the playhead and drag again to animate)'}
+                    aria-label={`${WHEEL_LABEL[k]} keyframe`}
+                  >
+                    <Diamond size={12} fill={onKey ? 'currentColor' : 'none'} />
+                  </button>
+                  <button onClick={() => jump(next)} disabled={next == null} className="text-ink-3 hover:text-ink disabled:opacity-20" title="Next keyframe">
+                    <ChevronRight size={13} />
+                  </button>
+                </span>
+              )}
+            </div>
+          );
+        })}
       </div>
-      <p className="text-[10px] text-ink-3">Shadows (lift), midtones (gamma) and highlights (gain): drag a dot towards a colour to tint that range.</p>
+      <p className="text-[10px] text-ink-3">Shadows (lift), midtones (gamma) and highlights (gain): drag a dot towards a colour to tint that range. ◆ keyframes a wheel, so the grade can change over a shot.</p>
     </Section>
   );
 }

@@ -13,7 +13,7 @@ import { clipEnd, cropOf, edlDuration, isCropped, normaliseEdl, pictureFit, spd,
 import { correctionToFfmpeg, LOOKS, type LookPreset } from '../../shared/audio';
 import { blinkRanges, POP_EXPR, type Fx } from '../../shared/fx';
 import { trackExpr, unionBox, type Track } from '../../shared/track';
-import { animated, baseValue, colorAnimated, colorAt, hasTransform, propExpr } from '../../shared/anim';
+import { animated, baseValue, colorAnimated, colorAt, hasTransform, propExpr, wheelsAnimated, wheelsAt } from '../../shared/anim';
 import { audioWindow, dipColor, isDip, layerWindow, transOf } from '../../shared/transitions';
 import { bake3d, cube3d, parseCube, type CubeLut } from '../../shared/lut';
 import { gradeOf, needs3d } from '../../shared/grade';
@@ -109,7 +109,27 @@ export function buildRender(e: Edl, opts: { assName: string; fontsDir: string; e
       const first = pass(colorAffine(colorAt(c, 0)));
       out.push('format=rgba', `sendcmd=f=${name}`, mixerPass(first.a, `${tag}a`) + en, `colorchannelmixer@${tag}b=rr=${first.k.toFixed(4)}:gg=${first.k.toFixed(4)}:bb=${first.k.toFixed(4)}${en}`);
     } else if (!isNeutral(base)) out.push('format=rgba', ...mixerPasses(colorAffine(base)).map((x) => mixerPass(x) + en));
-    if (!toneNeutral(curves, gr.wheels)) {
+    if (wheelsAnimated(c)) {
+      // Keyframed wheels: a tone table every 1/10 s (identical ones shared), switched with timed commands
+      const step = 0.1;
+      const byContent = new Map<string, string>();
+      const lines: string[] = [];
+      let firstName = '';
+      for (let t = 0; t <= c.duration + step / 2; t += step) {
+        const content = cube1d(curves ?? {}, wheelsAt(c, Math.min(t, c.duration)));
+        let name = byContent.get(content);
+        if (!name) {
+          name = `tone_${fileN++}.cube`;
+          files[name] = content;
+          byContent.set(content, name);
+        }
+        if (!firstName) firstName = name;
+        if (!lines.length || !lines[lines.length - 1].endsWith(` ${name};`)) lines.push(`${f3(o + t)} [enter] lut1d@${tag}t file ${name};`);
+      }
+      const cmd = `tone_${fileN++}.cmd`;
+      files[cmd] = lines.join('\n') + '\n';
+      out.push('format=rgba', `sendcmd=f=${cmd}`, `lut1d@${tag}t=file=${firstName}:interp=linear${en}`);
+    } else if (!toneNeutral(curves, gr.wheels)) {
       const name = `curves_${fileN++}.cube`;
       files[name] = cube1d(curves ?? {}, gr.wheels);
       out.push('format=rgba', `lut1d=file=${name}:interp=linear${en}`);

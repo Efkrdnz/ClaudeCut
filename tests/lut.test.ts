@@ -52,3 +52,20 @@ describe('colour wheels', () => {
     expect(tone.r[128]).toBeGreaterThan(128 / 255);
   });
 });
+
+import { setProp, toggleKeyframe, wheelsAt, wheelsAnimated } from '../src/shared/anim';
+import type { Clip } from '../src/shared/edl';
+describe('wheel keyframes', () => {
+  it('a wheel can be keyed and animates between keyframes', () => {
+    let c: Clip = { id: 'v', lane: 'V1', start: 0, duration: 4, src: '/m/a.mp4', in: 0 };
+    c = setProp(c, 'gain_x', 0, 0.4);
+    expect(c.wheels?.gain?.x).toBe(0.4);
+    for (const p of ['gain_x', 'gain_y', 'gain_l'] as const) c = toggleKeyframe(c, p, 0);
+    for (const [p, v] of [['gain_x', -0.4], ['gain_y', 0.2], ['gain_l', 0.5]] as const) c = setProp(c, p, 4, v);
+    expect(wheelsAnimated(c)).toBe(true);
+    const mid = wheelsAt(c, 2).gain!;
+    expect(mid.x).toBeCloseTo(0);
+    expect(mid.l).toBeCloseTo(0.25);
+    expect(wheelsAt(c, 4).gain).toEqual({ x: -0.4, y: 0.2, l: 0.5 });
+  });
+});
