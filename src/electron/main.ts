@@ -4,13 +4,53 @@
  */
 import { app, BrowserWindow, ipcMain, session, shell } from 'electron';
 import path from 'node:path';
+import fs from 'node:fs';
 import crypto from 'node:crypto';
 import dotenv from 'dotenv';
 
 const token = crypto.randomBytes(24).toString('hex');
 
+// Antivirus / endpoint tools on Windows often kill Chromium's sandboxed network process at
+// startup ("Network service crashed"). Running it unsandboxed avoids that; ARK only talks to
+// its own local server and to the APIs you connect.
+app.commandLine.appendSwitch('disable-features', 'NetworkServiceSandbox');
+
+// One data folder for dev and installed builds: %APPDATA%\ark-video (.env, projects, media, log).
+app.setPath('userData', path.join(app.getPath('appData'), 'ark-video'));
+
+// Log to %APPDATA%\ark-video\ark.log (send this file when something breaks).
+let logFile = '';
+function log(...a: unknown[]) {
+  const line = `[${new Date().toISOString()}] ${a.map((x) => (x instanceof Error ? `${x.message}\n${x.stack}` : typeof x === 'string' ? x : JSON.stringify(x))).join(' ')}\n`;
+  process.stdout.write(line);
+  if (logFile) fs.appendFileSync(logFile, line);
+}
+process.on('uncaughtException', (e) => log('uncaught', e));
+process.on('unhandledRejection', (e) => log('unhandled rejection', e as Error));
+
+/** loadURL can fail while Chromium restarts its network service; retry before giving up. */
+async function loadWithRetry(win: BrowserWindow, url: string) {
+  for (let i = 1; i <= 6; i++) {
+    try {
+      await win.loadURL(url);
+      return;
+    } catch (e) {
+      log(`load attempt ${i} failed:`, e as Error);
+      await new Promise((r) => setTimeout(r, 700 * i));
+    }
+  }
+  const html = `<body style="background:#1b1f24;color:#f2f4f7;font:14px system-ui;padding:40px">
+    <h2 style="color:#f5a623">ARK VIDEO couldn’t open its window</h2>
+    <p>The app’s local server is running at <code>${url}</code>, but Chromium couldn’t load it (often security software blocking local connections).</p>
+    <p>Try: allow ARK VIDEO in your antivirus / firewall, then restart. Details are in <code>${logFile}</code>.</p></body>`;
+  await win.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html));
+}
+
 async function boot() {
   const userData = app.getPath('userData');
+  fs.mkdirSync(userData, { recursive: true });
+  logFile = path.join(userData, 'ark.log');
+  log(`ARK VIDEO ${app.getVersion()} starting (electron ${process.versions.electron}, node ${process.versions.node}, packaged ${app.isPackaged})`);
   // .env next to the app data, then the working directory (dev).
   dotenv.config({ path: path.join(userData, '.env') });
   dotenv.config();
@@ -92,13 +132,17 @@ async function boot() {
   });
 
   const devUrl = process.env.VITE_DEV_SERVER_URL;
-  await win.loadURL(devUrl ?? `${origin}/index.html`);
+  log(`server on ${origin}`);
+  win.webContents.on('render-process-gone', (_e, d) => log('renderer gone', d));
+  win.webContents.on('did-fail-load', (_e, code, desc, url) => log('did-fail-load', { code, desc, url }));
+  await loadWithRetry(win, devUrl ?? `${origin}/index.html`);
 
   app.on('before-quit', () => server.close());
 }
 
+app.on('child-process-gone', (_e, d) => log('child process gone', d));
 app.whenReady().then(boot).catch((e) => {
-  console.error(e);
+  log('startup failed', e);
   app.quit();
 });
 app.on('window-all-closed', () => app.quit());

@@ -17,6 +17,7 @@ import { heygenRoutes } from './routes/heygen';
 import { deliverRoutes } from './routes/deliver';
 import { visionRoutes } from './routes/vision';
 import { ensureSfx } from './media/sfx';
+import { ensureFfmpeg } from './media/ffmpeg';
 
 export async function buildServer(opts: { rendererDir?: string } = {}) {
   const app = Fastify({ logger: { level: 'warn' }, bodyLimit: 10 * 1024 * 1024 });
@@ -53,7 +54,10 @@ export async function buildServer(opts: { rendererDir?: string } = {}) {
   await app.register(heygenRoutes);
   await app.register(deliverRoutes);
   await app.register(visionRoutes);
-  ensureSfx().catch((e) => app.log.warn(`SFX generation failed: ${e.message}`));
+  // ffmpeg first (downloads once if npm skipped it), then the built-in sound effects.
+  ensureFfmpeg()
+    .then(() => ensureSfx())
+    .catch((e) => app.log.warn(`Media tools not ready: ${e.message}`));
 
   // Caption fonts, so the preview canvas draws with the same font the export burns in.
   const fonts = [path.join(config.resourcesDir, 'resources', 'fonts'), path.join(config.resourcesDir, 'fonts')].find((d) => fs.existsSync(d));

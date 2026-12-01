@@ -59,7 +59,9 @@
     "files": [
       "dist/**",
       "dist-electron/**",
-      "package.json"
+      "package.json",
+      "!node_modules/ffprobe-static/bin/darwin/**",
+      "!node_modules/ffprobe-static/bin/linux/**"
     ],
     "extraResources": [
       {
@@ -89,11 +91,30 @@
       "node_modules/ffprobe-static/**"
     ],
     "win": {
-      "target": "nsis"
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
     },
     "nsis": {
       "oneClick": false,
-      "allowToChangeInstallationDirectory": true
+      "allowToChangeInstallationDirectory": true,
+      "artifactName": "ARK-VIDEO-Setup-${version}.exe",
+      "shortcutName": "ARK VIDEO"
+    },
+    "portable": {
+      "artifactName": "ARK-VIDEO-${version}-portable.exe"
     }
-  }
+  },
+  "author": "ARK VIDEO"
 }

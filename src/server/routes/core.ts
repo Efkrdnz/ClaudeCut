@@ -8,7 +8,7 @@ import { usageSummary } from '../ai/usage';
 import { claudeStatus } from '../ai/claude';
 import { geminiAvailable } from '../ai/gemini';
 import { whisperAvailable } from '../transcribe';
-import { ffmpegAvailable, ffmpegPath } from '../media/ffmpeg';
+import { ffmpegAvailable, ffmpegPath, ffmpegStatus } from '../media/ffmpeg';
 import { ytdlpPath } from '../ingest/ytdlp';
 import { DEFAULT_LAYOUT, type Project, type ProviderStatus } from '../../shared/types';
 
@@ -34,7 +34,7 @@ export async function coreRoutes(app: FastifyInstance) {
       available: whisperAvailable(),
       detail: whisperAvailable() ? config.whisper.model : 'Set WHISPER_CPP_PATH and WHISPER_MODEL_PATH',
     },
-    ffmpeg: { available: ffmpegAvailable(), path: ffmpegPath },
+    ffmpeg: { available: ffmpegAvailable(), path: ffmpegStatus === 'downloading' ? 'downloading ffmpeg…' : ffmpegPath },
     ytdlp: { available: !!ytdlpPath(), path: ytdlpPath() },
   }));
 

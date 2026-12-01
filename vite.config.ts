@@ -18,5 +18,5 @@ export default defineConfig({
       '/fonts': `http://127.0.0.1:${port}`,
     },
   },
-  build: { outDir: '../../dist/renderer', emptyOutDir: true },
+  build: { outDir: '../../dist/renderer', emptyOutDir: true, chunkSizeWarningLimit: 2000 },
 });

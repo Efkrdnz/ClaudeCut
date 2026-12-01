@@ -1,0 +1,68 @@
+name: Windows release
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [claude/sleepy-ritchie-bfd24a]
+    paths-ignore: ['docs/**', '**/*.md']
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install (downloads Electron and ffmpeg binaries)
+        run: npm ci
+
+      - name: Tests
+        run: npm test
+
+      - name: Build
+        run: npm run build
+
+      - name: Package (installer + portable exe)
+        run: npx electron-builder --win --publish never
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+
+      - name: Smoke test the packaged app starts its server
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem release/win-unpacked -Filter *.exe | Select-Object -First 1
+          $env:ARK_ELECTRON_PORT = '5790'
+          $p = Start-Process -FilePath $exe.FullName -PassThru
+          $ok = $false
+          for ($i = 0; $i -lt 30; $i++) {
+            Start-Sleep -Seconds 2
+            try { $r = Invoke-WebRequest -UseBasicParsing http://127.0.0.1:5790/index.html; if ($r.StatusCode -eq 200) { $ok = $true; break } } catch {}
+          }
+          Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+          Get-Content "$env:APPDATA/ark-video/ark.log" -ErrorAction SilentlyContinue
+          if (-not $ok) { throw 'packaged app did not serve its UI' }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ARK-VIDEO-windows
+          path: release/*.exe
+
+      - name: Publish GitHub pre-release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VER=$(node -p "require('./package.json').version")
+          TAG="v$VER-build.${{ github.run_number }}"
+          gh release create "$TAG" release/*.exe \
+            --target "${{ github.sha }}" --prerelease \
+            --title "ARK VIDEO $VER (build ${{ github.run_number }})" \
+            --notes "Windows build of ${{ github.sha }}. ARK-VIDEO-Setup installs it; the portable exe runs without installing. Put your .env in %APPDATA%\\ark-video\\ (see README)."

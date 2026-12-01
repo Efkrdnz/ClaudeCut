@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import path from 'node:path';
 import { createRequire } from 'node:module';
 import { config } from '../config';
 
@@ -15,10 +16,73 @@ function fromPkg(name: string, pick: (m: any) => string | undefined): string {
   }
 }
 
-export const ffmpegPath = config.ffmpegPath || fromPkg('ffmpeg-static', (m) => m?.default ?? m) || 'ffmpeg';
-export const ffprobePath = config.ffprobePath || fromPkg('ffprobe-static', (m) => m?.path) || 'ffprobe';
+const exe = process.platform === 'win32' ? '.exe' : '';
+const local = (name: string) => path.join(config.binDir, `${name}${exe}`);
+const existing = (...c: string[]) => c.find((p) => p && fs.existsSync(p)) ?? '';
 
-export const ffmpegAvailable = () => ffmpegPath === 'ffmpeg' || fs.existsSync(ffmpegPath);
+// Order: .env override → npm package binary (if its download actually happened) → ARK's own copy.
+export let ffmpegPath = config.ffmpegPath || existing(fromPkg('ffmpeg-static', (m) => m?.default ?? m), local('ffmpeg')) || local('ffmpeg');
+export let ffprobePath = config.ffprobePath || existing(fromPkg('ffprobe-static', (m) => m?.path), local('ffprobe')) || local('ffprobe');
+
+export const ffmpegAvailable = () => fs.existsSync(ffmpegPath) && fs.existsSync(ffprobePath);
+export let ffmpegStatus: 'ok' | 'downloading' | 'missing' = ffmpegAvailable() ? 'ok' : 'missing';
+
+/**
+ * If no ffmpeg is present (e.g. npm skipped ffmpeg-static's download), fetch a full build once:
+ * BtbN's GPL build on Windows (libx264, NVENC, libass), the static build elsewhere.
+ */
+let ensuring: Promise<void> | null = null;
+export function ensureFfmpeg(): Promise<void> {
+  if (ffmpegAvailable()) return Promise.resolve();
+  ensuring ??= (async () => {
+    if (process.platform !== 'win32' && process.platform !== 'linux') throw new Error('Install ffmpeg and set FFMPEG_PATH / FFPROBE_PATH in .env');
+    ffmpegStatus = 'downloading';
+    const url =
+      process.platform === 'win32'
+        ? 'https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip'
+        : 'https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz';
+    const res = await fetch(url);
+    if (!res.ok) throw new Error(`ffmpeg download failed (${res.status})`);
+    const archive = path.join(config.binDir, path.basename(url));
+    fs.writeFileSync(archive, Buffer.from(await res.arrayBuffer()));
+    const tmp = path.join(config.binDir, 'ffmpeg-extract');
+    fs.rmSync(tmp, { recursive: true, force: true });
+    fs.mkdirSync(tmp, { recursive: true });
+    await new Promise<void>((ok, bad) => {
+      // Windows 10+ ships bsdtar (tar.exe), which also unpacks .zip
+      const p = spawn('tar', ['-xf', archive, '-C', tmp], { windowsHide: true });
+      p.on('error', bad);
+      p.on('close', (c) => (c === 0 ? ok() : bad(new Error('could not unpack ffmpeg'))));
+    });
+    for (const name of ['ffmpeg', 'ffprobe']) {
+      const found = findIn(tmp, `${name}${exe}`);
+      if (!found) throw new Error(`${name} missing from the download`);
+      fs.copyFileSync(found, local(name));
+      if (!exe) fs.chmodSync(local(name), 0o755);
+    }
+    fs.rmSync(tmp, { recursive: true, force: true });
+    fs.rmSync(archive, { force: true });
+    ffmpegPath = local('ffmpeg');
+    ffprobePath = local('ffprobe');
+    ffmpegStatus = 'ok';
+  })().catch((e) => {
+    ffmpegStatus = 'missing';
+    ensuring = null;
+    throw e;
+  });
+  return ensuring;
+}
+
+function findIn(dir: string, name: string): string | null {
+  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+    const p = path.join(dir, e.name);
+    if (e.isDirectory()) {
+      const r = findIn(p, name);
+      if (r) return r;
+    } else if (e.name.toLowerCase() === name.toLowerCase()) return p;
+  }
+  return null;
+}
 
 export interface RunResult {
   code: number;
