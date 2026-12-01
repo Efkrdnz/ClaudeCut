@@ -3,7 +3,7 @@ import { Bot, Crosshair, RotateCcw, Scissors, Sparkles, Wand2, X } from 'lucide-
 import { DEFAULT_CLEANUP, type CleanupOptions, type SourceInfo } from '@shared/cleanup';
 import { CleanupCard } from './CleanupCard';
 import { addClips, edlDuration, newId } from '@shared/edl';
-import { applyAnimations, buildFxClips, resolveTrigger, type EditPlan, type Moment } from '@shared/fxbuild';
+import { applyAnimations, applyTransitions, buildFxClips, resolveTrigger, type EditPlan, type Moment } from '@shared/fxbuild';
 import type { Job } from '@shared/types';
 import { api } from '../../lib/api';
 import { apply, flushSave, setPlayhead, setPlaying, useEdl } from '../../lib/edlStore';
@@ -20,6 +20,7 @@ const EXAMPLES = [
   'at each marker add a 🍉 with +1 that floats up, a bing sound, and a counter top right',
   'shake the screen and zoom in 1.3× here',
   'slowly zoom in on this clip over 3 seconds',
+  'add quick crossfades between all the clips',
   'slide the title in from the left and fade it out at the end',
   'put "NO WAY" in big yellow text at the playhead',
 ];
@@ -151,12 +152,17 @@ export function CommandBar({ timelineId }: { timelineId: string }) {
         sfxNames: SFX,
       });
       const sel = useEdl.getState().selection[0] ?? null;
-      const anim = applyAnimations(addClips(e, built.clips), prop.plan, ts, sel);
+      const step = (x: typeof e) => {
+        const a1 = applyAnimations(addClips(x, built.clips), prop.plan, ts, sel);
+        const t1 = applyTransitions(a1.edl, prop.plan, ts);
+        return { edl: t1.edl, changed: [...a1.changed, ...t1.changed], warnings: [...a1.warnings, ...t1.warnings] };
+      };
+      const anim = step(e);
       if (!built.clips.length && !anim.changed.length) throw new Error([...built.warnings, ...anim.warnings][0] ?? 'Nothing to add: tick at least one moment.');
       const warns = [...built.warnings, ...anim.warnings];
       apply(
         (x) => ({
-          ...applyAnimations(addClips(x, built.clips), prop.plan, ts, sel).edl,
+          ...step(x).edl,
           decisions: [
             ...x.decisions,
             {

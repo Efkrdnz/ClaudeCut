@@ -56,6 +56,8 @@ export const ClipSchema = z.object({
   // transform + keyframes (see anim.ts)
   tf: z.object(PropNums).partial().optional(), // base values
   kf: z.object(Object.fromEntries(Object.keys(PropNums).map((k) => [k, KfList])) as Record<keyof typeof PropNums, typeof KfList>).partial().optional(),
+  transIn: z.object({ type: z.string(), duration: Num.min(0.05).max(5) }).optional(), // transition from the previous clip (transitions.ts)
+  speed: Num.min(0.05).max(16).optional(), // playback speed (2 = twice as fast); duration is timeline time
   fadeIn: Num.min(0).optional(), // seconds
   fadeOut: Num.min(0).optional(),
   textStyle: z
@@ -106,6 +108,14 @@ export function normaliseEdl(raw: unknown): Edl {
 }
 
 export const clipEnd = (c: Clip) => c.start + c.duration;
+/** Playback speed of a clip (1 = normal). */
+export const spd = (c: Pick<Clip, 'speed'>) => c.speed ?? 1;
+/** Source time shown at timeline time t. */
+export const srcAt = (c: Clip, t: number) => (c.in ?? 0) + (t - c.start) * spd(c);
+/** How much source a clip plays. */
+export const srcSpan = (c: Clip) => c.duration * spd(c);
+/** Timeline time at which source time s plays. */
+export const tlAt = (c: Clip, s: number) => c.start + (s - (c.in ?? 0)) / spd(c);
 export const edlDuration = (e: Edl) => e.clips.reduce((m, c) => Math.max(m, clipEnd(c)), 0);
 export const r3 = (n: number) => Math.round(n * 1000) / 1000;
 
@@ -147,13 +157,13 @@ export function trimClip(e: Edl, id: string, edge: 'left' | 'right', t: number, 
     if (edge === 'right') return { ...x, duration: r3(Math.max(minDur, t - x.start)) };
     const end = clipEnd(x);
     let ns = Math.min(end - minDur, Math.max(0, t));
-    if (x.in != null) ns = Math.max(ns, x.start - x.in); // can't trim before the source starts
+    if (x.in != null) ns = Math.max(ns, x.start - x.in / spd(x)); // can't trim before the source starts
     const d = ns - x.start;
     return {
       ...shiftKeyframes(x, d),
       start: r3(ns),
       duration: r3(end - ns),
-      in: x.in != null ? r3(x.in + d) : undefined,
+      in: x.in != null ? r3(x.in + d * spd(x)) : undefined,
       words: x.words?.map((w) => ({ ...w, start: r3(w.start - d), end: r3(w.end - d) })),
     };
   };
@@ -192,10 +202,11 @@ export function splitAt(e: Edl, t: number, lane?: LaneId): Edl {
     out.push({
       ...shiftKeyframes(pinned, left),
       fadeIn: undefined,
+      transIn: undefined,
       id: newId(),
       start: r3(t),
       duration: r3(c.duration - left),
-      in: c.in != null ? r3(c.in + left) : undefined,
+      in: c.in != null ? r3(c.in + left * spd(c)) : undefined,
       linkId: link2,
       words: c.words?.filter((w) => w.end > left).map((w) => ({ ...w, start: r3(Math.max(0, w.start - left)), end: r3(w.end - left) })),
     });
@@ -215,6 +226,43 @@ export function deleteClips(e: Edl, ids: string[], ripple = false): Edl {
     }
   }
   return { ...e, clips };
+}
+
+/**
+ * Change a clip's speed (and its linked sound's). The same source plays, so the clip gets shorter/longer;
+ * keyframes and caption words stretch with it, and later clips on those lanes ripple to close/open the gap.
+ */
+export function setSpeed(e: Edl, id: string, speed: number): Edl {
+  const c = e.clips.find((x) => x.id === id);
+  if (!c || locked(e, c.lane)) return e;
+  const ns = Math.max(0.1, Math.min(16, speed));
+  const group = e.clips.filter((x) => x.id === id || (c.linkId && x.linkId === c.linkId));
+  const k = spd(c) / ns; // new duration = old × k
+  const oldEnd = Math.max(...group.map(clipEnd));
+  const newEnd = c.start + c.duration * k;
+  const delta = newEnd - oldEnd;
+  const lanes = new Set(group.map((x) => x.lane));
+  const ids = new Set(group.map((x) => x.id));
+  const stretch = (x: Clip): Clip => {
+    const kf = x.kf ? Object.fromEntries(Object.entries(x.kf).map(([p, ks]) => [p, ks!.map((q) => ({ ...q, t: r3(q.t * k) }))])) : undefined;
+    return {
+      ...x,
+      speed: ns === 1 ? undefined : r3(ns),
+      duration: r3(x.duration * k),
+      kf,
+      words: x.words?.map((w) => ({ ...w, start: r3(w.start * k), end: r3(w.end * k) })),
+      fadeIn: x.fadeIn ? Math.min(x.fadeIn, x.duration * k / 2) : x.fadeIn,
+      fadeOut: x.fadeOut ? Math.min(x.fadeOut, x.duration * k / 2) : x.fadeOut,
+    };
+  };
+  return {
+    ...e,
+    clips: e.clips.map((x) => {
+      if (ids.has(x.id)) return stretch(x);
+      if (lanes.has(x.lane) && x.start >= oldEnd - 1e-3 && !locked(e, x.lane)) return { ...x, start: r3(Math.max(0, x.start + delta)) };
+      return x;
+    }),
+  };
 }
 
 /** Slip: change which part of the source a clip shows without moving it. */

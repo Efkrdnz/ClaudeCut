@@ -175,7 +175,34 @@ export const propExpr = (c: Clip, p: Prop, map: (v: number) => number = (v) => v
   animated(c, p) ? kfExpr(keyframes(c, p), map, off, tv) : n6(map(baseValue(c, p)));
 
 // ── Text styling ──
-export const FONTS = ['Inter ExtraBold', 'Inter Bold'] as const;
+/** Bundled fonts: label (also the CSS family in the app) → family name libass sees in the export. */
+/** em = (OS/2 winAscent + winDescent) / unitsPerEm: libass sizes by that, the canvas by the em. */
+export const FONT_LIST: { label: string; ass: string; em: number; bold?: boolean }[] = [
+  { label: 'Inter ExtraBold', ass: 'Inter ExtraBold', em: 1.21 },
+  { label: 'Inter Bold', ass: 'Inter', em: 1.21, bold: true },
+  { label: 'Anton', ass: 'Anton', em: 1.733 },
+  { label: 'Bebas Neue', ass: 'Bebas Neue', em: 1.3 },
+  { label: 'Bangers', ass: 'Bangers', em: 1.757 },
+  { label: 'Luckiest Guy', ass: 'Luckiest Guy', em: 1.226 },
+  { label: 'Titan One', ass: 'Titan One', em: 1.145 },
+  { label: 'Bungee', ass: 'Bungee', em: 2.574 },
+  { label: 'Archivo Black', ass: 'Archivo Black', em: 1.347 },
+  { label: 'Rubik Mono One', ass: 'Rubik Mono One', em: 1.238 },
+  { label: 'Poppins Black', ass: 'Poppins', em: 1.762 },
+  { label: 'Righteous', ass: 'Righteous', em: 1.242 },
+  { label: 'Permanent Marker', ass: 'Permanent Marker', em: 1.427 },
+  { label: 'Pacifico', ass: 'Pacifico', em: 1.935 },
+  { label: 'Lobster', ass: 'Lobster', em: 1.49 },
+  { label: 'Shrikhand', ass: 'Shrikhand', em: 1.458 },
+  { label: 'Caveat Brush', ass: 'Caveat Brush', em: 1.26 },
+  { label: 'Abril Fatface', ass: 'Abril Fatface', em: 1.349 },
+  { label: 'DM Serif Display', ass: 'DM Serif Display', em: 1.371 },
+  { label: 'Press Start 2P', ass: 'Press Start 2P', em: 1.374 },
+  { label: 'Special Elite', ass: 'Special Elite', em: 1.0 },
+  { label: 'Creepster', ass: 'Creepster', em: 1.169 },
+];
+export const FONTS = FONT_LIST.map((f) => f.label);
+export const assFont = (label: string) => FONT_LIST.find((f) => f.label === label) ?? FONT_LIST[0];
 export interface TextStyle {
   font: string;
   size: number; // px at the export size

@@ -57,6 +57,7 @@ Vision is {{VISION}}.
   - `from` (optional, default = current value), `to`, `duration` (seconds to get there), `hold` (optional: stay, then go back), `ease` "ease" (smooth, default) / "linear" / "hold".
   - Use the `selection` trigger with target "selected" for "this clip"; `playhead` for "here"; `times` for given times.
   - Slow push-in: scale 1 → 1.15 over the clip; slide in from left: x from -1 to 0 over 0.5 s; fade out: opacity to 0.
+- `transition`: transitions between clips on the main video: `transition` (dissolve, dip-black, dip-white, slide-left/right/up/down, push-left/right, wipe-left/right, zoom-in), `duration` (default 0.5 s), `all_cuts: true` for "between all the clips"; otherwise it goes on the cut nearest each moment.
 - `offset`: seconds relative to the moment (e.g. 0.2 to land just after it).
 
 ## Clean-up instead of effects

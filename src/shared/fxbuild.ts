@@ -8,9 +8,10 @@ import type { Fx, Region } from './fx';
 import { trackAt, unionBox, type Track } from './track';
 import { keyframes, propAt, type Keyframe, type Prop } from './anim';
 import { clipEnd, type Edl } from './edl';
+import { prevOnLane, TRANS_IDS } from './transitions';
 
 export type TriggerKind = 'phrase' | 'visual' | 'markers' | 'times' | 'playhead' | 'selection' | 'every';
-export type ActionType = 'sticker' | 'text' | 'counter' | 'sfx' | 'flash' | 'zoom' | 'shake' | 'animate';
+export type ActionType = 'sticker' | 'text' | 'counter' | 'sfx' | 'flash' | 'zoom' | 'shake' | 'animate' | 'transition';
 
 export interface EditAction {
   type: ActionType;
@@ -47,6 +48,9 @@ export interface EditAction {
   to?: number;
   hold?: number; // seconds to stay at `to` before going back; omit to stay
   ease?: 'linear' | 'ease' | 'hold';
+  // transition between clips
+  transition?: string; // dissolve, dip-black, slide-left, push-left, wipe-left, zoom-in, …
+  all_cuts?: boolean; // every cut on the main video instead of the cuts at the moments
   intensity?: number;
 }
 
@@ -122,7 +126,7 @@ export function resolveTrigger(trig: EditPlan['trigger'], ctx: TriggerContext): 
   }
 }
 
-const DEFAULT_DUR: Record<ActionType, number> = { sticker: 1.2, text: 1.5, counter: 0, sfx: 0, flash: 0.8, zoom: 0.8, shake: 0.5, animate: 1 };
+const DEFAULT_DUR: Record<ActionType, number> = { sticker: 1.2, text: 1.5, counter: 0, sfx: 0, flash: 0.8, zoom: 0.8, shake: 0.5, animate: 1, transition: 0.5 };
 const SFX_LEN: Record<string, number> = { whoosh: 0.6, pop: 0.09, hit: 0.5, riser: 1.2, bing: 0.6, ding: 0.9, coin: 0.43, boom: 0.9 };
 
 export interface BuildContext {
@@ -274,6 +278,29 @@ export function applyAnimations(e: Edl, plan: EditPlan, moments: number[], selec
       if (!old.length && rel > 0.05 && a.from != null) add.unshift({ t: 0, v: before, ease: 'hold' });
       const kf = [...old, ...add].sort((x, y) => x.t - y.t);
       clips = clips.map((x) => (x.id === c.id ? { ...x, kf: { ...(x.kf ?? {}), [p]: kf } } : x));
+      changed.add(c.id);
+    }
+  }
+  return { edl: { ...e, clips }, changed: [...changed], warnings };
+}
+
+/** `transition` actions: set transitions on the cuts of the main video (all of them, or the cut nearest each moment). */
+export function applyTransitions(e: Edl, plan: EditPlan, moments: number[]): { edl: Edl; changed: string[]; warnings: string[] } {
+  const warnings: string[] = [];
+  const changed = new Set<string>();
+  let clips = e.clips;
+  const valid = new Set(TRANS_IDS as readonly string[]);
+  for (const a of plan.actions.filter((x) => x.type === 'transition')) {
+    const type = valid.has(a.transition ?? '') ? (a.transition as string) : 'dissolve';
+    if (a.transition && type !== a.transition) warnings.push(`No “${a.transition}” transition; used a dissolve.`);
+    const cuts = clips.filter((c) => c.lane === 'V1' && c.src && prevOnLane({ ...e, clips }, c));
+    if (!cuts.length) {
+      warnings.push('There are no cuts between clips on the main video yet (split it first).');
+      continue;
+    }
+    const pick = a.all_cuts || !moments.length ? cuts : moments.map((t) => cuts.reduce((b, c) => (Math.abs(c.start - t) < Math.abs(b.start - t) ? c : b)));
+    for (const c of pick) {
+      clips = clips.map((x) => (x.id === c.id ? { ...x, transIn: { type, duration: Math.max(0.1, Math.min(3, a.duration ?? 0.5)) } } : x));
       changed.add(c.id);
     }
   }

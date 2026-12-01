@@ -76,7 +76,8 @@
               "flash",
               "zoom",
               "shake",
-              "animate"
+              "animate",
+              "transition"
             ]
           },
           "offset": {
@@ -186,6 +187,26 @@
               "ease",
               "hold"
             ]
+          },
+          "transition": {
+            "type": "string",
+            "enum": [
+              "dissolve",
+              "dip-black",
+              "dip-white",
+              "slide-left",
+              "slide-right",
+              "slide-up",
+              "slide-down",
+              "push-left",
+              "push-right",
+              "wipe-left",
+              "wipe-right",
+              "zoom-in"
+            ]
+          },
+          "all_cuts": {
+            "type": "boolean"
           }
         },
         "required": [

@@ -3,10 +3,11 @@
  * fades, volume, and text styling. Dragging a slider previews live; releasing it is one undo step.
  * When a property is animated, changing it at the playhead adds/updates a keyframe there.
  */
-import { useRef } from 'react';
+import { useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, Diamond, RotateCcw } from 'lucide-react';
 import { animated, FONTS, keyframeAt, keyframes, keyTimes, LABELS, propAt, resetProps, setEase, setProp, TEXT_DEFAULT, textStyleOf, toggleKeyframe, type Ease, type Prop, type TextStyle } from '@shared/anim';
-import { updateClip, type Clip, type Edl } from '@shared/edl';
+import { setSpeed, updateClip, type Clip, type Edl } from '@shared/edl';
+import { prevOnLane, TRANSITIONS, type TransType } from '@shared/transitions';
 import { apply, preview, setPlayhead, setPlaying, useEdl } from '../../lib/edlStore';
 import { cx } from '../../ui';
 
@@ -233,11 +234,7 @@ export function TextSection({ c }: { c: Clip }) {
       ) : (
         <div className="space-y-1.5 text-[12px] text-ink-2">
           <div className="flex gap-1.5">
-            <select value={st.font} onChange={(e) => set({ font: e.target.value })} className="field h-7 flex-1 px-1 text-[12px]" aria-label="Font">
-              {FONTS.map((f) => (
-                <option key={f}>{f}</option>
-              ))}
-            </select>
+            <FontPicker value={st.font} onChange={(font) => set({ font })} />
             <input
               type="number"
               min={12}
@@ -286,6 +283,130 @@ export function TextSection({ c }: { c: Clip }) {
           </div>
         </div>
       )}
+    </Section>
+  );
+}
+
+/** Font list where every name is drawn in its own font. */
+function FontPicker({ value, onChange }: { value: string; onChange(f: string): void }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="relative flex-1">
+      <button onClick={() => setOpen(!open)} className="field flex h-7 w-full items-center justify-between px-2 text-left text-[13px]" style={{ fontFamily: `"${value}"` }} aria-label="Font">
+        <span className="truncate">{value}</span>
+        <span className="text-[10px] text-ink-3">▾</span>
+      </button>
+      {open && (
+        <div className="absolute left-0 right-0 top-8 z-30 max-h-[260px] overflow-y-auto rounded-[8px] border border-line bg-panel p-1 shadow-2xl" onMouseLeave={() => setOpen(false)}>
+          {FONTS.map((f) => (
+            <button
+              key={f}
+              onClick={() => {
+                onChange(f);
+                setOpen(false);
+              }}
+              className={cx('block w-full truncate rounded-[5px] px-2 py-1 text-left text-[16px] hover:bg-raised', f === value && 'bg-raised text-gold')}
+              style={{ fontFamily: `"${f}"` }}
+            >
+              {f}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+const SPEEDS = [0.25, 0.5, 0.75, 1, 1.5, 2, 3, 5];
+/** Speed: same footage, faster or slower; the clip gets shorter/longer and later clips move with it. */
+export function SpeedSection({ c }: { c: Clip }) {
+  const v = c.speed ?? 1;
+  const set = (n: number) => n !== v && apply((e) => setSpeed(e, c.id, n), `Speed ${n}×`);
+  return (
+    <Section title={`Speed · ${v}×`}>
+      <div className="flex flex-wrap gap-1">
+        {SPEEDS.map((n) => (
+          <button key={n} onClick={() => set(n)} className={cx('h-6 rounded-[6px] px-2 font-mono text-[11px]', n === v ? 'bg-gold font-semibold text-black' : 'bg-raised text-ink-2 hover:text-ink')}>
+            {n}×
+          </button>
+        ))}
+        <input
+          type="number"
+          min={0.1}
+          max={16}
+          step={0.05}
+          key={`${c.id}-speed-${v}`}
+          defaultValue={v}
+          onKeyDown={(e) => {
+            e.stopPropagation();
+            if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
+          }}
+          onBlur={(e) => {
+            const n = Number(e.target.value);
+            if (Number.isFinite(n) && n > 0) set(Math.max(0.1, Math.min(16, n)));
+          }}
+          className="field h-6 w-16 px-1 text-right font-mono text-[11px]"
+          aria-label="Custom speed"
+          title="Custom speed (0.1–16×)"
+        />
+      </div>
+      <p className="text-[10px] text-ink-3">Sound keeps its pitch. Clips after it on the same track move to close or open the gap.</p>
+    </Section>
+  );
+}
+
+/** Transition into this clip from the one before it on the same track (centred on the cut). */
+export function TransitionSection({ c }: { c: Clip }) {
+  const live = useEdl((s) => s.live)!;
+  const prev = prevOnLane(live, c);
+  const cur = c.transIn as { type: TransType; duration: number } | undefined;
+  const set = (t: { type: TransType; duration: number } | undefined, label: string) => apply(edit(c.id, (x) => ({ ...x, transIn: t })), label);
+  const dur = cur?.duration ?? 0.5;
+  const allCuts = (t: { type: TransType; duration: number } | undefined) =>
+    apply((e) => ({ ...e, clips: e.clips.map((x) => (x.lane === c.lane && prevOnLane(e, x) ? { ...x, transIn: t } : x)) }), t ? 'Transition on every cut' : 'Remove all transitions');
+  return (
+    <Section title={`Transition in${cur ? ` · ${TRANSITIONS.find((x) => x.id === cur.type)?.label ?? cur.type}` : ''}`}>
+      {!prev && <p className="text-[11px] text-ink-3">No clip right before this one on {c.lane}: only the dips work here (fade in from black / white).</p>}
+      <div className="grid grid-cols-3 gap-1">
+        <button onClick={() => set(undefined, 'Remove transition')} className={cx('h-7 rounded-[6px] text-[11px]', !cur ? 'bg-gold font-semibold text-black' : 'bg-raised text-ink-2 hover:text-ink')}>
+          None
+        </button>
+        {TRANSITIONS.map((t) => (
+          <button
+            key={t.id}
+            onClick={() => set({ type: t.id, duration: dur }, `Transition: ${t.label}`)}
+            className={cx('h-7 truncate rounded-[6px] px-1 text-[11px]', cur?.type === t.id ? 'bg-gold font-semibold text-black' : 'bg-raised text-ink-2 hover:text-ink')}
+            title={t.label}
+          >
+            {t.label}
+          </button>
+        ))}
+      </div>
+      {cur && (
+        <label className="flex items-center gap-2 text-[12px] text-ink-2">
+          Length
+          <input
+            type="range"
+            min={0.2}
+            max={2}
+            step={0.1}
+            value={dur}
+            onChange={(e) => preview(edit(c.id, (x) => ({ ...x, transIn: { ...cur, duration: Number(e.target.value) } })))}
+            onPointerUp={(e) => set({ ...cur, duration: Number((e.target as HTMLInputElement).value) }, 'Transition length')}
+            className="flex-1 accent-[var(--color-gold,#d4a72c)]"
+            aria-label="Transition length"
+          />
+          <span className="w-10 text-right font-mono text-gold">{dur.toFixed(1)} s</span>
+        </label>
+      )}
+      <div className="flex gap-2 text-[11px]">
+        <button disabled={!cur} onClick={() => allCuts(cur as { type: TransType; duration: number })} className="text-ink-3 underline hover:text-ink disabled:opacity-30">
+          Use on every cut on {c.lane}
+        </button>
+        <button onClick={() => allCuts(undefined)} className="text-ink-3 underline hover:text-ink">
+          Remove all
+        </button>
+      </div>
     </Section>
   );
 }

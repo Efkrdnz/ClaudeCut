@@ -72,3 +72,28 @@ describe('AI animate action', () => {
     expect([1.9, 3, 4.5, 6.5].map((t) => +propAt(c, 'scale', t).toFixed(3))).toEqual([1, 1.3, 1.3, 1]);
   });
 });
+
+import { setSpeed, srcAt } from '../src/shared/edl';
+import { atempo } from '../src/server/render/export';
+describe('speed', () => {
+  it('2× halves the clip (and its sound), stretches keyframes and ripples the next clip', () => {
+    const e = addClips(emptyEdl(), [
+      { id: 'v', lane: 'V1', start: 0, duration: 4, src: '/m/a.mp4', in: 1, linkId: 'L', kf: { scale: [{ t: 2, v: 1.5 }] } },
+      { id: 'a', lane: 'A1', start: 0, duration: 4, src: '/m/a.mp4', in: 1, linkId: 'L' },
+      { id: 'n', lane: 'V1', start: 4, duration: 2, src: '/m/b.mp4', in: 0 },
+    ]);
+    const r = setSpeed(e, 'v', 2);
+    const v = r.clips.find((c) => c.id === 'v')!;
+    expect([v.duration, v.speed, r.clips.find((c) => c.id === 'a')!.duration, r.clips.find((c) => c.id === 'n')!.start]).toEqual([2, 2, 2, 2]);
+    expect(v.kf!.scale![0].t).toBe(1);
+    expect(srcAt(v, 1.5)).toBe(4); // in 1 + 1.5 s × 2
+    // split keeps the source in sync
+    const [p1, p2] = splitAt(r, 1).clips.filter((c) => c.lane === 'V1' && c.src === '/m/a.mp4');
+    expect([p1.duration, p2.in]).toEqual([1, 3]);
+  });
+  it('chains atempo stages outside 0.5–2', () => {
+    expect(atempo(1)).toEqual([]);
+    expect(atempo(4)).toEqual(['atempo=2', 'atempo=2.0000']);
+    expect(atempo(0.25)).toEqual(['atempo=0.5', 'atempo=0.5000']);
+  });
+});

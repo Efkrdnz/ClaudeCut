@@ -239,7 +239,7 @@ function ClipView({ c, edl, zoom, h, top, timeAt, dim }: { c: Clip; edl: Edl; zo
         const ns = Math.abs(s1 - (orig.start + dt)) <= Math.abs(s2 - (orig.start + dt)) ? s1 : s2;
         return moveClip(e, c.id, ns);
       }
-      if (mode === 'slip') return slipClip(e, c.id, orig.in - dt);
+      if (mode === 'slip') return slipClip(e, c.id, orig.in - dt * (c.speed ?? 1));
       const tt = snapTime(e, timeAt(x), tol, c.id, [ph]);
       return trimClip(e, c.id, mode, tt);
     };
@@ -294,7 +294,7 @@ function ClipView({ c, edl, zoom, h, top, timeAt, dim }: { c: Clip; edl: Edl; zo
         // Filmstrip: a frame every ~64 px (times rounded so frames are reused while trimming)
         <div className="pointer-events-none absolute inset-0 flex overflow-hidden opacity-80">
           {[...Array(/\.(png|jpe?g|webp|gif)$/i.test(c.src) ? 1 : Math.max(1, Math.min(16, Math.floor(w / 64)))).keys()].map((i, _, arr) => {
-            const tt = Math.round(((c.in ?? 0) + (i * c.duration) / arr.length) * 2) / 2;
+            const tt = Math.round(((c.in ?? 0) + (i * c.duration * (c.speed ?? 1)) / arr.length) * 2) / 2;
             return (
               <img
                 key={i}
@@ -306,6 +306,16 @@ function ClipView({ c, edl, zoom, h, top, timeAt, dim }: { c: Clip; edl: Edl; zo
               />
             );
           })}
+        </div>
+      )}
+      {/* transition in (centred on the cut: half of it shows on this clip) */}
+      {c.transIn && (
+        <div
+          className="pointer-events-none absolute inset-y-0 left-0 z-10 flex items-center justify-center rounded-r-[4px] border-2 border-l-0 border-black/50 bg-gold/85 shadow"
+          style={{ width: Math.max(10, (c.transIn.duration / 2) * zoom) }}
+          title={`Transition: ${c.transIn.type} (${c.transIn.duration.toFixed(1)} s)`}
+        >
+          <span className="text-[12px] font-black text-black">⇄</span>
         </div>
       )}
       {/* fades */}
@@ -325,10 +335,11 @@ function ClipView({ c, edl, zoom, h, top, timeAt, dim }: { c: Clip; edl: Edl; zo
           }}
         />
       ))}
-      {info.kind === 'audio' && c.src && <Waveform src={c.src} from={c.in ?? 0} dur={c.duration} width={w} height={h - 6} />}
+      {info.kind === 'audio' && c.src && <Waveform src={c.src} from={c.in ?? 0} dur={c.duration * (c.speed ?? 1)} width={w} height={h - 6} />}
       <span className={cx('pointer-events-none relative block truncate px-1.5 pt-0.5 font-medium text-white drop-shadow', info.kind === 'video' && c.src && w > 30 && 'rounded-sm bg-black/35 inline-block max-w-full')}>
         {c.punchIn ? '⤢ ' : ''}
         {c.textStyle ? 'T ' : ''}
+        {c.speed && c.speed !== 1 ? `${c.speed}× ` : ''}
         {label}
       </span>
       {/* trim handles */}

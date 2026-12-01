@@ -6,12 +6,13 @@
  */
 import { useEffect, useRef, useState } from 'react';
 import { setRegion, stopDrawing, useFxUi } from '../../lib/fxUi';
-import { clipEnd, edlDuration, type Clip, type Edl } from '@shared/edl';
+import { clipEnd, edlDuration, spd, srcAt, type Clip, type Edl } from '@shared/edl';
 import { captionStyle, clipWords, GRAPHIC, TITLE } from '@shared/captions';
 import { LOOKS, type LookPreset } from '@shared/audio';
 import { blinkOn, cameraAt, counterValue, floatAlpha, floatDy, popScale } from '@shared/fx';
 import { trackAt, unionBox } from '@shared/track';
 import { fadeAt, propAt, textStyleOf, transformAt, type TextStyle } from '@shared/anim';
+import { laneLayersAt, transLook } from '@shared/transitions';
 import { apply, preview, setPlayhead, setPlaying, useEdl } from '../../lib/edlStore';
 import { setProp, type Prop } from '@shared/anim';
 import { updateClip } from '@shared/edl';
@@ -32,15 +33,16 @@ const videos = new Map<string, HTMLVideoElement>();
 const audios = new Map<string, HTMLAudioElement>();
 const images = new Map<string, HTMLImageElement>();
 
-function videoFor(src: string) {
-  let v = videos.get(src);
+function videoFor(src: string, slot = 0) {
+  const key = slot ? `${src}#${slot}` : src;
+  let v = videos.get(key);
   if (!v) {
     v = document.createElement('video');
     v.src = src;
     v.muted = true;
     v.preload = 'auto';
     v.playsInline = true;
-    videos.set(src, v);
+    videos.set(key, v);
   }
   return v;
 }
@@ -66,8 +68,10 @@ function imageFor(src: string) {
 
 /** Keep a media element at the right source time for a clip. */
 function sync(el: HTMLMediaElement, c: Clip, t: number, playing: boolean) {
-  const want = (c.in ?? 0) + (t - c.start);
-  const tol = playing ? 0.25 : 0.04;
+  const want = srcAt(c, t);
+  const rate = spd(c);
+  if (Math.abs(el.playbackRate - rate) > 1e-3) el.playbackRate = Math.max(0.0625, Math.min(16, rate));
+  const tol = playing ? 0.25 * Math.max(1, rate) : 0.04;
   if (Math.abs(el.currentTime - want) > tol && el.readyState >= 1) el.currentTime = Math.max(0, want);
   if (playing && el.paused) el.play().catch(() => {});
   if (!playing && !el.paused) el.pause();
@@ -126,8 +130,13 @@ function boxedText(g: CanvasRenderingContext2D, text: string, y: number, font: s
 }
 
 /** Styled text centred on (CW/2, cy): fill, outline, optional box; multiple lines with \n. */
+const fontLoads = new Set<string>();
 export function freeText(g: CanvasRenderingContext2D, text: string, st: TextStyle, cy: number) {
   g.font = `${st.size * S}px "${st.font}", Inter, sans-serif`;
+  if (!fontLoads.has(st.font)) {
+    fontLoads.add(st.font);
+    document.fonts.load(`40px "${st.font}"`).catch(() => {});
+  }
   g.textBaseline = 'middle';
   g.textAlign = st.align;
   g.lineJoin = 'round';
@@ -182,35 +191,68 @@ export function render(out: CanvasRenderingContext2D, e: Edl, t: number, playing
   const v2 = at('V2');
   const usedVideos = new Set<string>();
 
-  const drawMedia = (c: Clip, box?: { x: number; y: number; w: number; h: number }) => {
+  type Look = ReturnType<typeof transLook> | null;
+  const drawMedia = (c: Clip, box?: { x: number; y: number; w: number; h: number }, look: Look = null, lookOut: Look = null, slot = 0) => {
     if (!c.src) return;
     g.save();
     g.filter = filterFor(c);
     if (!box) {
-      // Transform (position / scale / rotation / opacity, keyframed) around the frame centre
-      const tr = transformAt(c, t - c.start);
-      if (tr.opacity <= 0.001) return g.restore();
-      g.globalAlpha = tr.opacity;
-      g.translate(CW / 2 + tr.x * CW, CH / 2 + tr.y * CH);
+      // Transform (position / scale / rotation / opacity, keyframed) around the frame centre, then the transition look
+      const tr = transformAt(c, Math.max(0, Math.min(c.duration, t - c.start)));
+      const alpha = tr.opacity * (look?.alpha ?? 1) * (lookOut?.alpha ?? 1);
+      if (alpha <= 0.001) return g.restore();
+      const wipe = look?.wipe;
+      if (wipe) {
+        g.beginPath();
+        if (wipe.keepFrom === 'right') g.rect(CW * (1 - wipe.frac), 0, CW * wipe.frac, CH);
+        else g.rect(0, 0, CW * wipe.frac, CH);
+        g.clip();
+      }
+      const dx = (look?.dx ?? 0) + (lookOut?.dx ?? 0);
+      const dy = (look?.dy ?? 0) + (lookOut?.dy ?? 0);
+      const sc = tr.scale * (look?.scale ?? 1);
+      g.globalAlpha = alpha;
+      g.translate(CW / 2 + (tr.x + dx) * CW, CH / 2 + (tr.y + dy) * CH);
       if (tr.rotation) g.rotate((tr.rotation * Math.PI) / 180);
-      if (tr.scale !== 1) g.scale(tr.scale, tr.scale);
+      if (sc !== 1) g.scale(sc, sc);
       g.translate(-CW / 2, -CH / 2);
     }
     if (IMAGE.test(c.src)) {
       const im = imageFor(c.src);
       if (im.complete) drawCover(g, im, im.naturalWidth, im.naturalHeight, c.punchIn ?? 1, box);
     } else {
-      const v = videoFor(c.src);
-      usedVideos.add(c.src);
+      const v = videoFor(c.src, slot);
+      usedVideos.add(slot ? `${c.src}#${slot}` : c.src);
       sync(v, c, t, playing);
       if (v.readyState >= 2) drawCover(g, v, v.videoWidth, v.videoHeight, c.punchIn ?? 1, box);
     }
     g.restore();
   };
 
-  for (const c of v1) drawMedia(c);
+  const drawLane = (lane: 'V1' | 'V2') => {
+    if (hidden.has(lane)) return;
+    const { layers, dips, upcoming } = laneLayersAt(e, lane, t);
+    for (const l of layers) if (l.c.src) drawMedia(l.c, undefined, l.look, l.lookOut, l.slot);
+    for (const u of upcoming) {
+      if (!u.c.src || IMAGE.test(u.c.src) || layers.some((l) => l.slot === u.slot && l.c.src === u.c.src)) continue;
+      const v = videoFor(u.c.src, u.slot);
+      usedVideos.add(u.slot ? `${u.c.src}#${u.slot}` : u.c.src);
+      const want = srcAt(u.c, u.from);
+      if (v.readyState >= 1 && Math.abs(v.currentTime - want) > 0.05) v.currentTime = Math.max(0, want);
+      if (!v.paused) v.pause();
+    }
+    for (const d of dips) {
+      g.save();
+      g.globalAlpha = d.alpha;
+      g.fillStyle = d.color;
+      g.fillRect(0, 0, CW, CH);
+      g.restore();
+    }
+  };
+  drawLane('V1');
+  drawLane('V2');
   for (const c of v2) {
-    if (c.src) drawMedia(c);
+    if (c.src) continue;
     else if (c.placeholder) {
       g.fillStyle = 'rgba(15,18,22,0.72)';
       g.fillRect(0, 0, CW, CH);

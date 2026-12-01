@@ -5,7 +5,7 @@
 import type { Clip, Edl } from './edl';
 import { clipEnd } from './edl';
 import { counterValue } from './fx';
-import { hasTransform, keyframes, textStyleOf, transformAt } from './anim';
+import { assFont, hasTransform, keyframes, textStyleOf, transformAt } from './anim';
 
 export interface CaptionStyle {
   id: string;
@@ -128,8 +128,6 @@ export function buildAss(e: Edl): string {
 }
 
 // ── Styled / animated text (T2, G1) ─────────────────────────────────────────
-/** libass sizes fonts by line height (ascent + descent); the canvas by em. Inter: 0.969 + 0.242 em. */
-const ASS_EM = 1.21;
 /**
  * One event per stretch between keyframes (smooth stretches are split into a few linear pieces):
  * \move for position, \t for scale / rotation / opacity, so the motion matches the preview.
@@ -153,7 +151,7 @@ function textAss(c: Clip, W: number, H: number): string[] {
   const style = ts ? (ts.bg ? 'FreeBox' : 'Free') : c.lane === 'T2' ? 'Title' : 'Graphic';
   const an = ts ? 5 : 8;
   const look = ts
-    ? `\\fn${ts.font}\\fs${Math.round(ts.size * ASS_EM)}\\c${assColor(ts.color)}\\3c${assColor(ts.bg || ts.stroke)}\\bord${ts.bg ? Math.round(ts.size * 0.25) : ts.strokeWidth}\\q2`
+    ? `\\fn${assFont(ts.font).ass}\\b${assFont(ts.font).bold ? 1 : 0}\\fs${Math.round(ts.size * assFont(ts.font).em)}\\c${assColor(ts.color)}\\3c${assColor(ts.bg || ts.stroke)}\\bord${ts.bg ? Math.round(ts.size * 0.25) : ts.strokeWidth}\\q2`
     : '';
   const alpha = (o: number) => `&H${Math.round((1 - Math.max(0, Math.min(1, o))) * 255).toString(16).padStart(2, '0').toUpperCase()}&`;
   const at = (rel: number) => {

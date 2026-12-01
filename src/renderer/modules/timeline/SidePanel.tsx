@@ -6,7 +6,7 @@ import type { Asset, AssetKind } from '@shared/types';
 import { api } from '../../lib/api';
 import { apply, useEdl } from '../../lib/edlStore';
 import { Button, cx } from '../../ui';
-import { AudioSection, TextSection, TransformSection } from './ClipProps';
+import { AudioSection, SpeedSection, TextSection, TransformSection, TransitionSection } from './ClipProps';
 
 type PanelTab = 'decisions' | 'media' | 'inspector';
 
@@ -352,7 +352,9 @@ function Inspector() {
       {((info.kind === 'video' && (c.src || c.lane === 'V1')) || c.lane === 'T2' || c.lane === 'G1') && (
         <TransformSection c={c} partner={c.linkId ? live.clips.find((x) => x.linkId === c.linkId && x.lane === 'A1') : undefined} />
       )}
+      {(c.lane === 'V1' || c.lane === 'V2') && c.src && <TransitionSection c={c} />}
       {info.kind === 'audio' && <AudioSection c={c} />}
+      {c.src && (info.kind === 'audio' || (info.kind === 'video' && !/\.(png|jpe?g|webp|gif)$/i.test(c.src))) && <SpeedSection c={c} />}
       {num('Start (s)', c.start, (n) => upd({ start: Math.max(0, n) }, 'Move clip'))}
       {num('Duration (s)', c.duration, (n) => n > 0 && upd({ duration: n }, 'Trim clip'))}
       {c.in != null && num('Source in (s)', c.in, (n) => upd({ in: Math.max(0, n) }, 'Slip clip'))}

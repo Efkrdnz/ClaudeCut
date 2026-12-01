@@ -9,13 +9,31 @@ import { mediaPath } from '../media/paths';
 import { mediaUrl } from '../swipe/repo';
 import type { JobCtx } from '../jobs';
 import { buildAss, buildSrt } from '../../shared/captions';
-import { clipEnd, edlDuration, normaliseEdl, type Clip, type Edl } from '../../shared/edl';
+import { clipEnd, edlDuration, normaliseEdl, spd, type Clip, type Edl } from '../../shared/edl';
 import { correctionToFfmpeg, LOOKS, type LookPreset } from '../../shared/audio';
 import { blinkRanges, POP_EXPR, type Fx } from '../../shared/fx';
 import { trackExpr, unionBox, type Track } from '../../shared/track';
 import { animated, baseValue, hasTransform, propExpr } from '../../shared/anim';
+import { dipColor, isDip, layerWindow, transOf } from '../../shared/transitions';
 
 const IMAGE = /\.(png|jpe?g|webp)$/i;
+
+/** Speed change for audio, keeping pitch (atempo takes 0.5–2 per stage, so chain stages). */
+export function atempo(speed: number): string[] {
+  if (Math.abs(speed - 1) < 1e-3) return [];
+  const out: string[] = [];
+  let s = speed;
+  while (s > 2) {
+    out.push('atempo=2');
+    s /= 2;
+  }
+  while (s < 0.5) {
+    out.push('atempo=0.5');
+    s /= 0.5;
+  }
+  out.push(`atempo=${s.toFixed(4)}`);
+  return out;
+}
 const f3 = (n: number) => n.toFixed(3);
 
 /** Build the ffmpeg arguments for an EDL. Exported for tests. */
@@ -28,10 +46,16 @@ export function buildRender(e: Edl, opts: { assName: string; fontsDir: string; e
   const inputs: string[] = [];
   const graph: string[] = [];
   let n = 0;
-  const addInput = (c: Clip, kind: 'v' | 'a') => {
+  const addInput = (c: Clip, kind: 'v' | 'a', win?: { pre: number; post: number }) => {
     const file = mediaPath(c.src!);
-    if (kind === 'v' && IMAGE.test(file)) inputs.push('-loop', '1', '-framerate', '30', '-t', f3(c.duration), '-i', file);
-    else inputs.push('-ss', f3(c.in ?? 0), '-t', f3(c.duration), '-i', file);
+    const pre = win?.pre ?? 0;
+    const post = win?.post ?? 0;
+    if (kind === 'v' && IMAGE.test(file)) inputs.push('-loop', '1', '-framerate', '30', '-t', f3(c.duration + pre + post), '-i', file);
+    else {
+      // Transitions need a little source before the in point / after the out point (held frames where there is none).
+      const from = Math.max(0, (c.in ?? 0) - pre * spd(c));
+      inputs.push('-ss', f3(from), '-t', f3((c.duration + post) * spd(c) + ((c.in ?? 0) - from)), '-i', file);
+    }
     return n++;
   };
 
@@ -41,11 +65,23 @@ export function buildRender(e: Edl, opts: { assName: string; fontsDir: string; e
   const v2Active = v2.map((c) => `between(t,${f3(c.start)},${f3(clipEnd(c))})`).join('+') || '0';
   const pip = e.mode === 'pip' && v2.length > 0;
 
+  /** Smoothstep progress of a transition centred on `cut`, in timeline time t. */
+  const pE = (cut: number, d: number) => `min(1,max(0,(t-${f3(cut - d / 2)})/${f3(d)}))`;
+  const smoothE = (x: string) => `(${x})*(${x})*(3-2*(${x}))`;
+
+  /** Picture chain for one clip; returns the overlay position options (or '' for a plain full-frame layer). */
   const videoChain = (c: Clip, k: number, label: string) => {
+    const w = layerWindow(e, c);
     const p = c.punchIn && c.punchIn > 1 ? c.punchIn : 1;
-    const moved = hasTransform(c);
+    const tin = w.pre ? w.tin : null; // overlap transition into this clip
+    const tout = w.post ? w.tout : null; // overlap transition out of it (push moves it away)
+    const moved = hasTransform(c) || !!tin || !!tout;
+    const o = w.pre; // chain time 0 = c.start - pre
+    const hold = IMAGE.test(c.src!) ? 0 : Math.max(0, w.pre - (c.in ?? 0) / spd(c));
     // Cover the frame. Transformed layers keep their whole picture (scaled down you see all of it, like the preview).
-    const f = [`[${k}:v]setpts=PTS-STARTPTS`, 'fps=30', `scale=${Math.ceil(W * p)}:${Math.ceil(H * p)}:force_original_aspect_ratio=increase`, ...(moved ? ['scale=trunc(iw/2)*2:trunc(ih/2)*2'] : [`crop=${W}:${H}`]), 'setsar=1'];
+    const f = [`[${k}:v]setpts=${spd(c) === 1 ? 'PTS-STARTPTS' : `(PTS-STARTPTS)/${spd(c)}`}`, 'fps=30'];
+    if (!IMAGE.test(c.src!) && (hold > 0 || w.post > 0)) f.push(`tpad=start_mode=clone:start_duration=${f3(hold)}:stop_mode=clone:stop_duration=${f3(w.post)}`);
+    f.push(`scale=${Math.ceil(W * p)}:${Math.ceil(H * p)}:force_original_aspect_ratio=increase`, ...(moved ? ['scale=trunc(iw/2)*2:trunc(ih/2)*2'] : [`crop=${W}:${H}`]), 'setsar=1');
     if (c.correction) {
       const cc = correctionToFfmpeg(c.correction);
       if (cc) f.push(cc);
@@ -57,43 +93,86 @@ export function buildRender(e: Edl, opts: { assName: string; fontsDir: string; e
       graph.push(f.join(','));
       return '';
     }
-    // Transform: opacity → fades → rotation → scale (clip time), then position in the overlay (timeline time).
+    // Transform: opacity → fades → transition alpha/wipe → rotation → scale (chain time), then position in the overlay (timeline time).
     f.push('format=rgba');
-    if (animated(c, 'opacity')) f.push(`geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='alpha(X,Y)*max(0,min(1,${propExpr(c, 'opacity', (v) => v, 0, 'T')}))'`);
+    if (animated(c, 'opacity')) f.push(`geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='alpha(X,Y)*max(0,min(1,${propExpr(c, 'opacity', (v) => v, o, 'T')}))'`);
     else if (baseValue(c, 'opacity') < 1) f.push(`colorchannelmixer=aa=${baseValue(c, 'opacity').toFixed(3)}`);
-    if (c.fadeIn) f.push(`fade=t=in:st=0:d=${f3(c.fadeIn)}:alpha=1`);
-    if (c.fadeOut) f.push(`fade=t=out:st=${f3(Math.max(0, c.duration - c.fadeOut))}:d=${f3(c.fadeOut)}:alpha=1`);
-    if (animated(c, 'rotation') || baseValue(c, 'rotation') !== 0) f.push(`rotate=a='(${propExpr(c, 'rotation')})*PI/180':c=0x00000000:ow='hypot(iw,ih)':oh=ow`);
-    if (animated(c, 'scale') || baseValue(c, 'scale') !== 1) {
-      const sE = `max(0.01,${propExpr(c, 'scale')})`;
+    if (c.fadeIn) f.push(`fade=t=in:st=${f3(o)}:d=${f3(c.fadeIn)}:alpha=1`);
+    if (c.fadeOut) f.push(`fade=t=out:st=${f3(o + Math.max(0, c.duration - c.fadeOut))}:d=${f3(c.fadeOut)}:alpha=1`);
+    if (tin?.type === 'dissolve') f.push(`fade=t=in:st=0:d=${f3(tin.duration)}:alpha=1`);
+    if (tin?.type === 'zoom-in') f.push(`fade=t=in:st=0:d=${f3(tin.duration / 1.6)}:alpha=1`);
+    if (tin?.type === 'wipe-left' || tin?.type === 'wipe-right') {
+      const frac = `min(1,T/${f3(tin.duration)})`;
+      const keep = tin.type === 'wipe-left' ? `gte(X,W*(1-${frac}))` : `lte(X,W*${frac})`;
+      f.push(`geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='alpha(X,Y)*${keep}':enable='lt(t,${f3(tin.duration)})'`);
+    }
+    if (animated(c, 'rotation') || baseValue(c, 'rotation') !== 0) f.push(`rotate=a='(${propExpr(c, 'rotation', (v) => v, o)})*PI/180':c=0x00000000:ow='hypot(iw,ih)':oh=ow`);
+    const zoomE = tin?.type === 'zoom-in' ? `*(1.25-0.25*${smoothE(`min(1,t/${f3(tin.duration)})`)})` : '';
+    if (animated(c, 'scale') || baseValue(c, 'scale') !== 1 || zoomE) {
+      const sE = `max(0.01,${propExpr(c, 'scale', (v) => v, o)}${zoomE})`;
       f.push(`scale=w='max(2,trunc(iw*${sE}/2)*2)':h='max(2,trunc(ih*${sE}/2)*2)':eval=frame`);
     }
-    f.push(`setpts=PTS+${f3(c.start)}/TB[${label}]`);
+    f.push(`setpts=PTS+${f3(c.start - o)}/TB[${label}]`);
     graph.push(f.join(','));
+    // Slides / pushes move the layer by a fraction of the frame
+    let dx = '';
+    let dy = '';
+    if (tin) {
+      const inv = `(1-${smoothE(pE(c.start, tin.duration))})`;
+      if (tin.type === 'slide-left' || tin.type === 'push-left') dx = `+${W}*${inv}`;
+      if (tin.type === 'slide-right' || tin.type === 'push-right') dx = `-${W}*${inv}`;
+      if (tin.type === 'slide-up') dy = `+${H}*${inv}`;
+      if (tin.type === 'slide-down') dy = `-${H}*${inv}`;
+    }
+    if (tout) {
+      const ee = smoothE(pE(clipEnd(c), tout.duration));
+      if (tout.type === 'push-left') dx += `-${W}*${ee}`;
+      if (tout.type === 'push-right') dx += `+${W}*${ee}`;
+    }
     const xE = propExpr(c, 'x', (v) => v * W, c.start);
     const yE = propExpr(c, 'y', (v) => v * H, c.start);
-    return `:x='(W-overlay_w)/2+${xE}':y='(H-overlay_h)/2+${yE}':eval=frame`;
+    return `:x='(W-overlay_w)/2+${xE}${dx}':y='(H-overlay_h)/2+${yE}${dy}':eval=frame`;
+  };
+  /** Dip-to-colour layers for the cuts on a lane. */
+  const dips = (clips: Clip[]) => {
+    for (const c of clips) {
+      const tin = transOf(e, c);
+      if (!tin || !isDip(tin.type)) continue;
+      const d = tin.duration;
+      const lbl = `dip${c.id.replace(/[^a-z0-9]/gi, '')}`;
+      graph.push(
+        `color=c=${dipColor(tin.type).replace('#', '0x')}:s=${W}x${H}:r=30:d=${f3(d)},format=rgba,fade=t=in:st=0:d=${f3(d / 2)}:alpha=1,fade=t=out:st=${f3(d / 2)}:d=${f3(d / 2)}:alpha=1,setpts=PTS+${f3(Math.max(0, c.start - d / 2))}/TB[${lbl}]`,
+      );
+      graph.push(`[${last}][${lbl}]overlay=eof_action=pass:enable='between(t,${f3(c.start - d / 2)},${f3(c.start + d / 2)})'[${lbl}o]`);
+      last = `${lbl}o`;
+    }
+  };
+  const enableOf = (c: Clip) => {
+    const w = layerWindow(e, c);
+    return `between(t,${f3(w.from)},${f3(w.to)})`;
   };
 
   const v1 = e.clips.filter((c) => c.lane === 'V1' && c.src && !hidden.has('V1')).sort((a, b) => a.start - b.start);
   const pipJobs: { label: string; c: Clip }[] = [];
   for (const c of v1) {
-    const k = addInput(c, 'v');
+    const k = addInput(c, 'v', layerWindow(e, c));
     const lbl = `v${k}`;
     const pos = videoChain(c, k, pip ? `${lbl}pre` : lbl);
     if (pip) {
       graph.push(`[${lbl}pre]split[${lbl}][${lbl}p]`);
       pipJobs.push({ label: `${lbl}p`, c });
     }
-    graph.push(`[${last}][${lbl}]overlay=eof_action=pass${pos}:enable='between(t,${f3(c.start)},${f3(clipEnd(c))})'[o${k}]`);
+    graph.push(`[${last}][${lbl}]overlay=eof_action=pass${pos}:enable='${enableOf(c)}'[o${k}]`);
     last = `o${k}`;
   }
+  dips(v1);
   for (const c of v2) {
-    const k = addInput(c, 'v');
+    const k = addInput(c, 'v', layerWindow(e, c));
     const pos = videoChain(c, k, `v${k}`);
-    graph.push(`[${last}][v${k}]overlay=eof_action=pass${pos}:enable='between(t,${f3(c.start)},${f3(clipEnd(c))})'[o${k}]`);
+    graph.push(`[${last}][v${k}]overlay=eof_action=pass${pos}:enable='${enableOf(c)}'[o${k}]`);
     last = `o${k}`;
   }
+  dips(v2);
   // PiP: face cam in a corner while b-roll / screen recording is up.
   if (pip) {
     const pw = Math.round((W * e.pip.size) / 2) * 2;
@@ -202,7 +281,7 @@ export function buildRender(e: Edl, opts: { assName: string; fontsDir: string; e
     for (const c of e.clips.filter((x) => x.lane === lane && x.src && !x.muted).sort((a, b) => a.start - b.start)) {
       const k = addInput(c, 'a');
       const ms = Math.round(c.start * 1000);
-      const af = [`[${k}:a]asetpts=PTS-STARTPTS`, 'aresample=48000', 'aformat=channel_layouts=stereo', `volume=${((c.gain ?? 0) + (animated(c, 'volume') ? 0 : baseValue(c, 'volume'))).toFixed(1)}dB`];
+      const af = [`[${k}:a]asetpts=PTS-STARTPTS`, 'aresample=48000', 'aformat=channel_layouts=stereo', ...atempo(spd(c)), `volume=${((c.gain ?? 0) + (animated(c, 'volume') ? 0 : baseValue(c, 'volume'))).toFixed(1)}dB`];
       if (animated(c, 'volume')) af.push(`volume='pow(10,(${propExpr(c, 'volume')})/20)':eval=frame`);
       if (c.fadeIn) af.push(`afade=t=in:st=0:d=${f3(c.fadeIn)}`);
       if (c.fadeOut) af.push(`afade=t=out:st=${f3(Math.max(0, c.duration - c.fadeOut))}:d=${f3(c.fadeOut)}`);

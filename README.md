@@ -221,7 +221,21 @@ Select a clip, and the **Inspector** shows its controls.
 
 Drag the bar above the toolbar to make the timeline taller or shorter.
 
-**The AI can keyframe too.** Examples: "slowly zoom in on this clip over 3 seconds", "slide the title in from the left", "fade the music out at the end".
+**Speed** (Inspector → Speed):
+- Presets from 0.25× to 5×, or any value from 0.1× to 16×.
+- The sound keeps its pitch.
+- Keyframes and captions stretch with the clip.
+- Later clips on the same track move to close or open the gap.
+
+**Transitions** (select the clip *after* a cut → Transition in):
+- **Types:** dissolve, dip to black or white, slide (4 directions), push ← / →, wipe ← / →, zoom in.
+- **Length:** 0.2–2 s, centred on the cut.
+- **Use on every cut** applies the same transition to every cut on the track.
+- **Where the footage runs out:** dissolve, slide, push, wipe and zoom need a little footage past each clip's edit points. Where there isn't any, the edge frame is held.
+
+**Fonts:** 22 bundled, open-licence fonts: Anton, Bebas Neue, Bangers, Luckiest Guy, Press Start 2P, Pacifico, Permanent Marker and more. Each is shown in its own style in the picker, and the export uses the same files.
+
+**The AI can keyframe too.** Examples: "slowly zoom in on this clip over 3 seconds", "slide the title in from the left", "fade the music out at the end", "add quick crossfades between all the clips".
 
 The export renders exactly what the preview shows:
 - Keyframes become per-frame ffmpeg expressions (rotate, scale, overlay position, alpha).

@@ -12,7 +12,7 @@ import { transcribe, whisperAvailable } from '../transcribe';
 import { mediaPath } from '../media/paths';
 import { SFX_NAMES } from '../media/sfx';
 import { rowToAsset } from '../routes/assets';
-import { clipEnd, edlDuration, type Edl } from '../../shared/edl';
+import { clipEnd, edlDuration, srcAt, srcSpan, tlAt, type Edl } from '../../shared/edl';
 import { resolveTrigger, type EditPlan, type Moment } from '../../shared/fxbuild';
 import type { TWord } from '../../shared/align';
 import { alignBoxes, srcToOut, type Track } from '../../shared/track';
@@ -56,8 +56,8 @@ export async function timelineWords(e: Edl, allowTranscribe = true) {
     const { words, source } = await sourceWords(c.src!, allowTranscribe);
     if (words.length) sources.add(source);
     const a = c.in ?? 0;
-    const b = a + c.duration;
-    for (const w of words) if (w.start >= a - 0.05 && w.start < b) out.push({ w: w.w, start: c.start + (w.start - a), end: Math.min(clipEnd(c), c.start + (w.end - a)) });
+    const b = a + srcSpan(c);
+    for (const w of words) if (w.start >= a - 0.05 && w.start < b) out.push({ w: w.w, start: tlAt(c, w.start), end: Math.min(clipEnd(c), tlAt(c, w.end)) });
   }
   out.sort((x, y) => x.start - y.start);
   return { words: out, source: [...sources].join('+') || 'none' };
@@ -185,7 +185,7 @@ export async function runCommand(
 function pictureAt(e: Edl, t: number) {
   const vis = e.clips.filter((c) => (c.lane === 'V2' || c.lane === 'V1') && c.src && !e.lanes.find((l) => l.id === c.lane)?.hidden && t >= c.start && t < clipEnd(c));
   const c = vis.find((x) => x.lane === 'V2' && !/\.(png|jpe?g|webp)$/i.test(x.src!)) ?? vis.find((x) => x.lane === 'V1');
-  return c ? { clip: c, src: c.src!, srcT: (c.in ?? 0) + (t - c.start) } : null;
+  return c ? { clip: c, src: c.src!, srcT: srcAt(c, t) } : null;
 }
 
 /** Search each main-picture source once, map hits to timeline time, optionally snap to sound. */
@@ -206,9 +206,9 @@ async function visualMoments(e: Edl, event: string, snap: boolean, vision: NonNu
       const st = times[i];
       for (const c of pics.filter((p) => p.src === src)) {
         const a = c.in ?? 0;
-        if (st >= a && st < a + c.duration) {
+        if (st >= a && st < a + srcSpan(c)) {
           out.push({
-            t: +(c.start + (st - a)).toFixed(3),
+            t: +tlAt(c, st).toFixed(3),
             label: `${ev.description}${snapped[i] ? ' · on the sound' : ''}`,
             confidence: ev.confidence,
             thumb: { src, t: st },
