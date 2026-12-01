@@ -132,3 +132,33 @@ describe('tracks (phase B)', () => {
     expect(b.warnings).toEqual([]);
   });
 });
+
+import { srcToOut } from '../src/shared/track';
+
+describe('phase C', () => {
+  it('maps source boxes through the cover crop (16:9 gameplay in a 9:16 reel)', () => {
+    // centre of a 1920×1080 source stays centred; width scales by the crop
+    const r = srcToOut({ x: 0.45, y: 0.4, w: 0.1, h: 0.2 }, { w: 1920, h: 1080 }, { w: 1080, h: 1920 });
+    expect(+(r.x + r.w / 2).toFixed(4)).toBe(0.5);
+    expect(+r.w.toFixed(4)).toBe(0.316); // 0.1 × 1920×1.7778 / 1080 = 0.31605
+    expect(+r.h.toFixed(4)).toBe(0.2);
+    // same aspect: identity
+    expect(srcToOut({ x: 0.1, y: 0.2, w: 0.3, h: 0.4 }, { w: 1920, h: 1080 }, { w: 1920, h: 1080 })).toEqual({ x: 0.1, y: 0.2, w: 0.3, h: 0.4 });
+  });
+
+  it('carries outline masks onto the flash, re-based to the clip start', () => {
+    const plan: EditPlan = {
+      understood: '',
+      trigger: { kind: 'phrase', phrase: 'x' },
+      target_object: 'towers',
+      needs_region: false,
+      region_prompt: '',
+      notes: [],
+      actions: [{ type: 'flash', count: 2, duration: 0.8, at_region: true, offset: 0.1 }],
+    };
+    const mask = { base: '/media/cache/vision/abc', fps: 15, count: 13, t0: 0, aspect: 16 / 9, punch: 1 };
+    const b = buildFxClips(plan, [{ t: 5, track: [{ t: 0, boxes: [{ x: 0.1, y: 0.2, w: 0.1, h: 0.5 }] }], mask }], { region: null, duration: 20, icon: () => null, sfxUrl: () => '', sfxNames: [] });
+    expect((b.clips[0].fx as any).mask).toEqual({ ...mask, t0: -0.1 });
+    expect(b.clips[0].name).toContain('outline');
+  });
+});

@@ -122,6 +122,9 @@ function boxedText(g: CanvasRenderingContext2D, text: string, y: number, font: s
   });
 }
 
+// Scratch canvas for tinting through outline masks.
+let tint: HTMLCanvasElement | null = null;
+
 // Offscreen picture layer, so punch zoom / shake can transform the video like the export does.
 let layerCanvas: HTMLCanvasElement | null = null;
 function layer() {
@@ -211,6 +214,27 @@ export function render(out: CanvasRenderingContext2D, e: Edl, t: number, playing
     if (c.fx!.type !== 'flash') continue;
     const fx = c.fx!;
     if (!blinkOn(fx.count, t - c.start, c.duration)) continue;
+    if (fx.mask) {
+      // Outline: tint only the object's pixels (mask in source framing, cover-cropped like the video)
+      const idx = Math.max(0, Math.min(fx.mask.count - 1, Math.floor((t - c.start - fx.mask.t0) * fx.mask.fps)));
+      const im = imageFor(`${fx.mask.base}/m_${String(idx).padStart(5, '0')}.png`);
+      if (im.complete && im.naturalWidth) {
+        tint ??= document.createElement('canvas');
+        if (tint.width !== CW || tint.height !== CH) Object.assign(tint, { width: CW, height: CH });
+        const tg = tint.getContext('2d')!;
+        tg.globalCompositeOperation = 'source-over';
+        tg.clearRect(0, 0, CW, CH);
+        tg.fillStyle = fx.color;
+        tg.fillRect(0, 0, CW, CH);
+        tg.globalCompositeOperation = 'destination-in';
+        drawCover(tg, im, im.naturalWidth, im.naturalHeight, fx.mask.punch);
+        g.save();
+        g.globalAlpha = fx.opacity;
+        g.drawImage(tint, 0, 0);
+        g.restore();
+      }
+      continue;
+    }
     const boxes = fx.track?.length ? trackAt(fx.track, t - c.start) : [fx.region ?? { x: 0, y: 0, w: 1, h: 1 }];
     g.save();
     g.globalAlpha = fx.opacity;

@@ -25,7 +25,7 @@ Every command breaks into three parts:
 |---|---|---|
 | **A** | Command bar, effects engine (preview and export), phrase, marker and time triggers, drawn regions, review | ✅ done |
 | **B** | "Find the moments" with Gemini: visual events, frame refinement, sound snapping, object boxes tracked over the effect window | ✅ built (tested with scripted vision; real Gemini to be checked on your footage) |
-| **C** | GPU vision pack (Python sidecar): tracked masks and icons, audio cue matching | needs a sample clip and the GPU install |
+| **C** | Vision pack (Python sidecar): frame-by-frame following + outline masks; Lite = OpenCV (tested), Full = SAM 2.1 on NVIDIA (written, untested here) | ✅ built |
 
 ## Phase B: how it works
 
@@ -40,3 +40,31 @@ Every command breaks into three parts:
 - **Review.** Each moment shows a thumbnail with the boxes found and Gemini's confidence. A drawn box is only needed where nothing was found.
 - **Caches.** Event search per file and wording (`<file>.vision.json`), and frames (`cache/frames`).
 - **Testing without Gemini.** `ARK_FAKE_VISION=<spec.json>` returns scripted events and boxes. See `src/server/vision/index.ts`.
+
+## Phase C: the vision pack
+
+**What it does.** `vision-pack/ark_vision.py` is started per request by the server (`src/server/vision/pack.ts`):
+- **Input:** a source video, a time window, and seed boxes (Gemini's, in source-frame fractions).
+- **Output:** per-frame boxes at 15 fps, plus RGBA outline masks when a flash targets the object.
+
+**Backends.** Chosen automatically; SAM 2 falls back to Lite if the GPU path fails.
+- **Lite:** OpenCV CSRT tracker (template-matching fallback), plus GrabCut on a crop around each box.
+- **Full:** the SAM 2.1 hiera-small video predictor on CUDA, seeded with the same boxes.
+
+**Install** (Add Connection → AI vision): `uv` creates `<data>/vision-pack/venv`.
+- **Lite:** OpenCV.
+- **Full:** also CUDA PyTorch (cu124), SAM 2 from its source zip (`SAM2_BUILD_CUDA=0`, so no Git or compiler is needed), and the checkpoint from `dl.fbaipublicfiles.com`.
+
+**Coordinates.** Source boxes and masks go through the same cover-crop and punch-in as the video (`srcToOut`). The same detections work in 16:9 and 9:16 timelines.
+
+**Rendering.**
+- Export: the mask sequence is scaled and cropped like the video, tinted with `colorchannelmixer`, and overlaid on the blink schedule.
+- Preview: the canvas uses `destination-in` compositing with the same frames.
+
+**Tested in the build container (CPU only, no model downloads):**
+- the Lite install through the app;
+- tracking of a panning scene (within ~2–6 px at 1920 wide);
+- outline masks;
+- export and preview.
+
+The SAM 2 path follows Meta's published video-predictor API, but has only been written, not run here.

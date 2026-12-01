@@ -67,6 +67,8 @@ export interface Moment {
   confidence?: number;
   thumb?: { src: string; t: number }; // source frame for the review list
   track?: Track; // where the target object is, keyframes relative to the moment
+  mask?: { base: string; fps: number; count: number; t0: number; aspect: number; punch: number }; // outline, t0 relative to the moment
+  tracker?: string; // which backend followed it
 }
 
 export interface TriggerContext {
@@ -121,11 +123,12 @@ export interface BuildContext {
 }
 
 /** Plan + approved moments → clips (all sharing one group id). */
-export function buildFxClips(plan: EditPlan, input: (number | { t: number; track?: Track })[], b: BuildContext): { clips: Clip[]; group: string; warnings: string[] } {
+export function buildFxClips(plan: EditPlan, input: (number | { t: number; track?: Track; mask?: Moment['mask'] })[], b: BuildContext): { clips: Clip[]; group: string; warnings: string[] } {
   const group = newId();
   const clips: Clip[] = [];
   const warnings: string[] = [];
-  const moments = input.map((m) => (typeof m === 'number' ? { t: m, track: undefined } : m)).sort((x, y) => x.t - y.t);
+  const moments = input.map((m) => (typeof m === 'number' ? { t: m, track: undefined, mask: undefined } : m)).sort((x, y) => x.t - y.t);
+  const maskOf = (t: number) => moments.find((m) => m.t === t)?.mask;
   const ts = moments.map((m) => m.t);
   const trackOf = (t: number) => moments.find((m) => m.t === t)?.track;
   /** Track re-based to a clip that starts `off` seconds after the moment. */
@@ -196,8 +199,16 @@ export function buildFxClips(plan: EditPlan, input: (number | { t: number; track
           fx(
             at,
             dur,
-            { type: 'flash', color: a.color ?? '#ff2a2a', opacity: a.opacity ?? 0.45, count: a.count ?? 2, region, track: tr?.length ? shift(tr, off) : undefined },
-            `Flash ×${a.count ?? 2}${tr?.length ? ' (tracked)' : ''}`,
+            {
+              type: 'flash',
+              color: a.color ?? '#ff2a2a',
+              opacity: a.opacity ?? 0.45,
+              count: a.count ?? 2,
+              region,
+              track: tr?.length ? shift(tr, off) : undefined,
+              mask: a.at_region && maskOf(t) ? { ...maskOf(t)!, t0: +(maskOf(t)!.t0 - off).toFixed(3) } : undefined,
+            },
+            `Flash ×${a.count ?? 2}${a.at_region && maskOf(t) ? ' (outline)' : tr?.length ? ' (tracked)' : ''}`,
           ),
         );
       } else if (a.type === 'zoom') {

@@ -73,6 +73,15 @@
       {
         "from": "resources/fonts",
         "to": "resources/fonts"
+      },
+      {
+        "from": "vision-pack",
+        "to": "vision-pack",
+        "filter": [
+          "*.py",
+          "*.txt",
+          "*.md"
+        ]
       }
     ],
     "asarUnpack": [

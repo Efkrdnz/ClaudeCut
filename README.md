@@ -191,7 +191,10 @@ Timelines can now be **9:16, 16:9, 1:1 or 4:5** (16:9 for gameplay). Add any vid
 - *"… make the towers blink"* locates the towers in each moment and the blink follows them as the camera moves.
 - Without a key, it falls back to markers (M) and a drawn box.
 
-**Not yet (phase C):** outline masks instead of boxes, and frame-by-frame tracking of small, fast items. This needs the GPU vision pack (SAM 2).
+**Phase C: vision pack (Add Connection → AI vision).** Effects follow objects frame by frame, and blinks tint the object's **outline** instead of a box.
+- **Lite:** CPU, OpenCV, about 60 MB.
+- **GPU:** NVIDIA, SAM 2.1, about 5 GB.
+- Details are in `docs/AI_EDIT_PLAN.md`.
 
 ## Tests
 

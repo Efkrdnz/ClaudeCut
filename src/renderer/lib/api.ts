@@ -155,6 +155,12 @@ export const api = {
   renameTimeline: (id: string, name: string) => req('PATCH', `/api/timelines/${id}`, { name }),
   createTimeline: (project_id: string, name: string, session_id?: string | null) => req<{ id: string }>('POST', '/api/timelines', { project_id, name, session_id }),
   deleteTimeline: (id: string) => req('DELETE', `/api/timelines/${id}`),
+  vision: (refresh = false) =>
+    req<{ gemini: boolean; pack: { installed: 'none' | 'lite' | 'full'; opencv: boolean; sam2: boolean; cuda: boolean; device: string; errors: string[]; backend: 'sam2' | 'opencv' | null } }>(
+      'GET',
+      `/api/vision${refresh ? '?refresh=1' : ''}`,
+    ),
+  installVision: (tier: 'lite' | 'full') => req<{ job: Job }>('POST', '/api/vision/install', { tier }),
   editCommand: (id: string, b: { command: string; edl: unknown; playhead: number; selection: { start: number; end: number } | null }) =>
     req<{ job: Job }>('POST', `/api/timelines/${id}/command`, b),
   timelineWords: (edl: unknown) => req<{ words: { w: string; start: number; end: number }[]; source: string }>('POST', '/api/timelines/words', { edl }),

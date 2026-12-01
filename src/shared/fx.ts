@@ -39,6 +39,10 @@ export const FxSchema = z.discriminatedUnion('type', [
     count: z.number().int().min(0).max(20).default(2),
     region: RegionSchema.nullable().default(null),
     track: z.array(z.object({ t: N, boxes: z.array(RegionSchema) })).optional(), // boxes that move with the camera
+    // Outline masks from the vision pack: PNG sequence <base>/m_00000.png … in source framing
+    mask: z
+      .object({ base: z.string(), fps: N, count: z.number().int(), t0: N, aspect: N, punch: N.default(1) })
+      .optional(),
   }),
   z.object({ type: z.literal('zoom'), scale: N.min(1.02).max(3).default(1.25), x: N.default(0.5), y: N.default(0.5) }),
   z.object({ type: z.literal('shake'), intensity: N.min(0.002).max(0.08).default(0.015) }),

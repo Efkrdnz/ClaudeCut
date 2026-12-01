@@ -15,7 +15,11 @@ import { rowToAsset } from '../routes/assets';
 import { clipEnd, edlDuration, type Edl } from '../../shared/edl';
 import { resolveTrigger, type EditPlan, type Moment } from '../../shared/fxbuild';
 import type { TWord } from '../../shared/align';
-import { alignBoxes, type Track } from '../../shared/track';
+import { alignBoxes, srcToOut, type Track } from '../../shared/track';
+import type { Region } from '../../shared/fx';
+import type { Clip } from '../../shared/edl';
+import { probe } from '../media/ffmpeg';
+import { packReady, packTrack } from '../vision/pack';
 import { findEventsCached, snapToSound, visionProvider } from '../vision';
 import type { JobCtx } from '../jobs';
 
@@ -128,7 +132,8 @@ export async function runCommand(inp: CommandInput, ctx: JobCtx): Promise<{ plan
     ctx.step(`Locating “${plan.target_object}”`, 0.8);
     const off = Math.min(0, ...plan.actions.filter((a) => a.at_region).map((a) => a.offset ?? 0));
     const span = Math.max(0.6, ...plan.actions.filter((a) => a.at_region).map((a) => (a.offset ?? 0) + (a.duration ?? 1)));
-    await locateTracks(inp.edl, moments.slice(0, 30), plan.target_object, off, span, vision);
+    const masks = plan.actions.some((a) => a.at_region && a.type === 'flash');
+    await locateTracks(inp.edl, moments.slice(0, 30), plan.target_object, off, span, vision, { masks });
     const missed = moments.slice(0, 30).filter((m) => !m.track?.some((k) => k.boxes.length)).length;
     if (missed) plan.notes.push(`Couldn’t find “${plan.target_object}” at ${missed} moment(s); those fall back to a drawn region or the whole frame.`);
     plan.needs_region = missed > 0 && plan.needs_region;
@@ -183,27 +188,70 @@ async function visualMoments(e: Edl, event: string, snap: boolean, vision: NonNu
   return out.filter((m, i) => i === 0 || m.t - out[i - 1].t > 0.15);
 }
 
-/** Boxes of the target around each moment (every 0.2 s over the effect window) → tracks. */
-async function locateTracks(e: Edl, moments: Moment[], object: string, off: number, span: number, vision: NonNullable<ReturnType<typeof visionProvider>>) {
+/** Boxes of the target around each moment → tracks in output-frame space (and outline masks with the vision pack). */
+async function locateTracks(
+  e: Edl,
+  moments: Moment[],
+  object: string,
+  off: number,
+  span: number,
+  vision: NonNullable<ReturnType<typeof visionProvider>>,
+  opts: { masks: boolean },
+) {
   const step = 0.2;
-  const frames: { m: number; rel: number; file: string; t: number }[] = [];
+  const frames: { m: number; rel: number; file: string; t: number; clip: Clip }[] = [];
   moments.forEach((m, mi) => {
     const n = Math.min(6, Math.max(1, Math.round((span - off) / step) + 1));
     for (let k = 0; k < n; k++) {
       const rel = +(off + (k * (span - off)) / Math.max(1, n - 1)).toFixed(3);
       const p = pictureAt(e, m.t + rel);
-      if (p) frames.push({ m: mi, rel, file: mediaPath(p.src), t: p.srcT });
+      if (p) frames.push({ m: mi, rel, file: mediaPath(p.src), t: p.srcT, clip: p.clip });
     }
     m.thumb ??= (() => {
       const p = pictureAt(e, m.t);
       return p ? { src: p.src, t: p.srcT } : undefined;
     })();
   });
-  const boxes = await vision.locate(frames.map((f) => ({ file: f.file, t: f.t })), object);
-  moments.forEach((m, mi) => {
-    const tr: Track = frames.map((f, i) => ({ f, i })).filter((x) => x.f.m === mi).map(({ f, i }) => ({ t: f.rel, boxes: boxes[i] ?? [] }));
-    // Keep only keyframes that found something; align box order across keyframes.
-    const found = tr.filter((k) => k.boxes.length);
-    m.track = found.length ? alignBoxes(found) : [];
-  });
+  const found = await vision.locate(frames.map((f) => ({ file: f.file, t: f.t })), object);
+  const usePack = await packReady();
+  const dims = new Map<string, { w: number; h: number }>();
+  const dimsOf = async (file: string) => {
+    if (!dims.has(file)) {
+      const p = await probe(file);
+      dims.set(file, { w: p.width, h: p.height });
+    }
+    return dims.get(file)!;
+  };
+  const out = { w: e.width, h: e.height };
+
+  for (const [mi, m] of moments.entries()) {
+    const fr = frames.map((f, i) => ({ f, boxes: found[i] ?? [] })).filter((x) => x.f.m === mi);
+    const firstHit = fr.find((x) => x.boxes.length);
+    if (!firstHit) {
+      m.track = [];
+      continue;
+    }
+    const { clip, file } = firstHit.f;
+    const src = await dimsOf(file);
+    const punch = clip.punchIn ?? 1;
+    const conv = (b: Region) => srcToOut(b, src, out, punch);
+    let srcTrack: Track = alignBoxes(fr.filter((x) => x.boxes.length).map((x) => ({ t: x.f.rel, boxes: x.boxes })));
+    m.tracker = vision.name === 'gemini' ? 'Gemini keyframes' : `${vision.name} keyframes`;
+
+    // Vision pack: follow every frame from the first sighting, and cut out the outline.
+    if (usePack) {
+      const startRel = firstHit.f.rel;
+      const srcStart = firstHit.f.t;
+      const srcEnd = srcStart + Math.max(0.2, span - startRel);
+      try {
+        const pt = await packTrack(file, srcStart, srcEnd, firstHit.boxes, opts.masks);
+        srcTrack = pt.frames.map((k) => ({ t: +(startRel + k.t).toFixed(3), boxes: k.boxes.map(([x, y, w, h]) => ({ x, y, w, h })) }));
+        m.tracker = pt.backend;
+        if (pt.masks) m.mask = { base: pt.masks.base, fps: pt.fps, count: pt.masks.count, t0: startRel, aspect: src.w / src.h, punch };
+      } catch (err) {
+        m.tracker = `${m.tracker} (vision pack failed: ${(err as Error).message.slice(0, 80)})`;
+      }
+    }
+    m.track = srcTrack.map((k) => ({ t: k.t, boxes: k.boxes.map(conv) }));
+  }
 }

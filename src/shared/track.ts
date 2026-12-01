@@ -83,3 +83,16 @@ export function trackExpr(track: Track, j: number, t0: number, pick: (r: Region)
   }
   return `if(lt(t,${(t0 + keys[0].t).toFixed(3)}),${pick(keys[0].boxes[j]).toFixed(1)},${expr})`;
 }
+
+/**
+ * Source-frame fractions → output-frame fractions, through the same cover-crop + punch-in the
+ * video gets (so boxes found on a 16:9 source still land right in a 9:16 reel).
+ */
+export function srcToOut(r: Region, src: { w: number; h: number }, out: { w: number; h: number }, punch = 1): Region {
+  const s = Math.max(out.w / src.w, out.h / src.h) * punch;
+  const dw = src.w * s;
+  const dh = src.h * s;
+  const ox = (out.w - dw) / 2;
+  const oy = (out.h - dh) / 2;
+  return { x: (r.x * dw + ox) / out.w, y: (r.y * dh + oy) / out.h, w: (r.w * dw) / out.w, h: (r.h * dh) / out.h };
+}

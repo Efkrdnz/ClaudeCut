@@ -111,6 +111,20 @@ export function buildRender(e: Edl, opts: { assName: string; fontsDir: string; e
     const fx = c.fx as Extract<Fx, { type: 'flash' }>;
     const en = blinkRanges(c.start, c.duration, fx.count).map(([a, b]) => `between(t,${f3(a)},${f3(b)})`).join('+');
     const hex = fx.color.replace('#', '');
+    if (fx.mask) {
+      // Outline mask sequence (source framing) → same cover-crop/punch as the video → tinted.
+      const dir = mediaPath(`${fx.mask.base}/m_00000.png`).replace(/m_00000\.png$/, '');
+      inputs.push('-framerate', String(fx.mask.fps), '-start_number', '0', '-i', `${dir}m_%05d.png`);
+      const k = n++;
+      const p = fx.mask.punch > 1 ? fx.mask.punch : 1;
+      const [R, G, B] = [0, 2, 4].map((o) => parseInt(hex.slice(o, o + 2), 16) / 255);
+      graph.push(
+        `[${k}:v]format=rgba,scale=${Math.ceil(W * p)}:${Math.ceil(H * p)}:force_original_aspect_ratio=increase,crop=${W}:${H},colorchannelmixer=rr=${R.toFixed(3)}:gg=${G.toFixed(3)}:bb=${B.toFixed(3)}:aa=${fx.opacity.toFixed(2)},setpts=PTS+${f3(Math.max(0, c.start + fx.mask.t0))}/TB[mk${k}]`,
+      );
+      graph.push(`[${last}][mk${k}]overlay=eof_action=pass:enable='${en}'[fm${k}]`);
+      last = `fm${k}`;
+      continue;
+    }
     if (fx.track?.length) {
       const nBoxes = Math.max(...fx.track.map((k) => k.boxes.length));
       for (let j = 0; j < nBoxes; j++) {

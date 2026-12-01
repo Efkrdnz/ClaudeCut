@@ -2,6 +2,7 @@ import * as D from '@radix-ui/react-dialog';
 import type { Brand } from '@shared/types';
 import { HeyGenConnection } from '../modules/avatar/HeyGen';
 import { Connections } from '../modules/deliver/Connections';
+import { VisionPackCard } from '../modules/vision/VisionPack';
 
 export function AddConnectionDialog({ open, onOpenChange, brand }: { open: boolean; onOpenChange(o: boolean): void; brand: Brand | null }) {
   return (
@@ -13,8 +14,9 @@ export function AddConnectionDialog({ open, onOpenChange, brand }: { open: boole
           <D.Description className="mt-1 text-[12px] text-ink-3">
             Credentials and account tokens are stored encrypted with your Windows account and only sent to the service they belong to.
           </D.Description>
-          <div className="mt-4">
+          <div className="mt-4 space-y-2">
             <HeyGenConnection compact />
+            <VisionPackCard />
           </div>
           <div className="mb-1.5 mt-4 text-[11px] font-bold uppercase tracking-wide text-ink-3">Publishing</div>
           <Connections brandId={brand?.id ?? null} />

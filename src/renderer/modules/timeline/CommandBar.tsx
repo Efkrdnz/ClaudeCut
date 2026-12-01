@@ -88,7 +88,7 @@ export function CommandBar({ timelineId }: { timelineId: string }) {
       const e = useEdl.getState().live!;
       const chosen = prop.moments.filter((_, i) => prop.picked[i]);
       const ts = chosen.map((m) => m.t);
-      const built = buildFxClips(prop.plan, chosen.map((m) => ({ t: m.t, track: m.track?.length ? m.track : undefined })), {
+      const built = buildFxClips(prop.plan, chosen.map((m) => ({ t: m.t, track: m.track?.length ? m.track : undefined, mask: m.mask })), {
         region: useFxUi.getState().region,
         duration: edlDuration(e),
         icon: (i) => icons.get(i) ?? null,
@@ -201,7 +201,8 @@ export function CommandBar({ timelineId }: { timelineId: string }) {
           </div>
           {prop.plan.target_object && tracked > 0 && (
             <div className="text-[11px] text-payoff">
-              Found “{prop.plan.target_object}” at {tracked} of {pickedCount} moment{pickedCount === 1 ? '' : 's'}: the effect follows it.
+              Found “{prop.plan.target_object}” at {tracked} of {pickedCount} moment{pickedCount === 1 ? '' : 's'}: the effect follows it
+              {prop.moments.some((m) => m.mask) ? ' and tints its outline' : ''} ({[...new Set(prop.moments.map((m) => m.tracker).filter(Boolean))].join(', ')}).
             </div>
           )}
           <div className="grid max-h-[210px] grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-1.5 overflow-y-auto pr-1">
@@ -254,6 +255,7 @@ function MomentCard({ m, on, toggle, jump }: { m: Moment; on: boolean; toggle(v:
         <button type="button" onClick={jump} className="font-mono text-gold hover:underline">
           {fmt(m.t)}
         </button>
+        {m.mask && <span className="rounded bg-payoff/20 px-1 text-[9px] font-bold text-payoff" title={`Outline from ${m.tracker}`}>OUTLINE</span>}
         {m.confidence != null && <span className="ml-auto text-[10px] text-ink-3">{Math.round(m.confidence * 100)}%</span>}
       </label>
       <div className="truncate px-1.5 pb-1 text-[11px] text-ink-2" title={m.label}>

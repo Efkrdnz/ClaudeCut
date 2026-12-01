@@ -26,9 +26,9 @@ export interface RunResult {
   stderr: string;
 }
 
-export function run(cmd: string, args: string[], opts: { timeoutMs?: number; onStderr?: (s: string) => void; cwd?: string } = {}): Promise<RunResult> {
+export function run(cmd: string, args: string[], opts: { timeoutMs?: number; onStderr?: (s: string) => void; cwd?: string; env?: NodeJS.ProcessEnv } = {}): Promise<RunResult> {
   return new Promise((resolve, reject) => {
-    const child = spawn(cmd, args, { windowsHide: true, cwd: opts.cwd });
+    const child = spawn(cmd, args, { windowsHide: true, cwd: opts.cwd, env: opts.env });
     let stdout = '';
     let stderr = '';
     const t = opts.timeoutMs ? setTimeout(() => child.kill(), opts.timeoutMs) : null;
