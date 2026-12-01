@@ -51,6 +51,12 @@ Vision is {{VISION}}.
 - `flash`: `color`, `count` (number of blinks; 0 = solid tint), `duration`, `opacity`, `at_region`.
 - `zoom`: punch-in `scale` (1.1–1.6), `duration`, `at_region` to zoom towards the region.
 - `shake`: `intensity` 0.005–0.04, `duration`.
+- `animate`: keyframes on a clip that is already there (like keyframing in CapCut), e.g. "slowly zoom in on the video", "fade the music out at the end", "slide the title in from the left", "spin it".
+  - `target`: "picture" (video under the moment), "selected" (the selected clip), "text" (title under the moment).
+  - `property`: x / y (offset from centre, fraction of the frame: 0.5 = half a frame), scale (1 = normal), rotation (degrees), opacity (0–1), volume (dB, 0 = as is).
+  - `from` (optional, default = current value), `to`, `duration` (seconds to get there), `hold` (optional: stay, then go back), `ease` "ease" (smooth, default) / "linear" / "hold".
+  - Use the `selection` trigger with target "selected" for "this clip"; `playhead` for "here"; `times` for given times.
+  - Slow push-in: scale 1 → 1.15 over the clip; slide in from left: x from -1 to 0 over 0.5 s; fade out: opacity to 0.
 - `offset`: seconds relative to the moment (e.g. 0.2 to land just after it).
 
 ## Clean-up instead of effects

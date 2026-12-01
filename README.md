@@ -193,6 +193,42 @@ How it works:
 ![Editor mode](docs/screenshots/editor-mode-new.png)
 ![Clean-up preview](docs/screenshots/editor-cleanup-preview.png)
 
+### Editing like CapCut: transform, keyframes, text
+
+Select a clip, and the **Inspector** shows its controls.
+- **Transform:** Position X/Y, Scale, Rotation and Opacity, each a slider plus a number.
+- **Audio:** Volume (for a video, this sets the volume of its sound).
+- **Fades:** fade in and fade out.
+- **Text clips:** font, size, fill, outline, background and alignment.
+
+**Keyframes.** Press ◆ next to a property to key it at the playhead. Move the playhead, change the value, and a second keyframe is added: the clip now animates between them.
+- ◀ ▶ jump between keyframes.
+- **Keyframe motion** sets the easing: smooth, linear or hold.
+- The toolbar ◆ (or **K**) keys every property at once.
+- Keyframes show as diamonds on the clip in the timeline; click one to jump to it.
+
+**On the video:**
+- Drag the selected clip to move it. It snaps to the centre; hold Shift to move freely.
+- Drag a corner to scale it.
+- Drag the dot below it to rotate. It snaps to 45°; hold Shift for 15° steps.
+
+**Toolbar:**
+- **Split** (C or Ctrl+B)
+- **Delete** (Del)
+- **Duplicate** (Ctrl+D)
+- **◆ Keyframe** (K)
+- **+ Text**
+
+Drag the bar above the toolbar to make the timeline taller or shorter.
+
+**The AI can keyframe too.** Examples: "slowly zoom in on this clip over 3 seconds", "slide the title in from the left", "fade the music out at the end".
+
+The export renders exactly what the preview shows:
+- Keyframes become per-frame ffmpeg expressions (rotate, scale, overlay position, alpha).
+- Text becomes moving and transforming libass events.
+
+![Keyframes](docs/screenshots/editor-keyframes.png)
+
 ## AI edit commands (phase A of `docs/AI_EDIT_PLAN.md`)
 
 In any timeline, type into **Ask ARK to edit…**. For example:

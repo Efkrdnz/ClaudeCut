@@ -6,7 +6,7 @@ import { config } from '../config';
 import { getJob } from '../jobs';
 import { usageSummary } from '../ai/usage';
 import { claudeStatus } from '../ai/claude';
-import { geminiAvailable } from '../ai/gemini';
+import { geminiAvailable, geminiModel } from '../ai/gemini';
 import { whisperAvailable } from '../transcribe';
 import { ffmpegAvailable, ffmpegPath, ffmpegStatus } from '../media/ffmpeg';
 import { ytdlpPath } from '../ingest/ytdlp';
@@ -29,7 +29,7 @@ const Layout = z.object({
 export async function coreRoutes(app: FastifyInstance) {
   app.get('/api/status', (): ProviderStatus => ({
     claude: claudeStatus(),
-    gemini: { available: geminiAvailable(), model: config.gemini.model },
+    gemini: { available: geminiAvailable(), model: geminiModel() },
     whisper: {
       available: whisperAvailable(),
       detail: whisperAvailable() ? config.whisper.model : 'Set WHISPER_CPP_PATH and WHISPER_MODEL_PATH',

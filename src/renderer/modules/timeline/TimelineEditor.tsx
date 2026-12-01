@@ -19,8 +19,14 @@ import {
   ZoomIn,
   ChevronsLeftRightEllipsis,
   ArrowLeftToLine,
+  Copy,
+  Diamond,
+  Trash2,
+  TextCursorInput,
 } from 'lucide-react';
-import { deleteClips, edlDuration, normaliseEdl, splitAt, type Edl } from '@shared/edl';
+import { useUi } from '../../lib/store';
+import { keyframeAt, TEXT_DEFAULT, toggleKeyframe, type Prop } from '@shared/anim';
+import { addClips, clipEnd, deleteClips, edlDuration, newId, normaliseEdl, splitAt, type Clip, type Edl } from '@shared/edl';
 import { CAPTION_STYLES } from '@shared/captions';
 import type { AutoCutReport, Job } from '@shared/types';
 import { api } from '../../lib/api';
@@ -30,6 +36,7 @@ import {
   loadEdl,
   redo,
   redoLabel,
+  select,
   setPlayhead,
   setPlaying,
   setTool,
@@ -64,6 +71,58 @@ const fmt = (t: number) => {
   return `${String(m).padStart(2, '0')}:${s.toFixed(2).padStart(5, '0')}`;
 };
 
+// ── Editing actions (toolbar + shortcuts) ──
+/** Split the selected clips at the playhead (or everything under it when nothing is selected). */
+function splitHere() {
+  const s = useEdl.getState();
+  const sel = s.live?.clips.filter((c) => s.selection.includes(c.id) && s.playhead > c.start && s.playhead < clipEnd(c)) ?? [];
+  if (!sel.length) return apply((x) => splitAt(x, s.playhead), 'Split');
+  apply((x) => {
+    const linked = new Set(sel.flatMap((c) => [c.id, ...x.clips.filter((y) => c.linkId && y.linkId === c.linkId).map((y) => y.id)]));
+    const keep = x.clips.filter((c) => !linked.has(c.id));
+    const cut = splitAt({ ...x, clips: x.clips.filter((c) => linked.has(c.id)) }, s.playhead);
+    return { ...x, clips: [...keep, ...cut.clips] };
+  }, 'Split');
+}
+function duplicateSel() {
+  const s = useEdl.getState();
+  if (!s.live || !s.selection.length) return;
+  const ids: string[] = [];
+  apply((x) => {
+    const src = x.clips.filter((c) => s.selection.includes(c.id));
+    const add: Clip[] = [];
+    const links = new Map<string, string>();
+    for (const c of src) {
+      const group = [c, ...x.clips.filter((y) => c.linkId && y.linkId === c.linkId && y.id !== c.id && !s.selection.includes(y.id))];
+      for (const g of group) {
+        const link = g.linkId ? (links.get(g.linkId) ?? links.set(g.linkId, newId()).get(g.linkId)) : undefined;
+        const id = newId();
+        if (g.id === c.id) ids.push(id);
+        add.push({ ...g, id, start: clipEnd(c) + (g.start - c.start), linkId: link, group: undefined });
+      }
+    }
+    return addClips(x, add);
+  }, 'Duplicate');
+  select(ids);
+}
+function addText() {
+  const s = useEdl.getState();
+  if (!s.live) return;
+  const id = newId();
+  apply((x) => addClips(x, [{ id, lane: 'T2', start: s.playhead, duration: 3, text: 'Your text', textStyle: { ...TEXT_DEFAULT } }]), 'Add text');
+  select([id]);
+}
+/** CapCut's keyframe button: key every transform property of the selected clip at the playhead (or remove them). */
+function keyAll() {
+  const s = useEdl.getState();
+  const c = s.live?.clips.find((x) => x.id === s.selection[0]);
+  if (!c || s.playhead < c.start || s.playhead > clipEnd(c)) return;
+  const rel = s.playhead - c.start;
+  const props: Prop[] = c.lane.startsWith('A') ? ['volume'] : ['x', 'y', 'scale', 'rotation', 'opacity'];
+  const on = props.some((p) => keyframeAt(c, p, rel));
+  apply((x) => ({ ...x, clips: x.clips.map((y) => (y.id === c.id ? props.reduce((acc, p) => (!!keyframeAt(acc, p, rel) === on ? toggleKeyframe(acc, p, rel) : acc), y) : y)) }), on ? 'Remove keyframes' : 'Add keyframes');
+}
+
 export function TimelineEditor({ timelineId }: { timelineId: string }) {
   const qc = useQueryClient();
   const q = useQuery({ queryKey: ['timeline', timelineId], queryFn: () => api.timeline(timelineId) });
@@ -76,6 +135,14 @@ export function TimelineEditor({ timelineId }: { timelineId: string }) {
   const [err, setErr] = useState<string | null>(null);
   const autocut = useJob(acJob, [['usage']]);
   const exporting = useJob(exJob, [['timeline', timelineId]]);
+  const editorMode = useUi((s) => s.mode) === 'editor';
+  const [lanesH, setLanesH] = useState(() => {
+    try {
+      return Number(localStorage.getItem('ark.lanesH')) || 300;
+    } catch {
+      return 300;
+    }
+  });
 
   useEffect(() => {
     if (q.data) loadEdl(q.data.id, normaliseEdl(q.data.edl));
@@ -116,7 +183,9 @@ export function TimelineEditor({ timelineId }: { timelineId: string }) {
       else if (e.key === ' ') setPlaying(!s.playing);
       else if (e.key === 'Delete' || e.key === 'Backspace') {
         if (s.selection.length) apply((x) => deleteClips(x, s.selection, e.shiftKey), e.shiftKey ? 'Ripple delete' : 'Delete');
-      } else if (e.key.toLowerCase() === 'c' && !mod) apply((x) => splitAt(x, s.playhead), 'Cut at playhead');
+      } else if ((e.key.toLowerCase() === 'c' && !mod) || (mod && e.key.toLowerCase() === 'b')) splitHere();
+      else if (mod && e.key.toLowerCase() === 'd') duplicateSel();
+      else if ((e.key === 'k' || e.key === 'K') && !mod) keyAll();
       else if (e.key === 'ArrowLeft') setPlayhead(s.playhead - (e.shiftKey ? 1 : 1 / 30));
       else if (e.key === 'ArrowRight') setPlayhead(s.playhead + (e.shiftKey ? 1 : 1 / 30));
       else if ((e.key === 'm' || e.key === 'M') && !mod) {
@@ -165,15 +234,15 @@ export function TimelineEditor({ timelineId }: { timelineId: string }) {
   };
 
   return (
-    <div className="flex h-full min-h-0 flex-col gap-2 overflow-y-auto p-2">
+    <div className="flex h-full min-h-0 flex-col gap-2 overflow-hidden p-2">
       {/* Tabs row */}
       <div className="flex flex-wrap items-center gap-1.5">
-        {(
-          [
+        {editorMode && <span className="truncate text-[14px] font-semibold text-ink">{t.name}</span>}
+        {(editorMode ? [] : ([
             ['reel', 'Make Reel'],
             ['live', '● Live'],
             ['pip', 'PiP'],
-          ] as const
+          ] as const)
         ).map(([id, label]) => (
           <button
             key={id}
@@ -188,9 +257,9 @@ export function TimelineEditor({ timelineId }: { timelineId: string }) {
           </button>
         ))}
         <div className="flex-1" />
-        <Button size="sm" className="h-8" variant="gold" onClick={runAutoCut} disabled={running || !t.session_id} title={t.session_id ? 'Claude edits the takes to the swipe’s pacing' : 'This timeline has no filming session'}>
+        {(!editorMode || t.session_id) && <Button size="sm" className="h-8" variant="gold" onClick={runAutoCut} disabled={running || !t.session_id} title={t.session_id ? 'Claude edits the takes to the swipe’s pacing' : 'This timeline has no filming session'}>
           <Sparkles size={14} /> {running ? `${autocut?.step ?? 'AutoCut'}…` : 'AutoCut'}
-        </Button>
+        </Button>}
         <Button size="sm" className="h-8" onClick={runExport} disabled={exporting?.status === 'running' || edlDuration(live) === 0}>
           <Download size={14} /> {exporting?.status === 'running' ? `Export ${Math.round(exporting.progress * 100)}%` : 'Export'}
         </Button>
@@ -216,21 +285,44 @@ export function TimelineEditor({ timelineId }: { timelineId: string }) {
       {report && <ReportBar r={report} onClose={() => setReport(null)} />}
 
       {/* Preview + side panel */}
-      <div className="flex min-h-[240px] shrink-0 gap-2" style={{ height: 'min(44%, 520px)' }}>
+      <div className="flex min-h-[220px] flex-1 gap-2">
         <div className="flex min-w-0 flex-1 flex-col items-center gap-1.5">
           <div className="relative min-h-0 w-full flex-1">
             <Preview />
           </div>
           <Transport />
         </div>
-        <div className="w-[300px] shrink-0">{tab === 'live' ? <LivePanel sessionId={t.session_id} /> : <SidePanel sessionId={t.session_id} tab={tab} />}</div>
+        <div className="w-[330px] shrink-0">{tab === 'live' ? <LivePanel sessionId={t.session_id} /> : <SidePanel sessionId={t.session_id} tab={tab} />}</div>
       </div>
 
+      <div
+        className="-my-1 h-2 shrink-0 cursor-row-resize rounded bg-transparent hover:bg-gold/40"
+        title="Drag to resize the timeline"
+        onPointerDown={(ev) => {
+          const y0 = ev.clientY;
+          const h0 = lanesH;
+          const move = (m: PointerEvent) => setLanesH(Math.max(160, Math.min(window.innerHeight - 320, h0 - (m.clientY - y0))));
+          const up = () => {
+            window.removeEventListener('pointermove', move);
+            window.removeEventListener('pointerup', up);
+            setLanesH((h) => {
+              try {
+                localStorage.setItem('ark.lanesH', String(h));
+              } catch {
+                /* ignore */
+              }
+              return h;
+            });
+          };
+          window.addEventListener('pointermove', move);
+          window.addEventListener('pointerup', up);
+        }}
+      />
       {/* Toolbar */}
       <Toolbar />
 
-      {/* Lanes */}
-      <div className="flex min-h-[350px] flex-1 flex-col">
+      {/* Lanes (drag the bar above the toolbar to resize) */}
+      <div className="flex shrink-0 flex-col" style={{ height: lanesH }}>
         <Lanes />
       </div>
     </div>
@@ -299,6 +391,7 @@ function Toolbar() {
   const savedAt = useEdl((s) => s.savedAt);
   const error = useEdl((s) => s.error);
   useEdl((s) => s.past.length + s.future.length); // re-render on history change
+  const hasSel = useEdl((s) => s.selection.length > 0);
   const u = undoLabel();
   const r = redoLabel();
   return (
@@ -319,6 +412,31 @@ function Toolbar() {
       </button>
       <button title={r ? `Redo ${r} (Ctrl+Shift+Z)` : 'Nothing to redo'} disabled={!r} onClick={redo} className="grid h-8 w-8 place-items-center rounded-[7px] text-ink-2 hover:bg-raised disabled:opacity-30">
         <Redo2 size={15} />
+      </button>
+      <span className="mx-1 h-5 w-px bg-line" />
+      <button title="Split at the playhead (C or Ctrl+B)" onClick={splitHere} className="grid h-8 w-8 place-items-center rounded-[7px] text-ink-2 hover:bg-raised" aria-label="Split">
+        <Scissors size={15} />
+      </button>
+      <button
+        title="Delete (Del) · Shift+Del closes the gap"
+        onClick={() => {
+          const sel = useEdl.getState().selection;
+          if (sel.length) apply((x) => deleteClips(x, sel), 'Delete');
+        }}
+        disabled={!hasSel}
+        className="grid h-8 w-8 place-items-center rounded-[7px] text-ink-2 hover:bg-raised disabled:opacity-30"
+        aria-label="Delete"
+      >
+        <Trash2 size={15} />
+      </button>
+      <button title="Duplicate (Ctrl+D)" onClick={duplicateSel} disabled={!hasSel} className="grid h-8 w-8 place-items-center rounded-[7px] text-ink-2 hover:bg-raised disabled:opacity-30" aria-label="Duplicate">
+        <Copy size={15} />
+      </button>
+      <button title="Keyframe every property of the selected clip at the playhead (K)" onClick={keyAll} disabled={!hasSel} className="grid h-8 w-8 place-items-center rounded-[7px] text-gold hover:bg-raised disabled:opacity-30" aria-label="Keyframe">
+        <Diamond size={15} />
+      </button>
+      <button title="Add text at the playhead" onClick={addText} className="flex h-8 items-center gap-1 rounded-[7px] px-2 text-[12px] font-semibold text-ink-2 hover:bg-raised" aria-label="Add text">
+        <TextCursorInput size={15} /> Text
       </button>
       <select
         value={live.captionStyle}

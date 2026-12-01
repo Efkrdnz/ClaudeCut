@@ -11,7 +11,10 @@ import { captionStyle, clipWords, GRAPHIC, TITLE } from '@shared/captions';
 import { LOOKS, type LookPreset } from '@shared/audio';
 import { blinkOn, cameraAt, counterValue, floatAlpha, floatDy, popScale } from '@shared/fx';
 import { trackAt, unionBox } from '@shared/track';
-import { setPlayhead, setPlaying, useEdl } from '../../lib/edlStore';
+import { fadeAt, propAt, textStyleOf, transformAt, type TextStyle } from '@shared/anim';
+import { apply, preview, setPlayhead, setPlaying, useEdl } from '../../lib/edlStore';
+import { setProp, type Prop } from '@shared/anim';
+import { updateClip } from '@shared/edl';
 
 // Canvas size follows the timeline's format (long side 960 px); S = canvas px per export px.
 let CW = 540;
@@ -122,6 +125,38 @@ function boxedText(g: CanvasRenderingContext2D, text: string, y: number, font: s
   });
 }
 
+/** Styled text centred on (CW/2, cy): fill, outline, optional box; multiple lines with \n. */
+export function freeText(g: CanvasRenderingContext2D, text: string, st: TextStyle, cy: number) {
+  g.font = `${st.size * S}px "${st.font}", Inter, sans-serif`;
+  g.textBaseline = 'middle';
+  g.textAlign = st.align;
+  g.lineJoin = 'round';
+  const lines = text.split('\n');
+  const lh = st.size * S * 1.15;
+  const ax = st.align === 'left' ? -1 : st.align === 'right' ? 1 : 0;
+  const widths = lines.map((l) => g.measureText(l).width);
+  const maxW = Math.max(...widths);
+  const x0 = CW / 2 + (ax * maxW) / 2;
+  lines.forEach((l, i) => {
+    const y = cy + (i - (lines.length - 1) / 2) * lh;
+    if (st.bg) {
+      const w = widths[i];
+      const left = st.align === 'left' ? x0 : st.align === 'right' ? x0 - w : x0 - w / 2;
+      const pad = st.size * S * 0.25;
+      g.fillStyle = st.bg;
+      roundRect(g, left - pad, y - lh / 2, w + pad * 2, lh, 6);
+      g.fill();
+    }
+    if (st.strokeWidth > 0) {
+      g.lineWidth = st.strokeWidth * S * 2;
+      g.strokeStyle = st.stroke;
+      g.strokeText(l, x0, y);
+    }
+    g.fillStyle = st.color;
+    g.fillText(l, x0, y);
+  });
+}
+
 // Scratch canvas for tinting through outline masks.
 let tint: HTMLCanvasElement | null = null;
 
@@ -151,6 +186,16 @@ export function render(out: CanvasRenderingContext2D, e: Edl, t: number, playing
     if (!c.src) return;
     g.save();
     g.filter = filterFor(c);
+    if (!box) {
+      // Transform (position / scale / rotation / opacity, keyframed) around the frame centre
+      const tr = transformAt(c, t - c.start);
+      if (tr.opacity <= 0.001) return g.restore();
+      g.globalAlpha = tr.opacity;
+      g.translate(CW / 2 + tr.x * CW, CH / 2 + tr.y * CH);
+      if (tr.rotation) g.rotate((tr.rotation * Math.PI) / 180);
+      if (tr.scale !== 1) g.scale(tr.scale, tr.scale);
+      g.translate(-CW / 2, -CH / 2);
+    }
     if (IMAGE.test(c.src)) {
       const im = imageFor(c.src);
       if (im.complete) drawCover(g, im, im.naturalWidth, im.naturalHeight, c.punchIn ?? 1, box);
@@ -264,8 +309,24 @@ export function render(out: CanvasRenderingContext2D, e: Edl, t: number, playing
   }
 
   // Titles / graphics / captions
-  for (const c of at('T2')) if (c.text) boxedText(g, c.text, CH * TITLE.y, TITLE.font, TITLE.size, TITLE.color, TITLE.box, 18);
-  for (const c of at('G1')) if (c.text) boxedText(g, c.text, CH * GRAPHIC.y, GRAPHIC.font, GRAPHIC.size, GRAPHIC.color, GRAPHIC.box, 14);
+  for (const c of [...at('T2'), ...at('G1')]) {
+    if (!c.text) continue;
+    const ts = textStyleOf(c);
+    const tr = transformAt(c, t - c.start);
+    if (tr.opacity <= 0.001) continue;
+    const slot = c.lane === 'T2' ? TITLE : GRAPHIC;
+    const ax = CW / 2 + tr.x * CW;
+    const ay = (ts ? CH / 2 : CH * slot.y) + tr.y * CH;
+    g.save();
+    g.globalAlpha = tr.opacity;
+    g.translate(ax, ay);
+    if (tr.rotation) g.rotate((tr.rotation * Math.PI) / 180);
+    if (tr.scale !== 1) g.scale(tr.scale, tr.scale);
+    g.translate(-CW / 2, -ay);
+    if (ts) freeText(g, c.text, ts, ay);
+    else boxedText(g, c.text, ay, slot.font, slot.size, slot.color, slot.box, c.lane === 'T2' ? 18 : 14);
+    g.restore();
+  }
   const st = captionStyle(e.captionStyle);
   for (const c of at('T1')) {
     const words = clipWords(c);
@@ -349,7 +410,8 @@ export function render(out: CanvasRenderingContext2D, e: Edl, t: number, playing
       const key = `${lane}:${c.src}`;
       used.add(key);
       const a = audioFor(key, c.src);
-      let vol = Math.pow(10, (c.gain ?? 0) / 20);
+      const rel = t - c.start;
+      let vol = Math.pow(10, ((c.gain ?? 0) + propAt(c, 'volume', rel)) / 20) * fadeAt(c, rel);
       if (lane === 'A2' && c.duck !== false && voice) vol *= 0.3;
       a.volume = Math.max(0, Math.min(1, vol));
       sync(a, c, t, playing);
@@ -395,9 +457,21 @@ export function Preview() {
   }, []);
   const w = useEdl((st) => st.live?.width ?? 1080);
   const h = useEdl((st) => st.live?.height ?? 1920);
+  // Fit the frame inside the available box (contain), whatever its shape.
+  const host = useRef<HTMLDivElement>(null);
+  const [box, setBox] = useState({ w: 0, h: 0 });
+  useEffect(() => {
+    const el = host.current?.parentElement;
+    if (!el) return;
+    const ro = new ResizeObserver(() => setBox({ w: el.clientWidth, h: el.clientHeight }));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  const k = box.w && box.h ? Math.min(box.w / w, box.h / h) : 0;
   return (
-    <div className={w >= h ? 'absolute inset-x-0 top-1/2 -translate-y-1/2' : 'absolute inset-y-0 left-1/2 h-full -translate-x-1/2'} style={{ aspectRatio: `${w} / ${h}`, maxHeight: '100%', maxWidth: '100%', margin: w >= h ? 'auto' : undefined }}>
+    <div ref={host} className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2" style={{ width: Math.floor(w * k), height: Math.floor(h * k) }}>
       <canvas ref={canvas} width={CW} height={CH} className="h-full w-full rounded-[6px] bg-black" />
+      <TransformOverlay />
       <RegionOverlay />
     </div>
   );
@@ -445,6 +519,134 @@ function RegionOverlay() {
           style={{ left: `${box.x * 100}%`, top: `${box.y * 100}%`, width: `${box.w * 100}%`, height: `${box.h * 100}%` }}
         />
       )}
+    </div>
+  );
+}
+
+// ── On-canvas transform handles (CapCut-style) ───────────────────────────────
+let measureCtx: CanvasRenderingContext2D | null = null;
+
+/** Box of a visual clip at clip-relative time, in frame fractions: centre, size (before rotation), rotation. */
+function layerBox(c: Clip, rel: number, e: Edl) {
+  const tr = transformAt(c, rel);
+  if (c.lane === 'V1' || c.lane === 'V2') {
+    // The picture covers the frame (it can overflow it): use the media's own shape.
+    let sw = 0;
+    let sh = 0;
+    if (c.src && IMAGE.test(c.src)) {
+      const im = images.get(c.src);
+      sw = im?.naturalWidth ?? 0;
+      sh = im?.naturalHeight ?? 0;
+    } else if (c.src) {
+      const v = videos.get(c.src);
+      sw = v?.videoWidth ?? 0;
+      sh = v?.videoHeight ?? 0;
+    }
+    const k = sw && sh ? Math.max(e.width / sw, e.height / sh) * (c.punchIn ?? 1) : 1;
+    const w = sw && sh ? (sw * k) / e.width : 1;
+    const h = sw && sh ? (sh * k) / e.height : 1;
+    return { cx: 0.5 + tr.x, cy: 0.5 + tr.y, w: w * tr.scale, h: h * tr.scale, rot: tr.rotation };
+  }
+  if ((c.lane === 'T2' || c.lane === 'G1') && c.text) {
+    const ts = textStyleOf(c);
+    const slot = c.lane === 'T2' ? TITLE : GRAPHIC;
+    measureCtx ??= document.createElement('canvas').getContext('2d');
+    const size = ts?.size ?? slot.size;
+    measureCtx!.font = `${size}px "${ts?.font ?? slot.font}", Inter, sans-serif`;
+    const lines = c.text.split('\n');
+    const w = (Math.max(...lines.map((l) => measureCtx!.measureText(l).width)) + size * 0.6) / e.width;
+    const h = (lines.length * size * 1.2 + size * 0.3) / e.height;
+    // legacy titles hang from their slot (top-centre anchor)
+    const cy = ts ? 0.5 + tr.y : slot.y + tr.y + h / 2;
+    return { cx: 0.5 + tr.x, cy, w: w * tr.scale, h: h * tr.scale, rot: tr.rotation };
+  }
+  return null;
+}
+
+function TransformOverlay() {
+  const live = useEdl((s) => s.live);
+  const sel = useEdl((s) => s.selection);
+  const t = useEdl((s) => s.playhead);
+  const playing = useEdl((s) => s.playing);
+  const drawing = useFxUi((s) => s.drawing);
+  const ref = useRef<HTMLDivElement>(null);
+  const c = live?.clips.find((x) => x.id === sel[0] && ['V1', 'V2', 'T2', 'G1'].includes(x.lane) && t >= x.start && t < x.start + x.duration);
+  if (!live || !c || playing || drawing) return null;
+  const rel = t - c.start;
+  const b = layerBox(c, rel, live);
+  if (!b) return null;
+
+  const begin = (mode: 'move' | 'scale' | 'rotate') => (ev: React.PointerEvent) => {
+    ev.stopPropagation();
+    ev.preventDefault();
+    const host = ref.current!.getBoundingClientRect();
+    const start = { x: ev.clientX, y: ev.clientY };
+    const v0 = { x: propAt(c, 'x', rel), y: propAt(c, 'y', rel), scale: propAt(c, 'scale', rel), rotation: propAt(c, 'rotation', rel) };
+    const centre = { x: host.left + b.cx * host.width, y: host.top + b.cy * host.height };
+    const d0 = Math.hypot(start.x - centre.x, start.y - centre.y) || 1;
+    const a0 = Math.atan2(start.y - centre.y, start.x - centre.x);
+    let fn: ((e: Edl) => Edl) | null = null;
+    const move = (m: PointerEvent) => {
+      const patch: Partial<Record<Prop, number>> = {};
+      if (mode === 'move') {
+        let nx = v0.x + (m.clientX - start.x) / host.width;
+        let ny = v0.y + (m.clientY - start.y) / host.height;
+        if (!m.shiftKey) {
+          // snap to the centre lines
+          if (Math.abs(nx) < 0.015) nx = 0;
+          if (Math.abs(ny) < 0.015) ny = 0;
+        }
+        patch.x = nx;
+        patch.y = ny;
+      } else if (mode === 'scale') {
+        patch.scale = Math.max(0.05, (v0.scale * Math.hypot(m.clientX - centre.x, m.clientY - centre.y)) / d0);
+      } else {
+        let r = v0.rotation + ((Math.atan2(m.clientY - centre.y, m.clientX - centre.x) - a0) * 180) / Math.PI;
+        if (!m.shiftKey) {
+          const near = Math.round(r / 45) * 45;
+          if (Math.abs(r - near) < 4) r = near;
+        } else r = Math.round(r / 15) * 15;
+        patch.rotation = r;
+      }
+      fn = (e) => {
+        const cur = e.clips.find((x) => x.id === c.id);
+        if (!cur) return e;
+        let nc = cur;
+        for (const [k, v] of Object.entries(patch)) nc = setProp(nc, k as Prop, rel, v!);
+        return updateClip(e, c.id, nc);
+      };
+      preview(fn);
+    };
+    const up = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      if (fn) apply(fn, mode === 'move' ? 'Move layer' : mode === 'scale' ? 'Scale layer' : 'Rotate layer');
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+  };
+
+  const handle = 'absolute h-3 w-3 rounded-full border-2 border-white bg-gold shadow';
+  return (
+    <div ref={ref} className="pointer-events-none absolute inset-0">
+      <div
+        data-testid="transform-box"
+        className="pointer-events-auto absolute cursor-move border-2 border-white/90 shadow-[0_0_0_1px_rgba(0,0,0,0.5)]"
+        style={{ left: `${(b.cx - b.w / 2) * 100}%`, top: `${(b.cy - b.h / 2) * 100}%`, width: `${b.w * 100}%`, height: `${b.h * 100}%`, transform: `rotate(${b.rot}deg)` }}
+        onPointerDown={begin('move')}
+        title="Drag to move (snaps to centre; Shift = free)"
+      >
+        {[
+          ['-left-1.5 -top-1.5', 'nwse-resize'],
+          ['-right-1.5 -top-1.5', 'nesw-resize'],
+          ['-left-1.5 -bottom-1.5', 'nesw-resize'],
+          ['-right-1.5 -bottom-1.5', 'nwse-resize'],
+        ].map(([pos, cur]) => (
+          <span key={pos} className={`${handle} ${pos}`} style={{ cursor: cur }} onPointerDown={begin('scale')} title="Drag to scale" />
+        ))}
+        <span className="absolute -bottom-5 left-1/2 h-5 w-px -translate-x-1/2 bg-white/80" />
+        <span className={`${handle} -bottom-8 left-1/2 h-4 w-4 -translate-x-1/2 cursor-grab`} onPointerDown={begin('rotate')} title="Drag to rotate (snaps to 45°; Shift = 15° steps)" />
+      </div>
     </div>
   );
 }

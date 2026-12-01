@@ -6,9 +6,11 @@ import { findOccurrences, type TWord } from './align';
 import { newId, r3, type Clip } from './edl';
 import type { Fx, Region } from './fx';
 import { trackAt, unionBox, type Track } from './track';
+import { keyframes, propAt, type Keyframe, type Prop } from './anim';
+import { clipEnd, type Edl } from './edl';
 
 export type TriggerKind = 'phrase' | 'visual' | 'markers' | 'times' | 'playhead' | 'selection' | 'every';
-export type ActionType = 'sticker' | 'text' | 'counter' | 'sfx' | 'flash' | 'zoom' | 'shake';
+export type ActionType = 'sticker' | 'text' | 'counter' | 'sfx' | 'flash' | 'zoom' | 'shake' | 'animate';
 
 export interface EditAction {
   type: ActionType;
@@ -38,6 +40,13 @@ export interface EditAction {
   opacity?: number;
   // zoom / shake
   scale?: number;
+  // animate: keyframes on an existing clip
+  target?: 'picture' | 'selected' | 'text'; // main video under the moment / the selected clip / the title under the moment
+  property?: 'x' | 'y' | 'scale' | 'rotation' | 'opacity' | 'volume';
+  from?: number; // value at the moment (default: whatever it is now)
+  to?: number;
+  hold?: number; // seconds to stay at `to` before going back; omit to stay
+  ease?: 'linear' | 'ease' | 'hold';
   intensity?: number;
 }
 
@@ -113,7 +122,7 @@ export function resolveTrigger(trig: EditPlan['trigger'], ctx: TriggerContext): 
   }
 }
 
-const DEFAULT_DUR: Record<ActionType, number> = { sticker: 1.2, text: 1.5, counter: 0, sfx: 0, flash: 0.8, zoom: 0.8, shake: 0.5 };
+const DEFAULT_DUR: Record<ActionType, number> = { sticker: 1.2, text: 1.5, counter: 0, sfx: 0, flash: 0.8, zoom: 0.8, shake: 0.5, animate: 1 };
 const SFX_LEN: Record<string, number> = { whoosh: 0.6, pop: 0.09, hit: 0.5, riser: 1.2, bing: 0.6, ding: 0.9, coin: 0.43, boom: 0.9 };
 
 export interface BuildContext {
@@ -224,4 +233,49 @@ export function buildFxClips(plan: EditPlan, input: (number | { t: number; track
     }
   }
   return { clips, group, warnings: [...new Set(warnings)] };
+}
+
+/**
+ * `animate` actions: keyframes on clips that already exist (CapCut-style), e.g. "slowly zoom in on the video over 3 s",
+ * "fade the music down at the end", "spin the title in". One pair (or trio, with hold) of keyframes per moment.
+ */
+export function applyAnimations(e: Edl, plan: EditPlan, moments: number[], selectedId: string | null): { edl: Edl; changed: string[]; warnings: string[] } {
+  const warnings: string[] = [];
+  const changed = new Set<string>();
+  let clips = e.clips;
+  for (const a of plan.actions.filter((x) => x.type === 'animate')) {
+    const p = (a.property ?? 'scale') as Prop;
+    if (a.to == null) {
+      warnings.push(`Animate ${p}: no target value.`);
+      continue;
+    }
+    for (const t0 of moments) {
+      const at = t0 + (a.offset ?? 0);
+      const lanes = a.target === 'text' ? ['T2', 'G1'] : p === 'volume' ? ['A1', 'A2'] : ['V2', 'V1'];
+      const c =
+        a.target === 'selected' && selectedId
+          ? clips.find((x) => x.id === selectedId)
+          : lanes.map((l) => clips.find((x) => x.lane === l && at >= x.start - 1e-3 && at < clipEnd(x))).find(Boolean);
+      if (!c) {
+        warnings.push(`Nothing to animate at ${at.toFixed(1)} s.`);
+        continue;
+      }
+      const rel = Math.max(0, Math.min(c.duration, at - c.start));
+      const dur = Math.max(0.05, a.duration ?? 1);
+      const ease = a.ease ?? 'ease';
+      const before = propAt(c, p, rel);
+      const from = a.from ?? before;
+      const end = Math.min(c.duration, rel + dur);
+      const add: Keyframe[] = [{ t: r3(rel), v: from, ease }, { t: r3(end), v: a.to, ease }];
+      if (a.hold != null && end + a.hold < c.duration) add.push({ t: r3(end + a.hold), v: a.to, ease }, { t: r3(Math.min(c.duration, end + a.hold + dur)), v: before, ease });
+      // keep existing keyframes outside the new stretch; anchor the old value just before it
+      const span = [rel - 1e-3, add[add.length - 1].t + 1e-3];
+      const old = keyframes(c, p).filter((k) => k.t < span[0] || k.t > span[1]);
+      if (!old.length && rel > 0.05 && a.from != null) add.unshift({ t: 0, v: before, ease: 'hold' });
+      const kf = [...old, ...add].sort((x, y) => x.t - y.t);
+      clips = clips.map((x) => (x.id === c.id ? { ...x, kf: { ...(x.kf ?? {}), [p]: kf } } : x));
+      changed.add(c.id);
+    }
+  }
+  return { edl: { ...e, clips }, changed: [...changed], warnings };
 }

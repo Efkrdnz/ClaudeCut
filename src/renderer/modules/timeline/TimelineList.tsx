@@ -103,7 +103,7 @@ export function TimelineModule() {
   const sel = data.find((t) => t.id === selectedTimelineId);
 
   return (
-    <div className="grid h-full grid-cols-[minmax(180px,230px)_1fr]">
+    <div className="grid h-full min-h-0 grid-cols-[minmax(180px,230px)_1fr] grid-rows-[minmax(0,1fr)]">
       {nv.picker}
       <div className="flex min-h-0 flex-col border-r border-line" {...nv.drop}>
         <div className="px-2.5 pt-2.5">
@@ -157,7 +157,7 @@ export function TimelineModule() {
           ))}
         </div>
       </div>
-      <div className="min-w-0">{sel ? <TimelineEditor key={sel.id} timelineId={sel.id} /> : <NewFromVideo nv={nv} />}</div>
+      <div className="h-full min-h-0 min-w-0 overflow-hidden">{sel ? <TimelineEditor key={sel.id} timelineId={sel.id} /> : <NewFromVideo nv={nv} />}</div>
     </div>
   );
 }

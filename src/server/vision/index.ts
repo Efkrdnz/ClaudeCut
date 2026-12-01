@@ -5,9 +5,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { createPartFromBase64, createPartFromUri, createUserContent, GoogleGenAI } from '@google/genai';
+import { createPartFromBase64, createPartFromUri, createUserContent } from '@google/genai';
 import { config, readResource } from '../config';
-import { geminiAvailable, uploadVideo } from '../ai/gemini';
+import { geminiAvailable, generate, geminiModel, uploadVideo } from '../ai/gemini';
 import { recordUsage } from '../ai/usage';
 import { extractFrame, probe } from '../media/ffmpeg';
 import { peaks } from '../media/peaks';
@@ -33,8 +33,6 @@ const box2d = (b: number[] | undefined): Region | null =>
   b && b.length === 4 ? { x: b[1] / 1000, y: b[0] / 1000, w: Math.max(0.005, (b[3] - b[1]) / 1000), h: Math.max(0.005, (b[2] - b[0]) / 1000) } : null;
 
 // ── Gemini ───────────────────────────────────────────────────────────────────
-let client: GoogleGenAI | null = null;
-const ai = () => (client ??= new GoogleGenAI({ apiKey: config.gemini.key }));
 const uploads = new Map<string, { uri: string; mimeType: string; at: number }>();
 
 async function uploaded(file: string) {
@@ -48,13 +46,12 @@ async function uploaded(file: string) {
 }
 
 async function gen<T>(task: string, parts: any[], schema: object): Promise<T> {
-  const res = await ai().models.generateContent({
-    model: config.gemini.model,
+  const res = await generate({
     contents: createUserContent(parts),
     config: { responseMimeType: 'application/json', responseJsonSchema: schema, temperature: 0.1 },
   });
   const um = res.usageMetadata;
-  recordUsage({ provider: 'gemini', model: config.gemini.model, task, input: um?.promptTokenCount ?? 0, output: (um?.candidatesTokenCount ?? 0) + (um?.thoughtsTokenCount ?? 0) });
+  recordUsage({ provider: 'gemini', model: geminiModel(), task, input: um?.promptTokenCount ?? 0, output: (um?.candidatesTokenCount ?? 0) + (um?.thoughtsTokenCount ?? 0) });
   return JSON.parse(res.text ?? '{}') as T;
 }
 

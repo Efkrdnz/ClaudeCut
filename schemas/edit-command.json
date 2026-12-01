@@ -75,7 +75,8 @@
               "sfx",
               "flash",
               "zoom",
-              "shake"
+              "shake",
+              "animate"
             ]
           },
           "offset": {
@@ -149,6 +150,42 @@
           },
           "intensity": {
             "type": "number"
+          },
+          "target": {
+            "type": "string",
+            "enum": [
+              "picture",
+              "selected",
+              "text"
+            ]
+          },
+          "property": {
+            "type": "string",
+            "enum": [
+              "x",
+              "y",
+              "scale",
+              "rotation",
+              "opacity",
+              "volume"
+            ]
+          },
+          "from": {
+            "type": "number"
+          },
+          "to": {
+            "type": "number"
+          },
+          "hold": {
+            "type": "number"
+          },
+          "ease": {
+            "type": "string",
+            "enum": [
+              "linear",
+              "ease",
+              "hold"
+            ]
           }
         },
         "required": [

@@ -103,9 +103,19 @@ export async function assetRoutes(app: FastifyInstance) {
   app.get<{ Querystring: { src: string; t?: string } }>('/api/media/frame', async (req, reply) => {
     const file = mediaPath(req.query.src);
     if (!fs.existsSync(file)) return reply.code(404).send({ error: 'Not found' });
-    const t = Math.max(0, Number(req.query.t ?? 0) || 0);
+    const still = /\.(png|jpe?g|webp|gif)$/i.test(file);
+    const t = still ? 0 : Math.max(0, Number(req.query.t ?? 0) || 0);
     const out = `${file}.f${Math.round(t * 10)}.jpg`;
-    if (!fs.existsSync(out)) await extractFrame(file, t, out, 160);
+    if (!fs.existsSync(out)) {
+      try {
+        await extractFrame(file, t, out, 160);
+      } catch {
+        /* past the end, unreadable */
+      }
+      // Past the last frame: fall back to the first one.
+      if (!fs.existsSync(out) && t > 0) await extractFrame(file, 0, out, 160).catch(() => {});
+    }
+    if (!fs.existsSync(out)) return reply.code(404).send({ error: 'No frame' });
     reply.header('content-type', 'image/jpeg').header('cache-control', 'max-age=86400');
     return fs.createReadStream(out);
   });

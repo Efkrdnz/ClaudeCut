@@ -13,6 +13,7 @@ import { clipEnd, edlDuration, normaliseEdl, type Clip, type Edl } from '../../s
 import { correctionToFfmpeg, LOOKS, type LookPreset } from '../../shared/audio';
 import { blinkRanges, POP_EXPR, type Fx } from '../../shared/fx';
 import { trackExpr, unionBox, type Track } from '../../shared/track';
+import { animated, baseValue, hasTransform, propExpr } from '../../shared/anim';
 
 const IMAGE = /\.(png|jpe?g|webp)$/i;
 const f3 = (n: number) => n.toFixed(3);
@@ -42,15 +43,36 @@ export function buildRender(e: Edl, opts: { assName: string; fontsDir: string; e
 
   const videoChain = (c: Clip, k: number, label: string) => {
     const p = c.punchIn && c.punchIn > 1 ? c.punchIn : 1;
-    const f = [`[${k}:v]setpts=PTS-STARTPTS`, 'fps=30', `scale=${Math.ceil(W * p)}:${Math.ceil(H * p)}:force_original_aspect_ratio=increase`, `crop=${W}:${H}`, 'setsar=1'];
+    const moved = hasTransform(c);
+    // Cover the frame. Transformed layers keep their whole picture (scaled down you see all of it, like the preview).
+    const f = [`[${k}:v]setpts=PTS-STARTPTS`, 'fps=30', `scale=${Math.ceil(W * p)}:${Math.ceil(H * p)}:force_original_aspect_ratio=increase`, ...(moved ? ['scale=trunc(iw/2)*2:trunc(ih/2)*2'] : [`crop=${W}:${H}`]), 'setsar=1'];
     if (c.correction) {
       const cc = correctionToFfmpeg(c.correction);
       if (cc) f.push(cc);
     }
     const look = c.look ? LOOKS[c.look as LookPreset]?.ffmpeg : '';
     if (look) f.push(look);
-    f.push('format=yuv420p', `setpts=PTS+${f3(c.start)}/TB[${label}]`);
+    if (!moved) {
+      f.push('format=yuv420p', `setpts=PTS+${f3(c.start)}/TB[${label}]`);
+      graph.push(f.join(','));
+      return '';
+    }
+    // Transform: opacity → fades → rotation → scale (clip time), then position in the overlay (timeline time).
+    f.push('format=rgba');
+    if (animated(c, 'opacity')) f.push(`geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='alpha(X,Y)*max(0,min(1,${propExpr(c, 'opacity', (v) => v, 0, 'T')}))'`);
+    else if (baseValue(c, 'opacity') < 1) f.push(`colorchannelmixer=aa=${baseValue(c, 'opacity').toFixed(3)}`);
+    if (c.fadeIn) f.push(`fade=t=in:st=0:d=${f3(c.fadeIn)}:alpha=1`);
+    if (c.fadeOut) f.push(`fade=t=out:st=${f3(Math.max(0, c.duration - c.fadeOut))}:d=${f3(c.fadeOut)}:alpha=1`);
+    if (animated(c, 'rotation') || baseValue(c, 'rotation') !== 0) f.push(`rotate=a='(${propExpr(c, 'rotation')})*PI/180':c=0x00000000:ow='hypot(iw,ih)':oh=ow`);
+    if (animated(c, 'scale') || baseValue(c, 'scale') !== 1) {
+      const sE = `max(0.01,${propExpr(c, 'scale')})`;
+      f.push(`scale=w='max(2,trunc(iw*${sE}/2)*2)':h='max(2,trunc(ih*${sE}/2)*2)':eval=frame`);
+    }
+    f.push(`setpts=PTS+${f3(c.start)}/TB[${label}]`);
     graph.push(f.join(','));
+    const xE = propExpr(c, 'x', (v) => v * W, c.start);
+    const yE = propExpr(c, 'y', (v) => v * H, c.start);
+    return `:x='(W-overlay_w)/2+${xE}':y='(H-overlay_h)/2+${yE}':eval=frame`;
   };
 
   const v1 = e.clips.filter((c) => c.lane === 'V1' && c.src && !hidden.has('V1')).sort((a, b) => a.start - b.start);
@@ -58,18 +80,18 @@ export function buildRender(e: Edl, opts: { assName: string; fontsDir: string; e
   for (const c of v1) {
     const k = addInput(c, 'v');
     const lbl = `v${k}`;
-    videoChain(c, k, pip ? `${lbl}pre` : lbl);
+    const pos = videoChain(c, k, pip ? `${lbl}pre` : lbl);
     if (pip) {
       graph.push(`[${lbl}pre]split[${lbl}][${lbl}p]`);
       pipJobs.push({ label: `${lbl}p`, c });
     }
-    graph.push(`[${last}][${lbl}]overlay=eof_action=pass:enable='between(t,${f3(c.start)},${f3(clipEnd(c))})'[o${k}]`);
+    graph.push(`[${last}][${lbl}]overlay=eof_action=pass${pos}:enable='between(t,${f3(c.start)},${f3(clipEnd(c))})'[o${k}]`);
     last = `o${k}`;
   }
   for (const c of v2) {
     const k = addInput(c, 'v');
-    videoChain(c, k, `v${k}`);
-    graph.push(`[${last}][v${k}]overlay=eof_action=pass:enable='between(t,${f3(c.start)},${f3(clipEnd(c))})'[o${k}]`);
+    const pos = videoChain(c, k, `v${k}`);
+    graph.push(`[${last}][v${k}]overlay=eof_action=pass${pos}:enable='between(t,${f3(c.start)},${f3(clipEnd(c))})'[o${k}]`);
     last = `o${k}`;
   }
   // PiP: face cam in a corner while b-roll / screen recording is up.
@@ -180,7 +202,11 @@ export function buildRender(e: Edl, opts: { assName: string; fontsDir: string; e
     for (const c of e.clips.filter((x) => x.lane === lane && x.src && !x.muted).sort((a, b) => a.start - b.start)) {
       const k = addInput(c, 'a');
       const ms = Math.round(c.start * 1000);
-      graph.push(`[${k}:a]asetpts=PTS-STARTPTS,aresample=48000,aformat=channel_layouts=stereo,volume=${(c.gain ?? 0).toFixed(1)}dB,adelay=${ms}:all=1[a${k}]`);
+      const af = [`[${k}:a]asetpts=PTS-STARTPTS`, 'aresample=48000', 'aformat=channel_layouts=stereo', `volume=${((c.gain ?? 0) + (animated(c, 'volume') ? 0 : baseValue(c, 'volume'))).toFixed(1)}dB`];
+      if (animated(c, 'volume')) af.push(`volume='pow(10,(${propExpr(c, 'volume')})/20)':eval=frame`);
+      if (c.fadeIn) af.push(`afade=t=in:st=0:d=${f3(c.fadeIn)}`);
+      if (c.fadeOut) af.push(`afade=t=out:st=${f3(Math.max(0, c.duration - c.fadeOut))}:d=${f3(c.fadeOut)}`);
+      graph.push(`${af.join(',')},adelay=${ms}:all=1[a${k}]`);
       groups[lane].push(`a${k}`);
     }
   }

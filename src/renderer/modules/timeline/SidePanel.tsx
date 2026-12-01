@@ -6,12 +6,13 @@ import type { Asset, AssetKind } from '@shared/types';
 import { api } from '../../lib/api';
 import { apply, useEdl } from '../../lib/edlStore';
 import { Button, cx } from '../../ui';
+import { AudioSection, TextSection, TransformSection } from './ClipProps';
 
 type PanelTab = 'decisions' | 'media' | 'inspector';
 
 export function SidePanel({ sessionId, tab: editorTab }: { sessionId: string | null; tab: 'reel' | 'pip' }) {
   const selection = useEdl((s) => s.selection);
-  const [tab, setTab] = useState<PanelTab>('decisions');
+  const [tab, setTab] = useState<PanelTab>('media');
   const first = selection[0];
   useEffect(() => {
     if (first) setTab('inspector');
@@ -23,9 +24,9 @@ export function SidePanel({ sessionId, tab: editorTab }: { sessionId: string | n
       <div className="flex shrink-0 gap-1 border-b border-line p-1">
         {(
           [
-            ['decisions', "Claude's decisions"],
             ['media', 'Media'],
             ['inspector', 'Inspector'],
+            ['decisions', 'AI log'],
           ] as const
         ).map(([id, label]) => (
           <button key={id} onClick={() => setTab(id)} className={cx('h-7 flex-1 rounded-[6px] text-[11px] font-semibold', active === id ? 'bg-raised text-gold' : 'text-ink-3 hover:text-ink')}>
@@ -347,6 +348,11 @@ function Inspector() {
           {c.shot ? ` · shot ${c.shot}` : ''}
         </span>
       </div>
+      {(c.lane === 'T2' || c.lane === 'G1') && <TextSection c={c} />}
+      {((info.kind === 'video' && (c.src || c.lane === 'V1')) || c.lane === 'T2' || c.lane === 'G1') && (
+        <TransformSection c={c} partner={c.linkId ? live.clips.find((x) => x.linkId === c.linkId && x.lane === 'A1') : undefined} />
+      )}
+      {info.kind === 'audio' && <AudioSection c={c} />}
       {num('Start (s)', c.start, (n) => upd({ start: Math.max(0, n) }, 'Move clip'))}
       {num('Duration (s)', c.duration, (n) => n > 0 && upd({ duration: n }, 'Trim clip'))}
       {c.in != null && num('Source in (s)', c.in, (n) => upd({ in: Math.max(0, n) }, 'Slip clip'))}
@@ -359,12 +365,6 @@ function Inspector() {
       {info.kind === 'video' && c.src && (
         <label className="flex items-center gap-2 text-[12px] text-ink-2">
           <input type="checkbox" checked={!!c.punchIn} onChange={(e) => upd({ punchIn: e.target.checked ? 1.15 : undefined }, 'Punch-in')} /> Punch-in (15 % zoom)
-        </label>
-      )}
-      {(c.lane === 'T2' || c.lane === 'G1') && (
-        <label className="block space-y-1 text-[12px] text-ink-2">
-          Text
-          <input defaultValue={c.text} key={c.id} onBlur={(e) => e.target.value !== c.text && upd({ text: e.target.value }, 'Edit text')} className="field h-8 w-full px-2 text-[13px]" />
         </label>
       )}
       {c.lane === 'T1' && (

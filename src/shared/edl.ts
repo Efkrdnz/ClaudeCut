@@ -5,6 +5,7 @@
  */
 import { z } from 'zod';
 import { FxSchema } from './fx';
+import { keyframes, PROPS, propAt, shiftKeyframes, type Prop } from './anim';
 
 export const LANES = ['X1', 'G1', 'T2', 'T1', 'V2', 'V1', 'A1', 'A2', 'A3'] as const;
 export type LaneId = (typeof LANES)[number];
@@ -22,6 +23,9 @@ export const LANE_INFO: Record<LaneId, { name: string; kind: 'effect' | 'graphic
 };
 
 const Num = z.number().finite();
+
+const KfList = z.array(z.object({ t: Num, v: Num, ease: z.enum(['linear', 'ease', 'hold']).optional() }));
+const PropNums = { x: Num, y: Num, scale: Num, rotation: Num, opacity: Num, volume: Num };
 
 export const WordSchema = z.object({ w: z.string(), start: Num, end: Num }); // timeline seconds, relative to the clip start
 export const ClipSchema = z.object({
@@ -49,6 +53,15 @@ export const ClipSchema = z.object({
   shot: z.number().int().optional(), // which planned shot this belongs to
   fx: FxSchema.optional(), // X1 effects
   group: z.string().optional(), // clips created together by one AI command
+  // transform + keyframes (see anim.ts)
+  tf: z.object(PropNums).partial().optional(), // base values
+  kf: z.object(Object.fromEntries(Object.keys(PropNums).map((k) => [k, KfList])) as Record<keyof typeof PropNums, typeof KfList>).partial().optional(),
+  fadeIn: Num.min(0).optional(), // seconds
+  fadeOut: Num.min(0).optional(),
+  textStyle: z
+    .object({ font: z.string(), size: Num, color: z.string(), stroke: z.string(), strokeWidth: Num, bg: z.string(), align: z.enum(['left', 'center', 'right']) })
+    .partial()
+    .optional(),
 });
 export type Clip = z.infer<typeof ClipSchema>;
 
@@ -137,7 +150,7 @@ export function trimClip(e: Edl, id: string, edge: 'left' | 'right', t: number, 
     if (x.in != null) ns = Math.max(ns, x.start - x.in); // can't trim before the source starts
     const d = ns - x.start;
     return {
-      ...x,
+      ...shiftKeyframes(x, d),
       start: r3(ns),
       duration: r3(end - ns),
       in: x.in != null ? r3(x.in + d) : undefined,
@@ -145,6 +158,18 @@ export function trimClip(e: Edl, id: string, edge: 'left' | 'right', t: number, 
     };
   };
   return { ...e, clips: e.clips.map((x) => (x.id === id || (c.linkId && x.linkId === c.linkId) ? apply(x) : x)) };
+}
+
+/** Add a keyframe with the current value at rel on every animated property (so a split keeps the motion exact). */
+function pinAt(c: Clip, rel: number): Clip {
+  if (!c.kf) return c;
+  const kf: NonNullable<Clip['kf']> = { ...c.kf };
+  for (const p of PROPS as readonly Prop[]) {
+    const k = keyframes(c, p);
+    if (!k.length || k.some((x) => Math.abs(x.t - rel) < 1e-3)) continue;
+    kf[p] = [...k, { t: r3(rel), v: propAt(c, p, rel), ease: k[0].ease }].sort((a, b) => a.t - b.t);
+  }
+  return { ...c, kf };
 }
 
 /** Razor: split every unlocked clip (or just one lane) under time t. */
@@ -162,9 +187,11 @@ export function splitAt(e: Edl, t: number, lane?: LaneId): Edl {
       link2 = linkMap.get(c.linkId) ?? newId();
       linkMap.set(c.linkId, link2);
     }
-    out.push({ ...c, duration: r3(left), words: c.words?.filter((w) => w.start < left) });
+    const pinned = pinAt(c, left);
+    out.push({ ...pinned, duration: r3(left), fadeOut: undefined, words: c.words?.filter((w) => w.start < left) });
     out.push({
-      ...c,
+      ...shiftKeyframes(pinned, left),
+      fadeIn: undefined,
       id: newId(),
       start: r3(t),
       duration: r3(c.duration - left),

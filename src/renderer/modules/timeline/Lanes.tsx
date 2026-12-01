@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Eye, EyeOff, Lock, Unlock, Volume2, VolumeX } from 'lucide-react';
 import { addClips, clipEnd, deleteClips, edlDuration, LANE_INFO, moveClip, newId, setLane, slipClip, snapTime, splitAt, trimClip, type Clip, type Edl, type LaneId } from '@shared/edl';
+import { keyTimes } from '@shared/anim';
 import { api } from '../../lib/api';
 import { FX_LABEL } from '@shared/fx';
 import { apply, cancelPreview, preview, select, setPlayhead, setPlaying, setZoom, useEdl } from '../../lib/edlStore';
@@ -290,16 +291,44 @@ function ClipView({ c, edl, zoom, h, top, timeAt, dim }: { c: Clip; edl: Edl; zo
       }}
     >
       {info.kind === 'video' && c.src && w > 30 && (
-        <img
-          src={`/api/media/frame?src=${encodeURIComponent(c.src)}&t=${(c.in ?? 0).toFixed(1)}`}
-          alt=""
-          draggable={false}
-          className="pointer-events-none absolute left-0 top-0 h-full w-auto max-w-[60px] object-cover opacity-80"
-        />
+        // Filmstrip: a frame every ~64 px (times rounded so frames are reused while trimming)
+        <div className="pointer-events-none absolute inset-0 flex overflow-hidden opacity-80">
+          {[...Array(/\.(png|jpe?g|webp|gif)$/i.test(c.src) ? 1 : Math.max(1, Math.min(16, Math.floor(w / 64)))).keys()].map((i, _, arr) => {
+            const tt = Math.round(((c.in ?? 0) + (i * c.duration) / arr.length) * 2) / 2;
+            return (
+              <img
+                key={i}
+                src={`/api/media/frame?src=${encodeURIComponent(c.src!)}&t=${tt.toFixed(1)}`}
+                alt=""
+                draggable={false}
+                loading="lazy"
+                className="h-full w-[64px] shrink-0 object-cover"
+              />
+            );
+          })}
+        </div>
       )}
+      {/* fades */}
+      {!!c.fadeIn && <div className="pointer-events-none absolute inset-y-0 left-0 bg-gradient-to-r from-black/70 to-transparent" style={{ width: c.fadeIn * zoom }} />}
+      {!!c.fadeOut && <div className="pointer-events-none absolute inset-y-0 right-0 bg-gradient-to-l from-black/70 to-transparent" style={{ width: c.fadeOut * zoom }} />}
+      {/* keyframes */}
+      {keyTimes(c).map((k) => (
+        <span
+          key={k}
+          className="absolute bottom-1 z-10 h-2 w-2 -translate-x-1/2 rotate-45 border border-black/60 bg-gold"
+          style={{ left: Math.max(4, Math.min(w - 4, k * zoom)) }}
+          title={`Keyframe at ${k.toFixed(2)} s: click to jump`}
+          onPointerDown={(ev) => {
+            ev.stopPropagation();
+            select([c.id]);
+            setPlayhead(c.start + k);
+          }}
+        />
+      ))}
       {info.kind === 'audio' && c.src && <Waveform src={c.src} from={c.in ?? 0} dur={c.duration} width={w} height={h - 6} />}
-      <span className={cx('pointer-events-none relative block truncate px-1.5 pt-0.5 font-medium text-white drop-shadow', info.kind === 'video' && c.src && w > 30 && 'pl-[64px]')}>
+      <span className={cx('pointer-events-none relative block truncate px-1.5 pt-0.5 font-medium text-white drop-shadow', info.kind === 'video' && c.src && w > 30 && 'rounded-sm bg-black/35 inline-block max-w-full')}>
         {c.punchIn ? '⤢ ' : ''}
+        {c.textStyle ? 'T ' : ''}
         {label}
       </span>
       {/* trim handles */}

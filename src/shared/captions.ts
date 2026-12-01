@@ -5,6 +5,7 @@
 import type { Clip, Edl } from './edl';
 import { clipEnd } from './edl';
 import { counterValue } from './fx';
+import { hasTransform, keyframes, textStyleOf, transformAt } from './anim';
 
 export interface CaptionStyle {
   id: string;
@@ -84,6 +85,8 @@ export function buildAss(e: Edl): string {
     `Style: Caption,${st.font},${st.size},${assColor(st.color)},${assColor(st.highlight)},${assColor('#000000')},${assColor('#000000', 0x80)},-1,0,0,0,100,100,0,0,1,${st.outline},2,2,70,70,${Math.round(H * (1 - st.y))},1`,
     `Style: Title,${TITLE.font},${TITLE.size},${assColor(TITLE.color)},${assColor(TITLE.color)},${assColor(TITLE.box)},${assColor(TITLE.box)},-1,0,0,0,100,100,0,0,3,18,0,8,80,80,${Math.round(H * TITLE.y)},1`,
     `Style: Graphic,${GRAPHIC.font},${GRAPHIC.size},${assColor(GRAPHIC.color)},${assColor(GRAPHIC.color)},${assColor(GRAPHIC.box)},${assColor(GRAPHIC.box)},-1,0,0,0,100,100,0,0,3,14,0,8,80,80,${Math.round(H * GRAPHIC.y)},1`,
+    'Style: Free,Inter ExtraBold,96,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,6,0,5,0,0,0,1',
+    'Style: FreeBox,Inter ExtraBold,96,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,3,12,0,5,0,0,0,1',
     `Style: Fx,Inter ExtraBold,80,${assColor('#ffffff')},${assColor('#ffffff')},${assColor('#000000')},${assColor('#000000', 0x80)},-1,0,0,0,100,100,0,0,1,6,2,5,0,0,0,1`,
     `Style: Slot,${TITLE.font},52,${assColor('#ffffff')},${assColor('#ffffff')},${assColor('#1b1f24')},${assColor('#1b1f24')},-1,0,0,0,100,100,0,0,3,40,0,5,90,90,0,1`,
     '',
@@ -111,10 +114,9 @@ export function buildAss(e: Edl): string {
           .join(' ');
         lines.push(`Dialogue: 2,${assTime(from)},${assTime(to)},Caption,,0,0,0,,${text}`);
       });
-    } else if (c.lane === 'T2' && c.text) {
-      lines.push(`Dialogue: 3,${assTime(c.start)},${assTime(clipEnd(c))},Title,,0,0,0,,${assEsc(c.text)}`);
-    } else if (c.lane === 'G1' && c.text) {
-      lines.push(`Dialogue: 4,${assTime(c.start)},${assTime(clipEnd(c))},Graphic,,0,0,0,,${assEsc(c.text)}`);
+    } else if ((c.lane === 'T2' || c.lane === 'G1') && c.text) {
+      if (!textStyleOf(c) && !hasTransform(c)) lines.push(`Dialogue: ${c.lane === 'T2' ? 3 : 4},${assTime(c.start)},${assTime(clipEnd(c))},${c.lane === 'T2' ? 'Title' : 'Graphic'},,0,0,0,,${assEsc(c.text)}`);
+      else lines.push(...textAss(c, W, H));
     } else if (c.lane === 'X1' && c.fx) {
       lines.push(...fxAss(c, W, H));
     } else if (c.lane === 'V2' && c.placeholder && !c.src) {
@@ -123,6 +125,55 @@ export function buildAss(e: Edl): string {
     }
   }
   return lines.join('\n') + '\n';
+}
+
+// ── Styled / animated text (T2, G1) ─────────────────────────────────────────
+/** libass sizes fonts by line height (ascent + descent); the canvas by em. Inter: 0.969 + 0.242 em. */
+const ASS_EM = 1.21;
+/**
+ * One event per stretch between keyframes (smooth stretches are split into a few linear pieces):
+ * \move for position, \t for scale / rotation / opacity, so the motion matches the preview.
+ */
+function textAss(c: Clip, W: number, H: number): string[] {
+  const ts = textStyleOf(c);
+  const slot = c.lane === 'T2' ? TITLE : GRAPHIC;
+  const layer = c.lane === 'T2' ? 3 : 4;
+  const marks = new Set<number>([0, c.duration]);
+  for (const p of ['x', 'y', 'scale', 'rotation', 'opacity'] as const) {
+    const k = keyframes(c, p);
+    k.forEach((kf, i) => {
+      if (kf.t > 0 && kf.t < c.duration) marks.add(kf.t);
+      const nx = k[i + 1];
+      if (nx && kf.ease === 'ease') for (let j = 1; j < 6; j++) marks.add(kf.t + ((nx.t - kf.t) * j) / 6);
+    });
+  }
+  if (c.fadeIn) marks.add(Math.min(c.duration, c.fadeIn));
+  if (c.fadeOut) marks.add(Math.max(0, c.duration - c.fadeOut));
+  const ts0 = [...marks].filter((t) => t >= 0 && t <= c.duration).sort((a, b) => a - b);
+  const style = ts ? (ts.bg ? 'FreeBox' : 'Free') : c.lane === 'T2' ? 'Title' : 'Graphic';
+  const an = ts ? 5 : 8;
+  const look = ts
+    ? `\\fn${ts.font}\\fs${Math.round(ts.size * ASS_EM)}\\c${assColor(ts.color)}\\3c${assColor(ts.bg || ts.stroke)}\\bord${ts.bg ? Math.round(ts.size * 0.25) : ts.strokeWidth}\\q2`
+    : '';
+  const alpha = (o: number) => `&H${Math.round((1 - Math.max(0, Math.min(1, o))) * 255).toString(16).padStart(2, '0').toUpperCase()}&`;
+  const at = (rel: number) => {
+    const tr = transformAt(c, rel);
+    return { x: Math.round(W / 2 + tr.x * W), y: Math.round((ts ? H / 2 : H * slot.y) + tr.y * H), s: Math.round(tr.scale * 100), r: +(-tr.rotation).toFixed(1), a: tr.opacity };
+  };
+  const out: string[] = [];
+  const text = assEsc(c.text ?? '');
+  for (let i = 0; i < ts0.length - 1; i++) {
+    const a = ts0[i];
+    const b = ts0[i + 1];
+    if (b - a < 0.005) continue;
+    const p = at(a);
+    const q = at(Math.max(a, b - 1e-4));
+    const ms = Math.round((b - a) * 1000);
+    const pos = p.x === q.x && p.y === q.y ? `\\pos(${p.x},${p.y})` : `\\move(${p.x},${p.y},${q.x},${q.y},0,${ms})`;
+    const tr = p.s !== q.s || p.r !== q.r || p.a !== q.a ? `\\t(0,${ms},\\fscx${q.s}\\fscy${q.s}\\frz${q.r}\\alpha${alpha(q.a)})` : '';
+    out.push(`Dialogue: ${layer},${assTime(c.start + a)},${assTime(c.start + b)},${style},,0,0,0,,{\\an${an}${pos}${look}\\fscx${p.s}\\fscy${p.s}\\frz${p.r}\\alpha${alpha(p.a)}${tr}}${text}`);
+  }
+  return out;
 }
 
 // ── Effects text (pop-ups, "+1" labels, counters) ───────────────────────────
