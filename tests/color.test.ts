@@ -66,3 +66,47 @@ describe('multi-select + scopes', () => {
     expect(scopeTargets(e, 'all', [], null).map((c) => c.id)).toEqual(['a', 'b', 'c']);
   });
 });
+
+import { cube1d, curveFn, curvesLut, mixerPasses, vignetteAt } from '../src/shared/color';
+import { colorAt, propAt, setProp, toggleKeyframe } from '../src/shared/anim';
+describe('curves, vignette, keyframed colour', () => {
+  it('monotone curve through the points, no overshoot; identity stays identity', () => {
+    const f = curveFn([[0, 0], [0.25, 0.18], [0.75, 0.84], [1, 1]]);
+    expect(f(0.25)).toBeCloseTo(0.18, 5);
+    expect(f(0.75)).toBeCloseTo(0.84, 5);
+    let prev = -1;
+    for (let x = 0; x <= 1.0001; x += 0.01) {
+      expect(f(x)).toBeGreaterThanOrEqual(prev - 1e-9);
+      prev = f(x);
+    }
+    expect(curvesLut({}).r[128]).toBeCloseTo(128 / 255, 4);
+    const cube = cube1d({ master: [[0, 0.1], [1, 0.9]] }).split('\n');
+    expect(cube[0]).toBe('LUT_1D_SIZE 256');
+    expect(cube[1]).toBe('0.10000 0.10000 0.10000');
+  });
+  it('splitting the mixer into ±2 passes gives the same result', () => {
+    const x = colorAffine({ exposure: 1.8, contrast: 0.6 });
+    const passes = mixerPasses(x);
+    expect(passes.length).toBeGreaterThan(1);
+    for (const p of passes) expect(Math.max(...p.m.map(Math.abs), ...p.o.map(Math.abs))).toBeLessThanOrEqual(2 + 1e-9);
+    for (const rgb of [[0.05, 0.1, 0.2], [0.3, 0.3, 0.3], [0.6, 0.2, 0.9]] as [number, number, number][]) {
+      const one = applyAffine(x, rgb);
+      const many = passes.reduce((v, p) => applyAffine(p, v), rgb);
+      many.forEach((v, i) => expect(v).toBeCloseTo(one[i], 6));
+    }
+  });
+  it('vignette is 0 in the middle and full outside', () => {
+    const v = { amount: 0.6, size: 0.75, softness: 0.5 };
+    expect(vignetteAt(v, 0)).toBe(0);
+    expect(vignetteAt(v, 1.4)).toBeCloseTo(0.6);
+  });
+  it('colour keyframes: base value until keyed, then animates', () => {
+    let c: Clip = { id: 'v', lane: 'V1', start: 0, duration: 4, src: '/m/a.mp4', in: 0 };
+    c = setProp(c, 'saturation', 0, 0.4);
+    expect(c.color?.saturation).toBe(0.4);
+    c = toggleKeyframe(c, 'saturation', 0);
+    c = setProp(c, 'saturation', 4, -1);
+    expect(propAt(c, 'saturation', 2)).toBeCloseTo(-0.3);
+    expect(colorAt(c, 4).saturation).toBe(-1);
+  });
+});

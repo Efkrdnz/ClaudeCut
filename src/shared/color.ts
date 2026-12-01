@@ -114,10 +114,131 @@ export function svgMatrix(x: Affine): string {
 }
 /** ffmpeg colorchannelmixer on an RGBA frame: offsets ride on the alpha column (a = 1 for opaque pixels). */
 export function ffmpegMixer(x: Affine): string {
+  return mixerPasses(x).map((p) => mixerPass(p)).join(',');
+}
+/** One colorchannelmixer pass (coefficients must be within ±2). `name` makes it addressable by sendcmd. */
+export function mixerPass(x: Affine, name?: string): string {
   const ch = ['r', 'g', 'b'];
   return (
-    'colorchannelmixer=' +
+    `colorchannelmixer${name ? `@${name}` : ''}=` +
     ch.flatMap((out, r) => [`${out}r=${f4(x.m[r * 3])}`, `${out}g=${f4(x.m[r * 3 + 1])}`, `${out}b=${f4(x.m[r * 3 + 2])}`, `${out}a=${f4(x.o[r])}`]).join(':') +
     ':aa=1'
   );
+}
+
+// ── Curves ───────────────────────────────────────────────────────────────────
+/** Points (x, y) in 0..1, per channel; the master curve applies after the channel curve. */
+export interface Curves {
+  master?: [number, number][];
+  r?: [number, number][];
+  g?: [number, number][];
+  b?: [number, number][];
+}
+export const CURVE_CHANNELS = ['master', 'r', 'g', 'b'] as const;
+export type CurveChannel = (typeof CURVE_CHANNELS)[number];
+
+const isIdentityCurve = (p?: [number, number][]) => !p || p.length < 2 || p.every(([x, y]) => Math.abs(x - y) < 1e-4);
+export const curvesNeutral = (c?: Curves | null) => !c || CURVE_CHANNELS.every((k) => isIdentityCurve(c[k]));
+
+/** Monotone cubic (Fritsch–Carlson) through the points: no overshoot. Returns f(x) for x in 0..1. */
+export function curveFn(points?: [number, number][]): (x: number) => number {
+  if (isIdentityCurve(points)) return (x) => x;
+  const p = [...points!].sort((a, b) => a[0] - b[0]);
+  if (p[0][0] > 0) p.unshift([0, p[0][1]]);
+  if (p[p.length - 1][0] < 1) p.push([1, p[p.length - 1][1]]);
+  const n = p.length;
+  const xs = p.map((q) => q[0]);
+  const ys = p.map((q) => q[1]);
+  const d: number[] = [];
+  for (let i = 0; i < n - 1; i++) d.push((ys[i + 1] - ys[i]) / Math.max(1e-6, xs[i + 1] - xs[i]));
+  const m: number[] = new Array(n);
+  m[0] = d[0];
+  m[n - 1] = d[n - 2];
+  for (let i = 1; i < n - 1; i++) m[i] = d[i - 1] * d[i] <= 0 ? 0 : (d[i - 1] + d[i]) / 2;
+  for (let i = 0; i < n - 1; i++) {
+    if (d[i] === 0) {
+      m[i] = 0;
+      m[i + 1] = 0;
+      continue;
+    }
+    const a = m[i] / d[i];
+    const b = m[i + 1] / d[i];
+    const s = a * a + b * b;
+    if (s > 9) {
+      const t = 3 / Math.sqrt(s);
+      m[i] = t * a * d[i];
+      m[i + 1] = t * b * d[i];
+    }
+  }
+  return (x: number) => {
+    if (x <= xs[0]) return Math.max(0, Math.min(1, ys[0]));
+    if (x >= xs[n - 1]) return Math.max(0, Math.min(1, ys[n - 1]));
+    let i = 0;
+    while (i < n - 2 && x > xs[i + 1]) i++;
+    const h = xs[i + 1] - xs[i];
+    const t = (x - xs[i]) / h;
+    const t2 = t * t;
+    const t3 = t2 * t;
+    const y = (2 * t3 - 3 * t2 + 1) * ys[i] + (t3 - 2 * t2 + t) * h * m[i] + (-2 * t3 + 3 * t2) * ys[i + 1] + (t3 - t2) * h * m[i + 1];
+    return Math.max(0, Math.min(1, y));
+  };
+}
+
+export const LUT_N = 256;
+/** Per-channel lookup table (LUT_N entries each): master(channel(x)). Preview and export both use exactly these. */
+export function curvesLut(c: Curves): { r: number[]; g: number[]; b: number[] } {
+  const M = curveFn(c.master);
+  const make = (ch?: [number, number][]) => {
+    const f = curveFn(ch);
+    return Array.from({ length: LUT_N }, (_, i) => Math.round(M(f(i / (LUT_N - 1))) * 1e5) / 1e5);
+  };
+  return { r: make(c.r), g: make(c.g), b: make(c.b) };
+}
+/** .cube 1D LUT for ffmpeg's lut1d. */
+export function cube1d(c: Curves): string {
+  const l = curvesLut(c);
+  const lines = [`LUT_1D_SIZE ${LUT_N}`];
+  for (let i = 0; i < LUT_N; i++) lines.push(`${l.r[i].toFixed(5)} ${l.g[i].toFixed(5)} ${l.b[i].toFixed(5)}`);
+  return lines.join('\n') + '\n';
+}
+export const CURVE_PRESETS: { id: string; label: string; curves: Curves }[] = [
+  { id: 's', label: 'S-curve', curves: { master: [[0, 0], [0.25, 0.18], [0.75, 0.84], [1, 1]] } },
+  { id: 'soft', label: 'Soft', curves: { master: [[0, 0.06], [0.5, 0.52], [1, 0.95]] } },
+  { id: 'matte', label: 'Matte', curves: { master: [[0, 0.12], [0.3, 0.3], [1, 0.97]] } },
+  { id: 'bright', label: 'Lift mids', curves: { master: [[0, 0], [0.45, 0.58], [1, 1]] } },
+  { id: 'teal', label: 'Teal & orange', curves: { r: [[0, 0], [0.5, 0.52], [1, 1]], g: [[0, 0.02], [1, 0.98]], b: [[0, 0.1], [0.5, 0.47], [1, 0.9]] } },
+];
+
+// ── Vignette ─────────────────────────────────────────────────────────────────
+export interface Vignette {
+  amount: number; // -1..1: dark edges (+) or light edges (−)
+  size: number; // 0.2..1.5: where it starts (1 = edge of the ellipse touching the frame sides)
+  softness: number; // 0..1
+}
+export const VIGNETTE_DEFAULT: Vignette = { amount: 0.5, size: 0.75, softness: 0.5 };
+export const vignetteOn = (v?: Vignette | null) => !!v && Math.abs(v.amount) > 0.005;
+/** Inner/outer radius of the fade, in ellipse units (centre 0, frame side midpoints 1). */
+export function vignetteRadii(v: Vignette) {
+  const r0 = Math.max(0, v.size - v.softness * 0.6);
+  const r1 = Math.max(r0 + 0.02, v.size + v.softness * 0.6);
+  return { r0, r1 };
+}
+/** Strength (0..1) of the vignette at ellipse distance d. */
+export function vignetteAt(v: Vignette, d: number): number {
+  const { r0, r1 } = vignetteRadii(v);
+  const s = Math.max(0, Math.min(1, (d - r0) / (r1 - r0)));
+  return Math.abs(v.amount) * s * s * (3 - 2 * s);
+}
+
+// ── ffmpeg colour mixer within its ±2 range ──────────────────────────────────
+/**
+ * Split M·x + o into passes whose coefficients fit colorchannelmixer's ±2 range: (M/k) then ×k. Exact, because
+ * clipping between the passes happens exactly where the single transform would clip.
+ */
+export function mixerPasses(x: Affine): Affine[] {
+  const big = Math.max(...x.m.map(Math.abs), ...x.o.map(Math.abs));
+  if (big <= 2) return [x];
+  const k = Math.min(2, big / 2);
+  const first = { m: x.m.map((v) => v / k), o: x.o.map((v) => v / k) };
+  return [...mixerPasses(first), { m: [k, 0, 0, 0, k, 0, 0, 0, k], o: [0, 0, 0] }];
 }

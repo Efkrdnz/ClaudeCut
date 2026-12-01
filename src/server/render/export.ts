@@ -9,13 +9,13 @@ import { mediaPath } from '../media/paths';
 import { mediaUrl } from '../swipe/repo';
 import type { JobCtx } from '../jobs';
 import { buildAss, buildSrt } from '../../shared/captions';
-import { clipEnd, cropOf, edlDuration, isCropped, normaliseEdl, spd, type Clip, type Edl } from '../../shared/edl';
+import { clipEnd, cropOf, edlDuration, isCropped, normaliseEdl, pictureFit, spd, type Clip, type Edl } from '../../shared/edl';
 import { correctionToFfmpeg, LOOKS, type LookPreset } from '../../shared/audio';
 import { blinkRanges, POP_EXPR, type Fx } from '../../shared/fx';
 import { trackExpr, unionBox, type Track } from '../../shared/track';
-import { animated, baseValue, hasTransform, propExpr } from '../../shared/anim';
+import { animated, baseValue, colorAnimated, colorAt, hasTransform, propExpr } from '../../shared/anim';
 import { audioWindow, dipColor, isDip, layerWindow, transOf } from '../../shared/transitions';
-import { colorAffine, ffmpegMixer, isNeutral, type ColorAdjust } from '../../shared/color';
+import { colorAffine, cube1d, curvesNeutral, isNeutral, mixerPass, mixerPasses, vignetteOn, vignetteRadii, type Affine, type ColorAdjust, type Vignette } from '../../shared/color';
 
 const IMAGE = /\.(png|jpe?g|webp)$/i;
 
@@ -38,7 +38,10 @@ export function atempo(speed: number): string[] {
 const f3 = (n: number) => n.toFixed(3);
 
 /** Build the ffmpeg arguments for an EDL. Exported for tests. */
-export function buildRender(e: Edl, opts: { assName: string; fontsDir: string; encoder: string[]; out: string }) {
+export function buildRender(e: Edl, opts: { assName: string; fontsDir: string; encoder: string[]; out: string; dims?: Map<string, { w: number; h: number }> }) {
+  /** Extra files the graph reads (curve LUTs, colour keyframe commands), written next to it. */
+  const files: Record<string, string> = {};
+  let fileN = 0;
   const W = e.width;
   const H = e.height;
   const D = edlDuration(e);
@@ -70,6 +73,54 @@ export function buildRender(e: Edl, opts: { assName: string; fontsDir: string; e
   const pE = (cut: number, d: number) => `min(1,max(0,(t-${f3(cut - d / 2)})/${f3(d)}))`;
   const smoothE = (x: string) => `(${x})*(${x})*(3-2*(${x}))`;
 
+  /**
+   * Colour filters for a clip (or adjustment layer): the colour transform (keyframed ones get a sendcmd file that
+   * updates two mixer passes 15× a second), then curves through a 1D LUT. `o` = chain time of the clip start.
+   */
+  const colorFilters = (c: Clip, o: number, tag: string, enable = ''): string[] => {
+    const out: string[] = [];
+    const base = (c.fx?.type === 'adjust' ? c.fx.color : c.color) ?? {};
+    const curves = c.fx?.type === 'adjust' ? c.fx.curves : c.curves;
+    const en = enable ? `:enable='${enable}'` : '';
+    if (colorAnimated(c)) {
+      const step = 1 / 15;
+      const lines: string[] = [];
+      const pass = (x: Affine) => {
+        const big = Math.max(...x.m.map(Math.abs), ...x.o.map(Math.abs));
+        const k = Math.max(1, Math.min(2, big / 2));
+        return { a: { m: x.m.map((v) => v / k), o: x.o.map((v) => v / k) }, k };
+      };
+      const cmds = (x: Affine) => {
+        const { a, k } = pass(x);
+        const names = ['r', 'g', 'b'];
+        const parts: string[] = [];
+        names.forEach((o2, r) => {
+          parts.push(`colorchannelmixer@${tag}a ${o2}r ${a.m[r * 3].toFixed(4)}`, `colorchannelmixer@${tag}a ${o2}g ${a.m[r * 3 + 1].toFixed(4)}`, `colorchannelmixer@${tag}a ${o2}b ${a.m[r * 3 + 2].toFixed(4)}`, `colorchannelmixer@${tag}a ${o2}a ${a.o[r].toFixed(4)}`);
+          parts.push(`colorchannelmixer@${tag}b ${o2}${o2} ${k.toFixed(4)}`);
+        });
+        return parts.join(', ');
+      };
+      for (let t = 0; t <= c.duration + step / 2; t += step) lines.push(`${f3(o + t)} [enter] ${cmds(colorAffine(colorAt(c, Math.min(t, c.duration))))};`);
+      const name = `color_${fileN++}.cmd`;
+      files[name] = lines.join('\n') + '\n';
+      const first = pass(colorAffine(colorAt(c, 0)));
+      out.push('format=rgba', `sendcmd=f=${name}`, mixerPass(first.a, `${tag}a`) + en, `colorchannelmixer@${tag}b=rr=${first.k.toFixed(4)}:gg=${first.k.toFixed(4)}:bb=${first.k.toFixed(4)}${en}`);
+    } else if (!isNeutral(base)) out.push('format=rgba', ...mixerPasses(colorAffine(base)).map((x) => mixerPass(x) + en));
+    if (!curvesNeutral(curves)) {
+      const name = `curves_${fileN++}.cube`;
+      files[name] = cube1d(curves!);
+      out.push('format=rgba', `lut1d=file=${name}:interp=linear${en}`);
+    }
+    return out;
+  };
+  /** A still vignette mask (rendered once, then repeated) of w×h. */
+  const vignetteMask = (v: Vignette, w: number, h: number, label: string) => {
+    const { r0, r1 } = vignetteRadii(v);
+    const c = v.amount > 0 ? 0 : 255;
+    const s = `clip((hypot((X-W/2)/(W/2),(Y-H/2)/(H/2))-${r0.toFixed(4)})/${(r1 - r0).toFixed(4)},0,1)`;
+    return `color=c=black:s=${w}x${h}:r=30:d=1,format=rgba,geq=r=${c}:g=${c}:b=${c}:a='255*${Math.abs(v.amount).toFixed(4)}*${s}*${s}*(3-2*${s})',trim=end_frame=1,loop=loop=-1:size=1:start=0,setpts=N/30/TB[${label}]`;
+  };
+
   /** Picture chain for one clip; returns the overlay position options (or '' for a plain full-frame layer). */
   const videoChain = (c: Clip, k: number, label: string) => {
     const w = layerWindow(e, c);
@@ -87,15 +138,29 @@ export function buildRender(e: Edl, opts: { assName: string; fontsDir: string; e
       const cp = cropOf(c);
       f.push(`crop=w='iw*${(1 - cp.l - cp.r).toFixed(5)}':h='ih*${(1 - cp.t - cp.b).toFixed(5)}':x='iw*${cp.l.toFixed(5)}':y='ih*${cp.t.toFixed(5)}'`);
     }
-    // Cropped pictures fit inside the frame; others cover it (see pictureFit).
-    f.push(`scale=${Math.ceil(W * p)}:${Math.ceil(H * p)}:force_original_aspect_ratio=${cropped ? 'decrease' : 'increase'}`, ...(moved ? ['scale=trunc(iw/2)*2:trunc(ih/2)*2'] : [`crop=${W}:${H}`]), 'setsar=1');
+    // Cropped pictures fit inside the frame; others cover it (see pictureFit). With a vignette on a moved layer,
+    // scale to the exact size so the vignette mask fits it.
+    const sd = opts.dims?.get(c.src!);
+    const vig = vignetteOn(c.vignette) ? c.vignette! : null;
+    const exact = moved && vig && sd ? pictureFit(c, sd.w, sd.h, W, H) : null;
+    const PW = exact ? Math.max(2, Math.round(exact.w / 2) * 2) : W;
+    const PH = exact ? Math.max(2, Math.round(exact.h / 2) * 2) : H;
+    if (exact) f.push(`scale=${PW}:${PH}`, 'setsar=1');
+    else f.push(`scale=${Math.ceil(W * p)}:${Math.ceil(H * p)}:force_original_aspect_ratio=${cropped ? 'decrease' : 'increase'}`, ...(moved ? ['scale=trunc(iw/2)*2:trunc(ih/2)*2'] : [`crop=${W}:${H}`]), 'setsar=1');
     if (c.correction) {
       const cc = correctionToFfmpeg(c.correction);
       if (cc) f.push(cc);
     }
     const look = c.look ? LOOKS[c.look as LookPreset]?.ffmpeg : '';
     if (look) f.push(look);
-    if (!isNeutral(c.color)) f.push('format=rgba', ffmpegMixer(colorAffine(c.color!)));
+    // Colour (static, or keyframed via timed commands), curves, vignette
+    f.push(...colorFilters(c, o, `c${k}`));
+    if (vig && (!moved || exact)) {
+      graph.push(`${f.join(',')}[vg${k}a]`);
+      graph.push(vignetteMask(vig, PW, PH, `vg${k}m`));
+      f.length = 0;
+      f.push(`[vg${k}a][vg${k}m]overlay=0:0:format=auto:shortest=1`);
+    }
     if (!moved) {
       f.push('format=yuv420p', `setpts=PTS+${f3(c.start)}/TB[${label}]`);
       graph.push(f.join(','));
@@ -184,10 +249,18 @@ export function buildRender(e: Edl, opts: { assName: string; fontsDir: string; e
   // Adjustment layers (X1): recolour the picture underneath while they're on the timeline
   if (!hidden.has('X1')) {
     for (const [i, c] of e.clips.filter((x) => x.lane === 'X1' && x.fx?.type === 'adjust').entries()) {
-      const a = (c.fx as { color: ColorAdjust }).color;
-      if (isNeutral(a)) continue;
-      graph.push(`[${last}]format=rgba,${ffmpegMixer(colorAffine(a))}:enable='between(t,${f3(c.start)},${f3(clipEnd(c))})',format=yuv420p[adj${i}]`);
-      last = `adj${i}`;
+      const fx = c.fx as { color: ColorAdjust; vignette?: Vignette };
+      const en = `between(t,${f3(c.start)},${f3(clipEnd(c))})`;
+      const cf = colorFilters(c, c.start, `adj${i}`, en);
+      if (cf.length) {
+        graph.push(`[${last}]${cf.join(',')},format=yuv420p[adj${i}]`);
+        last = `adj${i}`;
+      }
+      if (vignetteOn(fx.vignette)) {
+        graph.push(vignetteMask(fx.vignette!, W, H, `adjv${i}m`));
+        graph.push(`[${last}][adjv${i}m]overlay=0:0:format=auto:shortest=1:enable='${en}'[adjv${i}]`);
+        last = `adjv${i}`;
+      }
     }
   }
   // PiP: face cam in a corner while b-roll / screen recording is up.
@@ -371,7 +444,7 @@ export function buildRender(e: Edl, opts: { assName: string; fontsDir: string; e
     '+faststart',
     opts.out,
   ];
-  return { args, graph: graph.join(';\n'), duration: D };
+  return { args, graph: graph.join(';\n'), duration: D, files };
 }
 
 export async function exportTimeline(timelineId: string, ctx: JobCtx) {
@@ -393,8 +466,15 @@ export async function exportTimeline(timelineId: string, ctx: JobCtx) {
   fs.writeFileSync(srt, buildSrt(e));
 
   const enc = await videoEncoder();
-  const { args, graph, duration } = buildRender(e, { assName: 'captions.ass', fontsDir: 'fonts', encoder: [...encoderArgs(enc)], out: path.basename(out) });
+  // Source sizes, for layers that need exact picture sizes (vignettes on moved/cropped pictures)
+  const dims = new Map<string, { w: number; h: number }>();
+  for (const src of new Set(e.clips.filter((c) => c.src && c.vignette).map((c) => c.src!))) {
+    const pr = await probe(mediaPath(src)).catch(() => null);
+    if (pr?.width) dims.set(src, { w: pr.width, h: pr.height });
+  }
+  const { args, graph, duration, files } = buildRender(e, { assName: 'captions.ass', fontsDir: 'fonts', encoder: [...encoderArgs(enc)], out: path.basename(out), dims });
   fs.writeFileSync(path.join(work, 'graph.txt'), graph);
+  for (const [name, content] of Object.entries(files)) fs.writeFileSync(path.join(work, name), content);
   ctx.step('Rendering', 0.02);
   const r = await run(ffmpegPath, args, {
     timeoutMs: 2 * 60 * 60_000,

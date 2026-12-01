@@ -6,7 +6,7 @@ import type { Asset, AssetKind } from '@shared/types';
 import { api } from '../../lib/api';
 import { apply, useEdl } from '../../lib/edlStore';
 import { Button, cx } from '../../ui';
-import { AudioSection, ColorSection, CropSection, SpeedSection, TextSection, TransformSection, TransitionSection } from './ClipProps';
+import { AudioSection, ColorSection, CropSection, CurvesSection, VignetteSection, SpeedSection, TextSection, TransformSection, TransitionSection } from './ClipProps';
 
 type PanelTab = 'decisions' | 'media' | 'inspector';
 
@@ -328,7 +328,13 @@ function Inspector() {
       <div className="space-y-2" data-testid="multi-inspector">
         <div className="text-[13px] font-semibold">{many.length} clips selected</div>
         <p className="text-[11px] text-ink-3">Drag any of them to move them together. Del deletes them all. Changes below apply to every selected picture clip.</p>
-        {pics.length > 0 && <ColorSection ids={pics.map((x) => x.id)} />}
+        {pics.length > 0 && (
+          <>
+            <ColorSection ids={pics.map((x) => x.id)} />
+            <CurvesSection ids={pics.map((x) => x.id)} />
+            <VignetteSection ids={pics.map((x) => x.id)} />
+          </>
+        )}
         <Button size="sm" variant="ghost" className="text-rec" onClick={() => apply((e) => deleteClips(e, sel), `Delete ${many.length} clips`)}>
           <Trash2 size={13} /> Delete {many.length} clips
         </Button>
@@ -366,7 +372,13 @@ function Inspector() {
       {((info.kind === 'video' && (c.src || c.lane === 'V1')) || c.lane === 'T2' || c.lane === 'G1') && (
         <TransformSection c={c} partner={c.linkId ? live.clips.find((x) => x.linkId === c.linkId && x.lane === 'A1') : undefined} />
       )}
-      {(((c.lane === 'V1' || c.lane === 'V2') && c.src) || c.fx?.type === 'adjust') && <ColorSection ids={[c.id]} />}
+      {(((c.lane === 'V1' || c.lane === 'V2') && c.src) || c.fx?.type === 'adjust') && (
+        <>
+          <ColorSection ids={[c.id]} />
+          <CurvesSection ids={[c.id]} />
+          <VignetteSection ids={[c.id]} />
+        </>
+      )}
       {(c.lane === 'V1' || c.lane === 'V2') && c.src && <CropSection c={c} />}
       {(c.lane === 'V1' || c.lane === 'V2') && c.src && <TransitionSection c={c} />}
       {info.kind === 'audio' && <AudioSection c={c} />}

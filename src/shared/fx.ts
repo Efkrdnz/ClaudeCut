@@ -15,9 +15,13 @@ export const ColorAdjustSchema = z
   .object({ exposure: CN, brightness: CN, contrast: CN, saturation: CN, hue: CN, temperature: CN, tint: CN, fade: CN })
   .partial();
 
+const Pt = z.tuple([CN, CN]);
+export const CurvesSchema = z.object({ master: z.array(Pt), r: z.array(Pt), g: z.array(Pt), b: z.array(Pt) }).partial();
+export const VignetteSchema = z.object({ amount: CN, size: CN, softness: CN });
+
 export const FxSchema = z.discriminatedUnion('type', [
   // Adjustment layer: colours everything below it while it's on the timeline
-  z.object({ type: z.literal('adjust'), color: ColorAdjustSchema }),
+  z.object({ type: z.literal('adjust'), color: ColorAdjustSchema, curves: CurvesSchema.optional(), vignette: VignetteSchema.optional() }),
   z.object({
     type: z.literal('sticker'),
     image: z.string(),

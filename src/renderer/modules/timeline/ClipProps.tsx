@@ -10,7 +10,7 @@ import { cropOf, isCropped, pictureFit, setSpeed, updateClip, type Clip, type Ed
 import { startCrop, stopCrop, useCropUi } from '../../lib/fxUi';
 import { mediaSize } from './Preview';
 import { prevOnLane, TRANSITIONS, type TransType } from '@shared/transitions';
-import { COLOR_INFO, COLOR_KEYS, COLOR_PRESETS, isNeutral, type ColorAdjust, type ColorKey } from '@shared/color';
+import { COLOR_INFO, COLOR_KEYS, COLOR_PRESETS, CURVE_CHANNELS, CURVE_PRESETS, curveFn, curvesNeutral, isNeutral, VIGNETTE_DEFAULT, vignetteOn, type ColorAdjust, type ColorKey, type CurveChannel, type Curves, type Vignette } from '@shared/color';
 import { apply, preview, setPlayhead, setPlaying, useEdl } from '../../lib/edlStore';
 import { cx } from '../../ui';
 
@@ -21,6 +21,12 @@ const UNITS: Record<Prop, { min: number; max: number; step: number; show(v: numb
   rotation: { min: -180, max: 180, step: 1, show: (v) => Math.round(v * 10) / 10, read: (n) => n, unit: '°' },
   opacity: { min: 0, max: 1, step: 0.01, show: (v) => Math.round(v * 100), read: (n) => n / 100, unit: '%' },
   volume: { min: -40, max: 12, step: 0.5, show: (v) => Math.round(v * 10) / 10, read: (n) => n, unit: 'dB' },
+  ...(Object.fromEntries(
+    COLOR_KEYS.map((k) => {
+      const i = COLOR_INFO[k];
+      return [k, { min: i.min, max: i.max, step: i.step, show: (v: number) => Math.round(v * i.scale * 10) / 10, read: (n: number) => n / i.scale, unit: i.unit }];
+    }),
+  ) as Record<ColorKey, { min: number; max: number; step: number; show(v: number): number; read(n: number): number; unit: string }>),
 };
 
 /** Edit one clip (by id) through a pure function, live (preview) or committed (one undo step). */
@@ -577,8 +583,173 @@ export function ColorSection({ ids }: { ids: string[] }) {
           </button>
         ))}
       </div>
-      {COLOR_KEYS.map(row)}
+      {clips.length === 1 ? COLOR_KEYS.map((k) => <PropRow key={k} c={first} p={k} />) : COLOR_KEYS.map(row)}
+      {clips.length === 1 && <p className="text-[10px] text-ink-3">◆ keyframes colour too: e.g. fade to black & white, or warm up over a shot.</p>}
       {isLayer && <p className="text-[10px] text-ink-3">Colours every picture underneath it for as long as it’s on the timeline. Trim it on X1 to choose when.</p>}
+    </Section>
+  );
+}
+
+// ── Curves ───────────────────────────────────────────────────────────────────
+const CH_COLOR: Record<CurveChannel, string> = { master: '#e8e8e8', r: '#ff5a5a', g: '#4cd964', b: '#4f8fff' };
+const curvesOf = (c: Clip): Curves | undefined => (c.fx?.type === 'adjust' ? c.fx.curves : c.curves);
+const withCurves = (c: Clip, cv: Curves | undefined): Clip => {
+  const clean = cv && !curvesNeutral(cv) ? cv : undefined;
+  return c.fx?.type === 'adjust' ? { ...c, fx: { ...c.fx, curves: clean } } : { ...c, curves: clean };
+};
+
+/** Curves editor: drag points, click to add, double-click a point to remove it. Applies to every id. */
+export function CurvesSection({ ids }: { ids: string[] }) {
+  const live = useEdl((s) => s.live)!;
+  const [ch, setCh] = useState<CurveChannel>('master');
+  const box = useRef<SVGSVGElement>(null);
+  const first = live.clips.find((c) => ids.includes(c.id));
+  if (!first) return null;
+  const cv = curvesOf(first) ?? {};
+  const pts: [number, number][] = cv[ch]?.length ? cv[ch]! : [[0, 0], [1, 1]];
+  const all = (fn: (cv: Curves) => Curves) => (e: Edl) => ({ ...e, clips: e.clips.map((c) => (ids.includes(c.id) ? withCurves(c, fn(curvesOf(c) ?? {})) : c)) });
+  const setPts = (p: [number, number][]) => (x: Curves) => ({ ...x, [ch]: p.map(([a, b]) => [Math.round(a * 1000) / 1000, Math.round(b * 1000) / 1000] as [number, number]) });
+  const S = 168;
+  const toXY = (ev: { clientX: number; clientY: number }) => {
+    const r = box.current!.getBoundingClientRect();
+    return [Math.max(0, Math.min(1, (ev.clientX - r.left) / r.width)), Math.max(0, Math.min(1, 1 - (ev.clientY - r.top) / r.height))] as [number, number];
+  };
+  const drag = (i: number) => (ev: React.PointerEvent) => {
+    ev.stopPropagation();
+    ev.preventDefault();
+    let fn: ((e: Edl) => Edl) | null = null;
+    const move = (m: PointerEvent) => {
+      const [x, y] = toXY(m);
+      const lo = i === 0 ? 0 : pts[i - 1][0] + 0.01;
+      const hi = i === pts.length - 1 ? 1 : pts[i + 1][0] - 0.01;
+      const np = pts.map((p, j) => (j === i ? ([i === 0 ? Math.min(x, hi) : i === pts.length - 1 ? Math.max(x, lo) : Math.max(lo, Math.min(hi, x)), y] as [number, number]) : p));
+      fn = all(setPts(np));
+      preview(fn);
+    };
+    const up = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      if (fn) apply(fn, 'Curves');
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+  };
+  const add = (ev: React.PointerEvent) => {
+    const [x, y] = toXY(ev);
+    if (pts.some((p) => Math.abs(p[0] - x) < 0.03)) return;
+    apply(all(setPts([...pts, [x, y]].sort((a, b) => a[0] - b[0]) as [number, number][])), 'Curves: add point');
+  };
+  const f = curveFn(pts);
+  const path = Array.from({ length: 65 }, (_, i) => {
+    const x = i / 64;
+    return `${i ? 'L' : 'M'}${(x * S).toFixed(1)},${((1 - f(x)) * S).toFixed(1)}`;
+  }).join(' ');
+  return (
+    <Section
+      title={`Curves${curvesNeutral(cv) ? '' : ' · on'}`}
+      right={
+        !curvesNeutral(cv) ? (
+          <button onClick={() => apply(all(() => ({})), 'Reset curves')} className="flex items-center gap-1 text-[11px] text-ink-3 hover:text-ink">
+            <RotateCcw size={11} /> Reset
+          </button>
+        ) : undefined
+      }
+    >
+      <div className="flex gap-1">
+        {CURVE_CHANNELS.map((k) => (
+          <button key={k} onClick={() => setCh(k)} className={cx('h-6 flex-1 rounded-[6px] text-[11px] font-semibold', ch === k ? 'bg-raised ring-1 ring-gold/60' : 'text-ink-3 hover:text-ink')} style={{ color: ch === k ? CH_COLOR[k] : undefined }}>
+            {k === 'master' ? 'RGB' : k.toUpperCase()}
+          </button>
+        ))}
+      </div>
+      <svg ref={box} viewBox={`0 0 ${S} ${S}`} className="aspect-square w-full cursor-crosshair touch-none rounded-[6px] bg-black/40" onPointerDown={add} data-testid="curves-box">
+        {[0.25, 0.5, 0.75].map((g) => (
+          <g key={g} stroke="rgba(255,255,255,0.08)">
+            <line x1={g * S} y1={0} x2={g * S} y2={S} />
+            <line x1={0} y1={g * S} x2={S} y2={g * S} />
+          </g>
+        ))}
+        <line x1={0} y1={S} x2={S} y2={0} stroke="rgba(255,255,255,0.15)" strokeDasharray="3 3" />
+        <path d={path} fill="none" stroke={CH_COLOR[ch]} strokeWidth={2} />
+        {pts.map(([x, y], i) => (
+          <circle
+            key={i}
+            cx={x * S}
+            cy={(1 - y) * S}
+            r={5}
+            fill="#111"
+            stroke={CH_COLOR[ch]}
+            strokeWidth={2}
+            className="cursor-grab"
+            onPointerDown={drag(i)}
+            onDoubleClick={(ev) => {
+              ev.stopPropagation();
+              if (i > 0 && i < pts.length - 1) apply(all(setPts(pts.filter((_, j) => j !== i))), 'Curves: remove point');
+            }}
+          />
+        ))}
+      </svg>
+      <div className="flex flex-wrap gap-1">
+        {CURVE_PRESETS.map((p) => (
+          <button key={p.id} onClick={() => apply(all(() => ({ ...p.curves })), `Curves: ${p.label}`)} className="h-6 rounded-[6px] bg-raised px-2 text-[11px] text-ink-2 hover:text-ink">
+            {p.label}
+          </button>
+        ))}
+      </div>
+      <p className="text-[10px] text-ink-3">Click to add a point, drag to bend, double-click a point to remove it.</p>
+    </Section>
+  );
+}
+
+// ── Vignette ─────────────────────────────────────────────────────────────────
+const vigOf = (c: Clip): Vignette | undefined => (c.fx?.type === 'adjust' ? c.fx.vignette : c.vignette);
+const withVig = (c: Clip, v: Vignette | undefined): Clip => (c.fx?.type === 'adjust' ? { ...c, fx: { ...c.fx, vignette: v } } : { ...c, vignette: v });
+
+export function VignetteSection({ ids }: { ids: string[] }) {
+  const live = useEdl((s) => s.live)!;
+  const drag = useRef<Vignette | null>(null);
+  const first = live.clips.find((c) => ids.includes(c.id));
+  if (!first) return null;
+  const v = vigOf(first);
+  const cur = v ?? VIGNETTE_DEFAULT;
+  const all = (fn: (v: Vignette | undefined) => Vignette | undefined) => (e: Edl) => ({ ...e, clips: e.clips.map((c) => (ids.includes(c.id) ? withVig(c, fn(vigOf(c))) : c)) });
+  const slider = (k: keyof Vignette, label: string, min: number, max: number) => (
+    <label key={k} className="grid grid-cols-[70px_1fr_40px] items-center gap-1.5 text-[12px] text-ink-2">
+      {label}
+      <input
+        type="range"
+        min={min}
+        max={max}
+        step={0.01}
+        value={cur[k]}
+        onChange={(e) => {
+          drag.current = { ...cur, [k]: Number(e.target.value) };
+          preview(all(() => drag.current!));
+        }}
+        onPointerUp={() => drag.current && apply(all(() => drag.current!), 'Vignette')}
+        className="w-full accent-[var(--color-gold,#d4a72c)]"
+        aria-label={`Vignette ${label}`}
+      />
+      <span className="text-right font-mono text-[11px]">{Math.round(cur[k] * 100)}</span>
+    </label>
+  );
+  return (
+    <Section
+      title={`Vignette${vignetteOn(v) ? ' · on' : ''}`}
+      right={
+        <button onClick={() => apply(all((x) => (vignetteOn(x) ? undefined : VIGNETTE_DEFAULT)), vignetteOn(v) ? 'Remove vignette' : 'Add vignette')} className="text-[11px] text-ink-3 underline hover:text-ink" data-testid="vignette-toggle">
+          {vignetteOn(v) ? 'Remove' : 'Add'}
+        </button>
+      }
+    >
+      {vignetteOn(v) && (
+        <>
+          {slider('amount', 'Amount', -1, 1)}
+          {slider('size', 'Size', 0.2, 1.5)}
+          {slider('softness', 'Softness', 0, 1)}
+          <p className="text-[10px] text-ink-3">Positive darkens the edges, negative brightens them.</p>
+        </>
+      )}
     </Section>
   );
 }

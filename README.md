@@ -247,6 +247,9 @@ Drag the bar above the toolbar to make the timeline taller or shorter.
 - **Sliders:** Exposure, Brightness, Contrast, Saturation, Hue, Temperature, Tint and Fade. Double-click a slider to reset it.
 - **Looks:** Vivid, Warm, Cool, B&W, Sepia, Faded, Punchy, Dreamy, Night, Golden.
 - **Matching:** every adjustment combines into one colour transform, applied the same way in the preview and the export.
+- **Keyframes:** every colour slider has a ◆ button like the transform controls, so colour can change over a shot (e.g. fade to black & white, warm up). The export updates the colour 15 times a second to follow the keyframes.
+- **Curves:** RGB, R, G and B curves. Click to add a point, drag to bend, double-click to remove. Presets: S-curve, Soft, Matte, Lift mids, Teal & orange. The curve is a monotone spline (no overshoot), sampled into the same 256-step table for the preview and for the export (a 1D LUT).
+- **Vignette:** amount (dark or light edges), size and softness. It's elliptical with a smooth falloff, and the export renders the same mask.
 - **Adjustment layer:** **Adjust** in the toolbar adds one on X1. It colours everything underneath for as long as it's on the timeline.
 
 **Selecting several clips:**

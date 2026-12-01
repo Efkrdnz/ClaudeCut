@@ -11,9 +11,9 @@ import { captionStyle, clipWords, GRAPHIC, TITLE } from '@shared/captions';
 import { LOOKS, type LookPreset } from '@shared/audio';
 import { blinkOn, cameraAt, counterValue, floatAlpha, floatDy, popScale } from '@shared/fx';
 import { trackAt, unionBox } from '@shared/track';
-import { fadeAt, propAt, textStyleOf, transformAt, type TextStyle } from '@shared/anim';
+import { colorAnimated, colorAt, fadeAt, propAt, textStyleOf, transformAt, type TextStyle } from '@shared/anim';
 import { audioLayersAt, laneLayersAt, transLook } from '@shared/transitions';
-import { colorAffine, isNeutral, svgMatrix, type ColorAdjust } from '@shared/color';
+import { colorAffine, curvesLut, curvesNeutral, isNeutral, svgMatrix, vignetteOn, vignetteRadii, type ColorAdjust, type Curves, type Vignette } from '@shared/color';
 import { apply, preview, setPlayhead, setPlaying, useEdl } from '../../lib/edlStore';
 import { setProp, type Prop } from '@shared/anim';
 import { updateClip } from '@shared/edl';
@@ -110,14 +110,34 @@ function drawPicture(g: CanvasRenderingContext2D, c: Clip, src: CanvasImageSourc
   }
   const f = pictureFit(c, sw, sh, e.width, e.height);
   g.drawImage(src, f.sx, f.sy, f.cw, f.ch, CW / 2 - (f.w * S) / 2, CH / 2 - (f.h * S) / 2, f.w * S, f.h * S);
+  if (c.vignette) drawVignette(g, c.vignette, CW / 2 - (f.w * S) / 2, CH / 2 - (f.h * S) / 2, f.w * S, f.h * S);
 }
 
 /** Colour adjustments → an SVG colour-matrix filter (same maths as the export), referenced as url(#id). */
 const colorFilters = new Map<string, string>();
 let svgHost: SVGSVGElement | null = null;
-export function colorFilter(a?: ColorAdjust | null): string {
+const slotFilters = new Map<string, SVGFEColorMatrixElement>();
+export function colorFilter(a?: ColorAdjust | null, slot?: string): string {
   if (isNeutral(a)) return '';
   const values = svgMatrix(colorAffine(a!));
+  // Animated colour: one filter per clip whose matrix is updated each frame (no new filter per value)
+  if (slot) {
+    let fe = slotFilters.get(slot);
+    if (!fe) {
+      colorFilter({ brightness: 0.0001 }); // makes sure the <svg> host exists
+      const NS = 'http://www.w3.org/2000/svg';
+      const f = document.createElementNS(NS, 'filter');
+      f.setAttribute('id', `ark-cs-${slot}`);
+      f.setAttribute('color-interpolation-filters', 'sRGB');
+      fe = document.createElementNS(NS, 'feColorMatrix') as SVGFEColorMatrixElement;
+      fe.setAttribute('type', 'matrix');
+      f.appendChild(fe);
+      svgHost!.appendChild(f);
+      slotFilters.set(slot, fe);
+    }
+    if (fe.getAttribute('values') !== values) fe.setAttribute('values', values);
+    return `url(#ark-cs-${slot})`;
+  }
   let id = colorFilters.get(values);
   if (!id) {
     const NS = 'http://www.w3.org/2000/svg';
@@ -142,10 +162,66 @@ export function colorFilter(a?: ColorAdjust | null): string {
   return `url(#${id})`;
 }
 
-function filterFor(c: Clip) {
+/** Curves → SVG feComponentTransfer tables (the same 256-entry LUT the export writes). */
+const curveFilters = new Map<string, string>();
+export function curvesFilter(cv?: Curves | null): string {
+  if (curvesNeutral(cv)) return '';
+  const key = JSON.stringify(cv);
+  let id = curveFilters.get(key);
+  if (!id) {
+    colorFilter({ brightness: 0.0001 });
+    const NS = 'http://www.w3.org/2000/svg';
+    id = `ark-cv-${curveFilters.size}`;
+    const f = document.createElementNS(NS, 'filter');
+    f.setAttribute('id', id);
+    f.setAttribute('color-interpolation-filters', 'sRGB');
+    const ct = document.createElementNS(NS, 'feComponentTransfer');
+    const lut = curvesLut(cv!);
+    for (const [tag, vals] of [
+      ['feFuncR', lut.r],
+      ['feFuncG', lut.g],
+      ['feFuncB', lut.b],
+    ] as const) {
+      const fn = document.createElementNS(NS, tag);
+      fn.setAttribute('type', 'table');
+      fn.setAttribute('tableValues', vals.join(' '));
+      ct.appendChild(fn);
+    }
+    f.appendChild(ct);
+    svgHost!.appendChild(f);
+    curveFilters.set(key, id);
+  }
+  return `url(#${id})`;
+}
+
+/** Elliptical vignette over a picture rect (same smoothstep falloff as the export's mask). */
+export function drawVignette(g: CanvasRenderingContext2D, v: Vignette, x: number, y: number, w: number, h: number) {
+  if (!vignetteOn(v)) return;
+  const { r0, r1 } = vignetteRadii(v);
+  g.save();
+  g.filter = 'none';
+  g.beginPath();
+  g.rect(x, y, w, h);
+  g.clip();
+  g.translate(x + w / 2, y + h / 2);
+  g.scale(w / 2, h / 2);
+  const grad = g.createRadialGradient(0, 0, r0, 0, 0, r1);
+  const rgb = v.amount > 0 ? '0,0,0' : '255,255,255';
+  for (let i = 0; i <= 8; i++) {
+    const s = i / 8;
+    grad.addColorStop(s, `rgba(${rgb},${(Math.abs(v.amount) * s * s * (3 - 2 * s)).toFixed(4)})`);
+  }
+  g.fillStyle = grad;
+  g.fillRect(-2, -2, 4, 4);
+  g.restore();
+}
+
+function filterFor(c: Clip, t: number) {
   const parts: string[] = [];
-  const cf = colorFilter(c.color);
+  const cf = colorAnimated(c) ? colorFilter(colorAt(c, Math.max(0, Math.min(c.duration, t - c.start))), c.id) : colorFilter(c.color);
   if (cf) parts.push(cf);
+  const cv = curvesFilter(c.curves);
+  if (cv) parts.push(cv);
   if (c.correction && c.correction.exposure !== 1) parts.push(`brightness(${c.correction.exposure.toFixed(3)})`);
   const look = c.look ? LOOKS[c.look as LookPreset]?.css : '';
   if (look) parts.push(look);
@@ -256,7 +332,7 @@ export function render(out: CanvasRenderingContext2D, e: Edl, t: number, playing
   const drawMedia = (c: Clip, box?: { x: number; y: number; w: number; h: number }, look: Look = null, lookOut: Look = null, slot = 0) => {
     if (!c.src) return;
     g.save();
-    g.filter = filterFor(c);
+    g.filter = filterFor(c, t);
     if (!box) {
       // Transform (position / scale / rotation / opacity, keyframed) around the frame centre, then the transition look
       const tr = transformAt(c, Math.max(0, Math.min(c.duration, t - c.start)));
@@ -316,18 +392,21 @@ export function render(out: CanvasRenderingContext2D, e: Edl, t: number, playing
   if (!hidden.has('X1')) {
     for (const c of e.clips) {
       if (c.lane !== 'X1' || c.fx?.type !== 'adjust' || t < c.start || t >= clipEnd(c)) continue;
-      const cf = colorFilter(c.fx.color);
-      if (!cf) continue;
+      const cf = [colorAnimated(c) ? colorFilter(colorAt(c, t - c.start), c.id) : colorFilter(c.fx.color), curvesFilter(c.fx.curves)].filter(Boolean).join(' ');
+      if (!cf && !vignetteOn(c.fx.vignette)) continue;
       adjCanvas ??= document.createElement('canvas');
       if (adjCanvas.width !== CW || adjCanvas.height !== CH) Object.assign(adjCanvas, { width: CW, height: CH });
       const ag = adjCanvas.getContext('2d')!;
       ag.clearRect(0, 0, CW, CH);
       ag.drawImage(layerCanvas!, 0, 0);
-      g.save();
-      g.filter = cf;
-      g.globalCompositeOperation = 'copy';
-      g.drawImage(adjCanvas, 0, 0);
-      g.restore();
+      if (cf) {
+        g.save();
+        g.filter = cf;
+        g.globalCompositeOperation = 'copy';
+        g.drawImage(adjCanvas, 0, 0);
+        g.restore();
+      }
+      if (c.fx.vignette) drawVignette(g, c.fx.vignette, 0, 0, CW, CH);
     }
   }
   for (const c of v2) {

@@ -8,9 +8,20 @@
  * Volume in dB (audio).
  */
 import type { Clip } from './edl';
+import { COLOR_INFO, COLOR_KEYS, type ColorAdjust, type ColorKey } from './color';
 
-export const PROPS = ['x', 'y', 'scale', 'rotation', 'opacity', 'volume'] as const;
+export const PROPS = ['x', 'y', 'scale', 'rotation', 'opacity', 'volume', ...COLOR_KEYS] as const;
 export type Prop = (typeof PROPS)[number];
+export const isColorProp = (p: Prop): p is ColorKey => (COLOR_KEYS as readonly string[]).includes(p);
+const colorBase = (c: Clip): ColorAdjust => (c.fx?.type === 'adjust' ? c.fx.color : c.color) ?? {};
+/** Write a colour base value where it lives (the clip's colour, or the adjustment layer's). */
+function withColor(c: Clip, p: ColorKey, v: number | undefined): Clip {
+  const next = { ...colorBase(c), [p]: v };
+  if (!v) delete next[p];
+  if (c.fx?.type === 'adjust') return { ...c, fx: { ...c.fx, color: next } };
+  return { ...c, color: Object.keys(next).length ? next : undefined };
+}
+const withBase = (c: Clip, p: Prop, v: number): Clip => (isColorProp(p) ? withColor(c, p, v) : { ...c, tf: { ...(c.tf ?? {}), [p]: v } });
 export type Ease = 'linear' | 'ease' | 'hold';
 export interface Keyframe {
   t: number; // seconds from the clip start
@@ -18,9 +29,18 @@ export interface Keyframe {
   ease?: Ease; // how to get from this keyframe to the next one
 }
 
-export const DEFAULTS: Record<Prop, number> = { x: 0, y: 0, scale: 1, rotation: 0, opacity: 1, volume: 0 };
-export const LIMITS: Record<Prop, [number, number]> = { x: [-2, 2], y: [-2, 2], scale: [0.05, 8], rotation: [-3600, 3600], opacity: [0, 1], volume: [-60, 12] };
-export const LABELS: Record<Prop, string> = { x: 'Position X', y: 'Position Y', scale: 'Scale', rotation: 'Rotation', opacity: 'Opacity', volume: 'Volume' };
+const colorRec = <T,>(f: (k: ColorKey) => T) => Object.fromEntries(COLOR_KEYS.map((k) => [k, f(k)])) as Record<ColorKey, T>;
+export const DEFAULTS: Record<Prop, number> = { x: 0, y: 0, scale: 1, rotation: 0, opacity: 1, volume: 0, ...colorRec(() => 0) };
+export const LIMITS: Record<Prop, [number, number]> = {
+  x: [-2, 2],
+  y: [-2, 2],
+  scale: [0.05, 8],
+  rotation: [-3600, 3600],
+  opacity: [0, 1],
+  volume: [-60, 12],
+  ...colorRec((k) => [COLOR_INFO[k].min, COLOR_INFO[k].max] as [number, number]),
+};
+export const LABELS: Record<Prop, string> = { x: 'Position X', y: 'Position Y', scale: 'Scale', rotation: 'Rotation', opacity: 'Opacity', volume: 'Volume', ...colorRec((k) => COLOR_INFO[k].label) };
 
 const clampP = (p: Prop, v: number) => Math.max(LIMITS[p][0], Math.min(LIMITS[p][1], v));
 const EPS = 1 / 60;
@@ -46,7 +66,18 @@ export function kfAt(kfs: Keyframe[], rel: number): number {
 
 export const keyframes = (c: Clip, p: Prop): Keyframe[] => (c.kf?.[p] ?? []) as Keyframe[];
 export const animated = (c: Clip, p: Prop) => keyframes(c, p).length > 0;
-export const baseValue = (c: Clip, p: Prop) => (c.tf?.[p] ?? DEFAULTS[p]) as number;
+export const baseValue = (c: Clip, p: Prop) => (isColorProp(p) ? (colorBase(c)[p] ?? 0) : (c.tf?.[p] ?? DEFAULTS[p])) as number;
+
+/** All colour values at clip-relative time (keyframes over the base colour). */
+export function colorAt(c: Clip, rel: number): ColorAdjust {
+  const out: ColorAdjust = {};
+  for (const k of COLOR_KEYS) {
+    const v = propAt(c, k, rel);
+    if (v) out[k] = v;
+  }
+  return out;
+}
+export const colorAnimated = (c: Clip) => COLOR_KEYS.some((k) => animated(c, k));
 
 /** A property's value at clip-relative time (keyframes win over the base value). */
 export function propAt(c: Clip, p: Prop, rel: number): number {
@@ -86,7 +117,7 @@ const r4 = (n: number) => Math.round(n * 10000) / 10000;
 export function setProp(c: Clip, p: Prop, rel: number, v: number): Clip {
   v = r4(clampP(p, v));
   const k = keyframes(c, p);
-  if (!k.length) return { ...c, tf: { ...(c.tf ?? {}), [p]: v } };
+  if (!k.length) return withBase(c, p, v);
   const t = r4(Math.max(0, Math.min(c.duration, rel)));
   const i = k.findIndex((x) => Math.abs(x.t - t) < EPS);
   const next = i >= 0 ? k.map((x, j) => (j === i ? { ...x, v } : x)) : sortK([...k, { t, v, ease: k[0]?.ease ?? 'ease' }]);
@@ -106,7 +137,7 @@ export function toggleKeyframe(c: Clip, p: Prop, rel: number): Clip {
     if (!rest.length) {
       const kf = { ...(c.kf ?? {}) };
       delete kf[p];
-      return { ...c, kf, tf: { ...(c.tf ?? {}), [p]: k[hit].v } };
+      return withBase({ ...c, kf }, p, k[hit].v);
     }
     return { ...c, kf: { ...(c.kf ?? {}), [p]: rest } };
   }
@@ -121,11 +152,13 @@ export const setEase = (c: Clip, p: Prop, ease: Ease): Clip => ({ ...c, kf: { ..
 export function resetProps(c: Clip, props: readonly Prop[]): Clip {
   const kf = { ...(c.kf ?? {}) };
   const tf = { ...(c.tf ?? {}) };
+  let out: Clip = c;
   for (const p of props) {
     delete kf[p];
     delete tf[p];
+    if (isColorProp(p)) out = withColor(out, p, undefined);
   }
-  return { ...c, kf, tf };
+  return { ...out, kf, tf };
 }
 
 /** Every keyframe time of a clip (for the diamonds on the timeline and prev/next navigation). */
