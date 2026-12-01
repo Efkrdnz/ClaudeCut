@@ -12,17 +12,19 @@ import { transcribe, whisperAvailable } from '../transcribe';
 import { mediaPath } from '../media/paths';
 import { SFX_NAMES } from '../media/sfx';
 import { rowToAsset } from '../routes/assets';
-import { clipEnd, edlDuration, srcAt, srcSpan, tlAt, type Edl } from '../../shared/edl';
+import { clipEnd, edlDuration, spd, srcAt, srcSpan, tlAt, type Edl } from '../../shared/edl';
 import { detectBorders } from '../media/borders';
 import { resolveTrigger, scopeTargets, type EditPlan, type Moment } from '../../shared/fxbuild';
 import type { TWord } from '../../shared/align';
-import { alignBoxes, srcToOut, type Track } from '../../shared/track';
+import { alignBoxes, frameMap, regionToFrame, type Track } from '../../shared/track';
 import type { Region } from '../../shared/fx';
 import type { Clip } from '../../shared/edl';
 import { probe } from '../media/ffmpeg';
 import { peaks } from '../media/peaks';
 import type { SourceInfo } from '../../shared/cleanup';
 import { packReady, packTrack } from '../vision/pack';
+import { audioAnalysis } from '../media/audio';
+import type { AudioAnalysis } from '../../shared/beats';
 import { findEventsCached, snapToSound, visionProvider } from '../vision';
 import type { JobCtx } from '../jobs';
 
@@ -203,13 +205,24 @@ export async function cleanupSources(e: Edl, needWords: boolean, ctx?: JobCtx): 
   return { sources: out, wordsSource: [...via].join('+') || 'none' };
 }
 
-export async function runCommand(
-  inp: CommandInput,
-  ctx: JobCtx,
-): Promise<{ plan: EditPlan; moments: Moment[]; wordsSource: string; cleanup?: { sources: Record<string, SourceInfo> }; patches?: ClipPatch[] }> {
+export interface CommandResult {
+  plan: EditPlan;
+  moments: Moment[];
+  wordsSource: string;
+  cleanup?: { sources: Record<string, SourceInfo> };
+  patches?: ClipPatch[];
+  /** Beat grid of the music the moments came from (so the editor can switch between every beat / bar / half beat). */
+  beatGrid?: { beats: number[]; downbeats: number[]; bpm: number | null } | null;
+}
+
+export async function runCommand(inp: CommandInput, ctx: JobCtx): Promise<CommandResult> {
   ctx.step('Reading what’s said on the timeline', 0.1);
   const { words, source } = await timelineWords(inp.edl);
   const duration = edlDuration(inp.edl);
+  const vision = visionProvider();
+  const tracks = await audioTracks(inp.edl, ctx);
+  ctx.step('Looking at where you are', 0.25);
+  const where = await playheadContext(inp, vision);
   // Transcript as short timestamped lines (kept compact).
   const lines: string[] = [];
   for (let i = 0; i < words.length; i += 8) lines.push(`[${fmt(words[i].start)}] ${words.slice(i, i + 8).map((w) => w.w).join(' ')}`);
@@ -230,6 +243,8 @@ export async function runCommand(
     .replace('{{IMAGES}}', images.length ? images.map((a) => `${a.id} = "${a.name}"`).join(', ') : 'none (use an emoji)')
     .replace('{{SFX}}', SFX_NAMES.join(', '))
     .replace('{{CLIPS}}', await clipsContext(inp))
+    .replace('{{WHERE}}', where)
+    .replace('{{AUDIO}}', audioSummary(tracks, duration))
     .replace('{{VISION}}', visionProvider() ? 'ON: you can use `visual` triggers and `target_object`' : 'OFF (no Gemini key): use markers for visual moments and needs_region for on-screen targets');
 
   ctx.step('Claude is planning the edit', 0.35);
@@ -261,7 +276,10 @@ export async function runCommand(
   }
 
   ctx.step('Finding the moments', 0.5);
-  const vision = visionProvider();
+  // A highlight always sits on the target.
+  for (const a of plan.actions) if (a.type === 'highlight') a.at_region = true;
+  let beatGrid: CommandResult['beatGrid'] = null;
+  let samples: Sample[] | null = null;
   let moments: Moment[] = resolveTrigger(plan.trigger, { words, markers: inp.edl.markers.map((m) => ({ t: m.t, label: m.label })), playhead: inp.playhead, selection: inp.selection, duration });
 
   if (plan.trigger.kind === 'visual') {
@@ -274,27 +292,70 @@ export async function runCommand(
     }
   }
 
+  if (plan.trigger.kind === 'audio') {
+    const r = audioMoments(tracks, plan.trigger, duration);
+    moments = r.moments;
+    beatGrid = r.grid;
+    plan.notes.push(...r.notes);
+  }
+
+  const object = (plan.target_object || plan.trigger.event || '').trim();
+  const masks = plan.actions.some((a) => a.at_region && (a.type === 'flash' || a.type === 'highlight'));
+  if (plan.trigger.kind === 'visible') {
+    if (!object) plan.notes.push('Say what to look for (e.g. “highlight the cow”).');
+    else if (!vision) {
+      plan.notes.push('Seeing what’s on screen needs a Gemini API key (Settings → AI). For now, drag a box around it and pick the times yourself.');
+      plan.needs_region = true;
+      plan.region_prompt ||= `Drag a box around the ${object}`;
+    } else {
+      const within = plan.trigger.within ?? 'all';
+      const range: [number, number] =
+        within === 'clip' && inp.selection
+          ? [inp.selection.start, inp.selection.end]
+          : within === 'from_playhead'
+            ? [inp.playhead, duration]
+            : within === 'range'
+              ? [Math.max(0, plan.trigger.from ?? 0), Math.min(duration, plan.trigger.to ?? duration)]
+              : [0, duration];
+      const r = await visibleMoments(inp.edl, object, range[0], range[1], vision, ctx);
+      moments = r.moments;
+      samples = r.samples;
+      if (!moments.length) plan.notes.push(`Didn’t see “${object}” between ${fmt(range[0])} and ${fmt(range[1])}. Try describing it differently.`);
+    }
+  }
+
   // Locate the target object around each moment so effects can sit on / follow it.
   const wantsTarget = plan.actions.some((a) => a.at_region);
-  if (wantsTarget && plan.target_object?.trim() && vision && moments.length) {
-    ctx.step(`Locating “${plan.target_object}”`, 0.8);
-    const off = Math.min(0, ...plan.actions.filter((a) => a.at_region).map((a) => a.offset ?? 0));
-    const span = Math.max(0.6, ...plan.actions.filter((a) => a.at_region).map((a) => (a.offset ?? 0) + (a.duration ?? 1)));
-    const masks = plan.actions.some((a) => a.at_region && a.type === 'flash');
-    await locateTracks(inp.edl, moments.slice(0, 30), plan.target_object, off, span, vision, { masks });
-    const missed = moments.slice(0, 30).filter((m) => !m.track?.some((k) => k.boxes.length)).length;
-    if (missed) plan.notes.push(`Couldn’t find “${plan.target_object}” at ${missed} moment(s); those fall back to a drawn region or the whole frame.`);
+  if (wantsTarget && object && vision && moments.length) {
+    ctx.step(`Following “${object}”`, 0.8);
+    if (samples) {
+      const usePack = await packReady();
+      for (const [i, m] of moments.entries()) {
+        ctx.step(`Following “${object}” (${i + 1}/${moments.length})`, 0.8 + (0.15 * i) / moments.length);
+        await momentTrack(inp.edl, m, 0, m.dur ?? 1, samples, vision, { masks, usePack });
+      }
+    } else {
+      const off = Math.min(0, ...plan.actions.filter((a) => a.at_region).map((a) => a.offset ?? 0));
+      const span = Math.max(0.6, ...plan.actions.filter((a) => a.at_region).map((a) => (a.offset ?? 0) + (a.duration ?? (a.type === 'highlight' ? 1.5 : 1))));
+      await locateTracks(inp.edl, moments.slice(0, 30), object, off, span, vision, { masks });
+    }
+    const missed = moments.slice(0, 40).filter((m) => !m.track?.some((k) => k.boxes.length)).length;
+    if (missed) plan.notes.push(`Couldn’t find “${object}” at ${missed} moment(s); ${plan.actions.some((a) => a.type === 'highlight') ? 'those get no highlight' : 'those fall back to a drawn region or the whole frame'}.`);
+    const failed = moments.find((m) => m.tracker?.includes('failed'));
+    if (failed) plan.notes.push(`The vision pack couldn’t follow it frame by frame (${failed.tracker}), so this follows the sightings only.`);
+    else if (masks && moments.some((m) => m.track?.length) && !moments.some((m) => m.mask))
+      plan.notes.push(await packReady() ? 'Follows the box the vision pack tracked.' : 'Without the vision pack this follows a box around it. Install the vision pack (Settings → Vision) to outline its real shape.');
     plan.needs_region = missed > 0 && plan.needs_region;
-  } else if (wantsTarget && plan.target_object?.trim() && !vision) {
+  } else if (wantsTarget && object && !vision) {
     plan.needs_region = true;
-    plan.region_prompt ||= `Drag a box around the ${plan.target_object}`;
+    plan.region_prompt ||= `Drag a box around the ${object}`;
   }
 
   if (plan.trigger.kind === 'phrase' && !words.length) plan.notes.push('There is no transcript for this timeline, so the phrase can’t be found. Set up whisper.cpp or Gemini, or drop markers (M) and say “at the markers”.');
   else if (plan.trigger.kind === 'phrase' && !moments.length) plan.notes.push(`“${plan.trigger.phrase}” wasn’t found in what’s said. Try different wording, or drop markers (M).`);
   if (plan.trigger.kind === 'markers' && !moments.length) plan.notes.push('No markers yet: play the video and press M at each moment, then press “Find again”.');
   const patches = plan.actions.some((a) => a.type === 'crop' || a.type === 'adjust') ? await resolvePatches(plan, inp, moments, ctx) : [];
-  return { plan, moments, wordsSource: source, patches };
+  return { plan, moments, wordsSource: source, patches, beatGrid };
 }
 
 /** Picture source on top at timeline time t (V2 over V1). */
@@ -337,7 +398,104 @@ async function visualMoments(e: Edl, event: string, snap: boolean, vision: NonNu
   return out.filter((m, i) => i === 0 || m.t - out[i - 1].t > 0.15);
 }
 
-/** Boxes of the target around each moment → tracks in output-frame space (and outline masks with the vision pack). */
+// ── seeing the target object ─────────────────────────────────────────────────
+
+/** One look at the picture: where the target is (source fractions) at timeline time `tl`. */
+interface Sample {
+  tl: number;
+  clip: Clip;
+  file: string;
+  srcT: number;
+  boxes: Region[];
+}
+
+/** Ask the vision model where `object` is at each timeline time (skipping times with no picture). */
+async function lookAt(e: Edl, times: number[], object: string, vision: NonNullable<ReturnType<typeof visionProvider>>): Promise<Sample[]> {
+  const pics = times.map((tl) => ({ tl, p: pictureAt(e, tl) })).filter((x): x is { tl: number; p: NonNullable<ReturnType<typeof pictureAt>> } => !!x.p);
+  const still = (src: string) => /\.(png|jpe?g|webp|gif)$/i.test(src);
+  const found = await vision.locate(
+    pics.map((x) => ({ file: mediaPath(x.p.src), t: still(x.p.src) ? 0 : x.p.srcT })),
+    object,
+  );
+  return pics.map((x, i) => ({ tl: x.tl, clip: x.p.clip, file: mediaPath(x.p.src), srcT: x.p.srcT, boxes: found[i] ?? [] }));
+}
+
+const dimsByFile = new Map<string, Promise<{ w: number; h: number }>>();
+const fileDims = (file: string) => {
+  let p = dimsByFile.get(file);
+  if (!p) {
+    p = probe(file).then((r) => ({ w: r.width, h: r.height }));
+    dimsByFile.set(file, p);
+    p.catch(() => dimsByFile.delete(file));
+  }
+  return p;
+};
+
+/**
+ * Track of the target over [m.t + a, m.t + b] from the samples (sightings and "not there" checks), in output-frame
+ * space. With the vision pack, every frame is followed (re-locked at each sighting) and the shape cut out.
+ */
+async function momentTrack(e: Edl, m: Moment, a: number, b: number, samples: Sample[], vision: { name: string }, opts: { masks: boolean; usePack: boolean }) {
+  const out = { w: e.width, h: e.height };
+  const near = samples.filter((s) => s.tl >= m.t + a - 0.6 && s.tl <= m.t + b + 0.6).sort((x, y) => x.tl - y.tl);
+  const first = near.find((s) => s.boxes.length && s.tl >= m.t + a - 0.3 && s.tl <= m.t + b + 0.3);
+  if (!first) {
+    m.track = [];
+    return;
+  }
+  // Keyframes straight from the sightings (each mapped through its clip's framing)
+  const keys: Track = [];
+  for (const s of near) {
+    const d = await fileDims(s.file);
+    const fm = frameMap(s.clip, s.tl - s.clip.start, d, out);
+    keys.push({ t: +(s.tl - m.t).toFixed(3), boxes: s.boxes.map((r) => regionToFrame(r, fm, d, out)).filter((r): r is Region => !!r) });
+  }
+  m.track = alignBoxes(keys);
+  m.tracker = vision.name === 'gemini' ? 'Gemini sightings' : `${vision.name} sightings`;
+  if (!opts.usePack) return;
+
+  // Vision pack: frame by frame within the clip of the first sighting
+  const clip = first.clip;
+  const segA = Math.max(clip.start, m.t + a);
+  const segB = Math.min(clipEnd(clip), m.t + b);
+  if (segB - segA < 0.1) return;
+  const sp = spd(clip);
+  const srcStart = srcAt(clip, segA);
+  const srcEnd = srcAt(clip, segB);
+  // smooth for short stretches (30 fps), lighter for long ones (at most ~900 frames)
+  const fps = Math.max(4, Math.min(30, Math.floor(900 / Math.max(0.1, srcEnd - srcStart))));
+  const d = await fileDims(first.file);
+  const n = Math.floor((srcEnd - srcStart) * fps + 1e-6) + 1;
+  const frac = (fm: ReturnType<typeof frameMap>) => {
+    const [ma, mb, tx, mc, md, ty] = fm.m;
+    return [(ma * d.w) / out.w, (mb * d.h) / out.w, tx / out.w, (mc * d.w) / out.h, (md * d.h) / out.h, ty / out.h].map((v) => +v.toFixed(6));
+  };
+  const ms: number[][] = [];
+  for (let k = 0; k < n; k++) ms.push(frac(frameMap(clip, segA - clip.start + k / fps / sp, d, out)));
+  const still = ms.every((x) => x.every((v, q) => Math.abs(v - ms[0][q]) < 1e-6));
+  const fm0 = frameMap(clip, segA - clip.start, d, out);
+  try {
+    const pt = await packTrack(
+      first.file,
+      srcStart,
+      srcEnd,
+      {
+        keys: near.filter((s) => s.clip.id === clip.id).map((s) => ({ t: +(s.srcT - srcStart).toFixed(3), boxes: s.boxes })),
+        map: { out: [out.w, out.h], crop: [fm0.crop.x0 / d.w, fm0.crop.y0 / d.h, fm0.crop.x1 / d.w, fm0.crop.y1 / d.h], m: still ? [ms[0]] : ms },
+      },
+      opts.masks,
+      fps,
+    );
+    const rel0 = segA - m.t;
+    m.track = pt.frames.map((k) => ({ t: +(rel0 + k.t / sp).toFixed(3), boxes: k.boxes.map(([x, y, w, h]) => ({ x, y, w, h })) }));
+    m.tracker = pt.backend;
+    if (pt.masks) m.mask = { base: pt.masks.base, fps: pt.fps * sp, count: pt.masks.count, t0: +rel0.toFixed(3), aspect: out.w / out.h, punch: 1, space: 'out', edges: pt.masks.edges };
+  } catch (err) {
+    m.tracker = `${m.tracker} (vision pack failed: ${(err as Error).message.slice(0, 80)})`;
+  }
+}
+
+/** Boxes of the target around each moment → tracks in output-frame space (and shapes with the vision pack). */
 async function locateTracks(
   e: Edl,
   moments: Moment[],
@@ -347,60 +505,236 @@ async function locateTracks(
   vision: NonNullable<ReturnType<typeof visionProvider>>,
   opts: { masks: boolean },
 ) {
-  const step = 0.2;
-  const frames: { m: number; rel: number; file: string; t: number; clip: Clip }[] = [];
-  moments.forEach((m, mi) => {
-    const n = Math.min(6, Math.max(1, Math.round((span - off) / step) + 1));
-    for (let k = 0; k < n; k++) {
-      const rel = +(off + (k * (span - off)) / Math.max(1, n - 1)).toFixed(3);
-      const p = pictureAt(e, m.t + rel);
-      if (p) frames.push({ m: mi, rel, file: mediaPath(p.src), t: p.srcT, clip: p.clip });
-    }
+  const times: number[] = [];
+  for (const m of moments) {
+    const a = m.t + off;
+    const b = m.t + (m.dur ?? span);
+    const n = Math.min(12, Math.max(2, Math.round((b - a) / 0.3) + 1));
+    for (let k = 0; k < n; k++) times.push(+(a + (k * (b - a)) / (n - 1)).toFixed(3));
     m.thumb ??= (() => {
       const p = pictureAt(e, m.t);
       return p ? { src: p.src, t: p.srcT } : undefined;
     })();
-  });
-  const found = await vision.locate(frames.map((f) => ({ file: f.file, t: f.t })), object);
+  }
+  const samples = await lookAt(e, times, object, vision);
   const usePack = await packReady();
-  const dims = new Map<string, { w: number; h: number }>();
-  const dimsOf = async (file: string) => {
-    if (!dims.has(file)) {
-      const p = await probe(file);
-      dims.set(file, { w: p.width, h: p.height });
-    }
-    return dims.get(file)!;
-  };
-  const out = { w: e.width, h: e.height };
+  for (const m of moments) await momentTrack(e, m, off, m.dur ?? span, samples, vision, { masks: opts.masks, usePack });
+}
 
-  for (const [mi, m] of moments.entries()) {
-    const fr = frames.map((f, i) => ({ f, boxes: found[i] ?? [] })).filter((x) => x.f.m === mi);
-    const firstHit = fr.find((x) => x.boxes.length);
-    if (!firstHit) {
-      m.track = [];
+/**
+ * While the target is on screen: look at the footage (coarse, then every 0.5 s around sightings) and turn the
+ * stretches where it's visible into moments with a duration, one per clip it's in.
+ */
+async function visibleMoments(
+  e: Edl,
+  object: string,
+  a: number,
+  b: number,
+  vision: NonNullable<ReturnType<typeof visionProvider>>,
+  ctx: JobCtx,
+): Promise<{ moments: Moment[]; samples: Sample[] }> {
+  const span = Math.max(0.1, b - a);
+  const s0 = Math.max(0.5, Math.min(5, span / 120));
+  const coarse: number[] = [];
+  for (let t = a; t <= b + 1e-6; t += s0) coarse.push(+t.toFixed(3));
+  ctx.step(`Looking for “${object}” (${coarse.length} frames)`, 0.6);
+  let samples = await lookAt(e, coarse, object, vision);
+  if (s0 > 0.5 + 1e-6) {
+    // fill in every 0.5 s wherever it was seen (to find where it comes and goes)
+    const extra = new Set<number>();
+    samples.forEach((s, i) => {
+      if (!s.boxes.length) return;
+      const from = samples[i - 1]?.tl ?? s.tl;
+      const to = samples[i + 1]?.tl ?? s.tl;
+      for (let t = from + 0.5; t < to - 0.25; t += 0.5) if (Math.abs(t - s.tl) > 0.2) extra.add(+t.toFixed(3));
+    });
+    let more = [...extra].sort((x, y) => x - y);
+    if (more.length > 240) more = more.filter((_, i) => i % Math.ceil(more.length / 240) === 0);
+    if (more.length) {
+      ctx.step(`Following “${object}” (${more.length} more frames)`, 0.7);
+      samples = [...samples, ...(await lookAt(e, more, object, vision))].sort((x, y) => x.tl - y.tl);
+    }
+  }
+  // stretches of sightings (one missed look in between doesn't end a stretch)
+  const runs: [number, number][] = [];
+  let i = 0;
+  while (i < samples.length) {
+    if (!samples[i].boxes.length) {
+      i++;
       continue;
     }
-    const { clip, file } = firstHit.f;
-    const src = await dimsOf(file);
-    const punch = clip.punchIn ?? 1;
-    const conv = (b: Region) => srcToOut(b, src, out, punch);
-    let srcTrack: Track = alignBoxes(fr.filter((x) => x.boxes.length).map((x) => ({ t: x.f.rel, boxes: x.boxes })));
-    m.tracker = vision.name === 'gemini' ? 'Gemini keyframes' : `${vision.name} keyframes`;
-
-    // Vision pack: follow every frame from the first sighting, and cut out the outline.
-    if (usePack) {
-      const startRel = firstHit.f.rel;
-      const srcStart = firstHit.f.t;
-      const srcEnd = srcStart + Math.max(0.2, span - startRel);
-      try {
-        const pt = await packTrack(file, srcStart, srcEnd, firstHit.boxes, opts.masks);
-        srcTrack = pt.frames.map((k) => ({ t: +(startRel + k.t).toFixed(3), boxes: k.boxes.map(([x, y, w, h]) => ({ x, y, w, h })) }));
-        m.tracker = pt.backend;
-        if (pt.masks) m.mask = { base: pt.masks.base, fps: pt.fps, count: pt.masks.count, t0: startRel, aspect: src.w / src.h, punch };
-      } catch (err) {
-        m.tracker = `${m.tracker} (vision pack failed: ${(err as Error).message.slice(0, 80)})`;
-      }
-    }
-    m.track = srcTrack.map((k) => ({ t: k.t, boxes: k.boxes.map(conv) }));
+    let j = i;
+    while (j + 1 < samples.length && (samples[j + 1].boxes.length || (samples[j + 2]?.boxes.length && samples[j + 2].tl - samples[j].tl <= 1.6))) j++;
+    while (!samples[j].boxes.length) j--;
+    const half = (k: number, dir: -1 | 1) => {
+      const o = samples[k + dir];
+      return o ? Math.min(0.5, Math.abs(o.tl - samples[k].tl) / 2) : 0.25;
+    };
+    runs.push([Math.max(a, samples[i].tl - half(i, -1)), Math.min(b, samples[j].tl + half(j, 1))]);
+    i = j + 1;
   }
+  // one moment per clip a stretch passes through
+  const moments: Moment[] = [];
+  for (const [ra, rb] of runs) {
+    const cuts = [ra, ...e.clips.filter((c) => (c.lane === 'V1' || c.lane === 'V2') && c.src && c.start > ra && c.start < rb).map((c) => c.start), rb].sort((x, y) => x - y);
+    for (let k = 0; k + 1 < cuts.length; k++) {
+      const t0 = cuts[k];
+      const t1 = cuts[k + 1];
+      if (t1 - t0 < 0.2) continue;
+      const p = pictureAt(e, (t0 + t1) / 2);
+      moments.push({ t: +t0.toFixed(3), dur: +(t1 - t0).toFixed(3), label: `on screen ${fmt(t0)}–${fmt(t1)}`, thumb: p ? { src: p.src, t: srcAt(p.clip, Math.min(t1, t0 + 0.3)) } : undefined });
+    }
+  }
+  return { moments: moments.slice(0, 40), samples };
+}
+
+// ── where the editor is ──────────────────────────────────────────────────────
+
+/** What's under the playhead (and what's on screen there, when vision is on). */
+async function playheadContext(inp: CommandInput, vision: ReturnType<typeof visionProvider>): Promise<string> {
+  const e = inp.edl;
+  const p = pictureAt(e, inp.playhead);
+  const bits: string[] = [];
+  if (p) {
+    const pics = e.clips.filter((c) => (c.lane === 'V1' || c.lane === 'V2') && c.src).sort((x, y) => x.start - y.start);
+    const files = [...new Set(pics.map((c) => c.src!))];
+    bits.push(
+      `The playhead is in the ${p.clip.lane} clip ${fmt(p.clip.start)}–${fmt(clipEnd(p.clip))} (video #${files.indexOf(p.src) + 1}${p.clip.name ? ` "${p.clip.name}"` : ''}, ${fmt(p.srcT)} into that recording).`,
+    );
+    if (vision?.describe) {
+      const d = await vision.describe(mediaPath(p.src), p.srcT).catch(() => '');
+      if (d) bits.push(`On screen at the playhead: ${d}`);
+    }
+  } else bits.push('There is no picture under the playhead.');
+  return bits.join('\n- ');
+}
+
+// ── what the audio does ──────────────────────────────────────────────────────
+
+interface AudioTrack {
+  clip: Clip;
+  kind: 'music' | 'voice' | 'video';
+  a: AudioAnalysis;
+}
+
+/** Audible clips and their analysis (music lane, voice lane, video sound without a separate voice). */
+async function audioTracks(e: Edl, ctx?: JobCtx): Promise<AudioTrack[]> {
+  const mutedLanes = new Set(e.lanes.filter((l) => l.muted).map((l) => l.id));
+  const clips = e.clips
+    .filter((c) => c.src && !c.muted && !mutedLanes.has(c.lane) && !/\.(png|jpe?g|webp|gif)$/i.test(c.src))
+    .filter((c) => c.lane === 'A2' || c.lane === 'A1' || ((c.lane === 'V1' || c.lane === 'V2') && !e.clips.some((x) => x.lane === 'A1' && x.linkId && x.linkId === c.linkId)))
+    .sort((x, y) => (x.lane === 'A2' ? -1 : 0) - (y.lane === 'A2' ? -1 : 0) || x.start - y.start)
+    .slice(0, 24);
+  const out: AudioTrack[] = [];
+  for (const c of clips) {
+    const file = mediaPath(c.src!);
+    if (!fs.existsSync(file)) continue;
+    ctx?.step(`Listening to ${path.basename(file)}`, 0.2);
+    const a = await audioAnalysis(file).catch(() => null);
+    if (a) out.push({ clip: c, kind: c.lane === 'A2' ? 'music' : c.lane === 'A1' ? 'voice' : 'video', a });
+  }
+  return out;
+}
+
+/** Source-time events of a clip → timeline times inside the clip. */
+const onTimeline = (c: Clip, ts: number[]) => {
+  const a = c.in ?? 0;
+  const b = a + srcSpan(c);
+  return ts.filter((s) => s >= a - 1e-3 && s < b - 1e-3).map((s) => +tlAt(c, s).toFixed(3));
+};
+
+function audioSummary(tracks: AudioTrack[], duration: number): string {
+  if (!tracks.length) return 'No audio on the timeline.';
+  const lines: string[] = [];
+  const list = (ts: number[], n = 12) => ts.slice(0, n).map((t) => t.toFixed(2)).join(', ') + (ts.length > n ? ', …' : '');
+  for (const t of tracks.slice(0, 10)) {
+    const c = t.clip;
+    const name = path.basename(c.src!);
+    const kind = t.kind === 'music' ? 'Music' : t.kind === 'voice' ? 'Voice' : 'Video sound';
+    const beats = onTimeline(c, t.a.beats);
+    const bars = onTimeline(c, t.a.downbeats);
+    const hits = t.a.onsets.filter((o) => o.s >= 0.5);
+    const hitsTl = onTimeline(c, hits.map((o) => o.t));
+    const drops = onTimeline(c, t.a.drops);
+    const parts = [`${kind} (${c.lane}) "${name}" ${fmt(c.start)}–${fmt(clipEnd(c))}`];
+    if (t.a.bpm && beats.length >= 4 && t.kind !== 'voice')
+      parts.push(`${t.a.bpm} BPM (${t.a.beatConfidence >= 0.35 ? 'steady beat' : 'loose beat'}), ${beats.length} beats here, first beats at ${list(beats, 6)} s; bars start at ${list(bars, 8)} s`);
+    else parts.push('no steady beat');
+    parts.push(`${hitsTl.length} hard sound hits${hitsTl.length ? ` (first at ${list(hitsTl, 8)} s)` : ''}`);
+    if (drops.length) parts.push(`gets much louder (drop) at ${list(drops)} s`);
+    lines.push(`- ${parts.join('; ')}.`);
+  }
+  // loudness of the mix, one value per second
+  const secs = Math.min(600, Math.ceil(duration));
+  const step = duration > 600 ? duration / 600 : 1;
+  const pow = new Float64Array(secs);
+  for (const t of tracks) {
+    const c = t.clip;
+    const g = Math.pow(10, (c.gain ?? 0) / 10);
+    for (let k = 0; k < secs; k++) {
+      const tl = k * step + step / 2;
+      if (tl < c.start || tl >= clipEnd(c)) continue;
+      const db = t.a.loud.db[Math.floor(srcAt(c, tl) * t.a.loud.rate)];
+      if (db != null) pow[k] += Math.pow(10, db / 10) * g;
+    }
+  }
+  const dbs = [...pow].map((p) => Math.round(Math.max(-60, 10 * Math.log10(p + 1e-9))));
+  lines.push(`- Loudness of the whole mix in dB, one value per ${step === 1 ? 'second' : `${step.toFixed(1)} s`} from 0 s (−60 = silent, −10 = very loud): ${dbs.join(' ')}`);
+  return lines.join('\n');
+}
+
+/** Moments from the sound: beats, bars, hits or drops of the chosen track(s). */
+function audioMoments(tracks: AudioTrack[], trig: EditPlan['trigger'], duration: number): { moments: Moment[]; grid: { beats: number[]; downbeats: number[]; bpm: number | null } | null; notes: string[] } {
+  const notes: string[] = [];
+  const want = trig.source ?? 'any';
+  let pick = tracks.filter((t) => (want === 'any' ? true : t.kind === want));
+  if (want === 'any') {
+    const music = tracks.filter((t) => t.kind === 'music');
+    pick = music.length ? music : tracks.filter((t) => t.kind === 'video').length ? tracks.filter((t) => t.kind === 'video') : tracks;
+  }
+  if (!pick.length) {
+    notes.push(want === 'music' ? 'There’s no music on the Music lane (A2) to take the beat from.' : 'There’s no audio to listen to.');
+    return { moments: [], grid: null, notes };
+  }
+  const ev = trig.audio_event ?? 'beat';
+  const from = trig.from ?? 0;
+  const to = trig.to ?? duration;
+  const beats: number[] = [];
+  const downbeats: number[] = [];
+  let bpm: number | null = null;
+  const raw: { t: number; label: string }[] = [];
+  for (const t of pick) {
+    const c = t.clip;
+    const bt = onTimeline(c, t.a.beats);
+    const db = onTimeline(c, t.a.downbeats);
+    beats.push(...bt);
+    downbeats.push(...db);
+    bpm ??= t.a.bpm;
+    if (ev === 'beat') bt.forEach((x, i) => raw.push({ t: x, label: `beat ${i + 1}` }));
+    else if (ev === 'downbeat') db.forEach((x, i) => raw.push({ t: x, label: `bar ${i + 1}` }));
+    else if (ev === 'drop') onTimeline(c, t.a.drops).forEach((x) => raw.push({ t: x, label: 'drop' }));
+    else {
+      const min = trig.min_strength ?? 0.35;
+      for (const o of t.a.onsets) if (o.s >= min) for (const x of onTimeline(c, [o.t])) raw.push({ t: x, label: `hit ${Math.round(o.s * 100)}%` });
+    }
+    if ((ev === 'beat' || ev === 'downbeat') && !t.a.bpm) notes.push(`No steady beat in “${path.basename(c.src!)}”.`);
+  }
+  raw.sort((x, y) => x.t - y.t);
+  let ms = raw.filter((m) => m.t >= from - 1e-3 && m.t <= to + 1e-3);
+  const every = trig.every ?? 1;
+  if (every >= 2) ms = ms.filter((_, i) => i % Math.round(every) === 0);
+  else if (every > 0 && every < 1 && (ev === 'beat' || ev === 'downbeat')) {
+    const half: typeof ms = [];
+    ms.forEach((m, i) => {
+      half.push(m);
+      const n = ms[i + 1];
+      if (n && n.t - m.t < 2.5) half.push({ t: +((m.t + n.t) / 2).toFixed(3), label: `${m.label}½` });
+    });
+    ms = half;
+  }
+  if (ms.length > 2000) {
+    notes.push(`That’s ${ms.length} moments; kept the first 2000.`);
+    ms = ms.slice(0, 2000);
+  }
+  return { moments: ms.map((m) => ({ t: m.t, label: m.label })), grid: beats.length ? { beats: [...new Set(beats)].sort((x, y) => x - y), downbeats: [...new Set(downbeats)].sort((x, y) => x - y), bpm } : null, notes };
 }

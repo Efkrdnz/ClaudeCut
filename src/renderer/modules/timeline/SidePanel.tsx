@@ -278,13 +278,24 @@ function FxInspector({ c, upd }: { c: Clip; upd(p: Partial<Clip>, label?: string
   );
   return (
     <div className="space-y-1.5 rounded-[7px] border border-line bg-panel p-2">
-      <div className="text-[11px] font-bold uppercase tracking-wide text-ink-3">{fx.type}</div>
+      <div className="text-[11px] font-bold uppercase tracking-wide text-ink-3">
+        {fx.type === 'flash' && (fx.track?.length || fx.mask) ? `highlight${fx.mask ? ' · follows its shape' : ' · follows it'}` : fx.type}
+      </div>
       {'x' in fx && n('X (0–1)', fx.x, 'x')}
       {'y' in fx && n('Y (0–1)', fx.y, 'y')}
       {fx.type === 'sticker' && n('Size', fx.size, 'size', 0.01, 0.02, 0.6)}
       {fx.type === 'counter' && n('Size', fx.size, 'size', 0.01, 0.02, 0.3)}
       {fx.type === 'text' && n('Size (px)', fx.size, 'size', 2, 16, 300)}
-      {fx.type === 'flash' && n('Blinks (0 = tint)', fx.count, 'count', 1, 0, 20)}
+      {fx.type === 'flash' && (fx.track?.length || fx.mask || fx.region) && (
+        <label className="flex items-center justify-between gap-2 text-[12px] text-ink-2">
+          Look
+          <select value={fx.style} onChange={(e) => set({ style: e.target.value })} className="field h-7 w-32 px-2 text-[12px]" aria-label="Highlight look">
+            <option value="outline">Outline</option>
+            <option value="fill">See-through fill</option>
+          </select>
+        </label>
+      )}
+      {fx.type === 'flash' && n('Blinks (0 = steady)', fx.count, 'count', 1, 0, 20)}
       {fx.type === 'flash' && n('Opacity', fx.opacity, 'opacity', 0.05, 0.05, 1)}
       {fx.type === 'zoom' && n('Scale', fx.scale, 'scale', 0.05, 1.02, 3)}
       {fx.type === 'shake' && n('Intensity', fx.intensity, 'intensity', 0.002, 0.002, 0.08)}

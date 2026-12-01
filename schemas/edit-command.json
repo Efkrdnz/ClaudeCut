@@ -12,6 +12,8 @@
           "enum": [
             "phrase",
             "visual",
+            "visible",
+            "audio",
             "markers",
             "times",
             "playhead",
@@ -49,6 +51,39 @@
         },
         "snap_to_sound": {
           "type": "boolean"
+        },
+        "audio_event": {
+          "type": "string",
+          "enum": [
+            "beat",
+            "downbeat",
+            "onset",
+            "drop"
+          ]
+        },
+        "every": {
+          "type": "number"
+        },
+        "source": {
+          "type": "string",
+          "enum": [
+            "music",
+            "video",
+            "voice",
+            "any"
+          ]
+        },
+        "min_strength": {
+          "type": "number"
+        },
+        "within": {
+          "type": "string",
+          "enum": [
+            "all",
+            "clip",
+            "from_playhead",
+            "range"
+          ]
         }
       },
       "required": [
@@ -74,12 +109,15 @@
               "counter",
               "sfx",
               "flash",
+              "highlight",
               "zoom",
               "shake",
               "animate",
               "transition",
               "crop",
-              "adjust"
+              "adjust",
+              "cut",
+              "marker"
             ]
           },
           "offset": {
@@ -273,6 +311,22 @@
                 "type": "number"
               }
             }
+          },
+          "style": {
+            "type": "string",
+            "enum": [
+              "outline",
+              "fill"
+            ]
+          },
+          "cut_target": {
+            "type": "string",
+            "enum": [
+              "music",
+              "picture",
+              "all",
+              "selected"
+            ]
           }
         },
         "required": [

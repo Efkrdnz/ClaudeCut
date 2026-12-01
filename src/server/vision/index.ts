@@ -27,6 +27,8 @@ export interface VisionProvider {
   refine(file: string, event: string, t: number): Promise<number>;
   /** One list of boxes per frame. */
   locate(frames: { file: string; t: number }[], object: string): Promise<Region[][]>;
+  /** A short description of what's on screen in one frame. */
+  describe?(file: string, t: number): Promise<string>;
 }
 
 const box2d = (b: number[] | undefined): Region | null =>
@@ -103,8 +105,8 @@ const gemini: VisionProvider = {
   },
   async locate(frames, object) {
     const out: Region[][] = [];
-    for (let i = 0; i < frames.length; i += 8) {
-      const batch = frames.slice(i, i + 8);
+    for (let i = 0; i < frames.length; i += 12) {
+      const batch = frames.slice(i, i + 12);
       const parts: any[] = [];
       for (const [k, f] of batch.entries()) parts.push(`Image ${k}`, createPartFromBase64(await frameJpg(f.file, f.t), 'image/jpeg'));
       parts.push(readResource('prompts/vision-locate.md').replaceAll('{{OBJECT}}', object));
@@ -131,10 +133,25 @@ const gemini: VisionProvider = {
   },
 };
 
+const described = new Map<string, string>();
+(gemini as VisionProvider).describe = async (file, t) => {
+  const key = `${file}:${t.toFixed(1)}`;
+  if (described.has(key)) return described.get(key)!;
+  const r = await gen<{ description: string }>(
+    'vision-describe',
+    [createPartFromBase64(await frameJpg(file, t, 768), 'image/jpeg'), readResource('prompts/vision-describe.md')],
+    { type: 'object', properties: { description: { type: 'string' } }, required: ['description'] },
+  );
+  const d = (r.description ?? '').trim().slice(0, 600);
+  described.set(key, d);
+  return d;
+};
+
 // ── Scripted results (tests) ─────────────────────────────────────────────────
 interface FakeSpec {
   events: Record<string, { t: number; confidence?: number; description?: string }[]>; // keyword → events
   objects: Record<string, Track>; // keyword → boxes over source time
+  describe?: string;
 }
 function fake(file: string): VisionProvider {
   const spec: FakeSpec = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -144,6 +161,7 @@ function fake(file: string): VisionProvider {
     findEvents: async (_f, event) => (match(spec.events, event) ?? []).map((e) => ({ t: e.t, confidence: e.confidence ?? 0.9, description: e.description ?? event, box: null })),
     refine: async (_f, _e, t) => t,
     locate: async (frames, object) => frames.map((f) => trackAt(match(spec.objects, object) ?? [], f.t)),
+    describe: async () => spec.describe ?? '',
   };
 }
 

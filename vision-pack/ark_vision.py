@@ -3,12 +3,15 @@
 ARK vision pack: follow objects frame by frame and cut out their outlines.
 
   info                      -> JSON: which backends work here
-  track --video F --start S --end E --fps N --box x,y,w,h [--box ...] --out DIR [--masks] [--backend auto|sam2|opencv]
-                            -> DIR/track.json (+ DIR/m_00000.png ... when --masks)
+  track --video F --start S --end E --fps N --out DIR [--plan P.json | --box x,y,w,h ...] [--masks] [--backend auto|sam2|opencv]
+                            -> DIR/track.json (+ DIR/m_00000.png ... and e_00000.png ... when --masks)
 
-Boxes are fractions of the source frame at --start (Gemini gives these). Output boxes are in
-the same space. Masks are RGBA PNGs: white, alpha = union of the objects' masks, at the
-processing size (the source scaled to WORK_W wide); ARK scales them like the video.
+The plan has `keys`: sightings from the vision model over the stretch (seconds from --start, boxes as
+fractions of the source frame; an empty list = it is not on screen then). Every sighting re-locks the
+tracker, and frames between a sighting and a "not there" check are only kept up to halfway, so the
+effect stops when the object leaves. With `map` (the clip's framing: crop + per-frame affine into the
+output frame), boxes and masks come out in output-frame space, with outline rings (e_*.png).
+Masks are RGBA PNGs: white, alpha = union of the objects' masks.
 """
 import argparse
 import json
@@ -101,7 +104,7 @@ def to_px(box, w, h):
 
 
 def to_norm(r, w, h):
-    x, y, bw, bh = r
+    x, y, bw, bh = [float(v) for v in r]
     return [round(x / w, 5), round(y / h, 5), round(bw / w, 5), round(bh / h, 5)]
 
 
@@ -176,75 +179,247 @@ def grabcut_mask(frame, r, iters=3):
     return out
 
 
-def track_opencv(frames, boxes, want_masks):
+def interp_box(a, b, k):
+    return [a[q] + (b[q] - a[q]) * k for q in range(4)]
+
+
+class Keys:
+    """Detections (keyframes) from the vision model: per key a time and boxes; no box = not on screen."""
+
+    def __init__(self, keys, times, fps):
+        self.keys = sorted(keys, key=lambda k: k["t"])
+        self.times = times
+        self.fps = fps
+        gaps = [b["t"] - a["t"] for a, b in zip(self.keys, self.keys[1:])]
+        gaps.sort()
+        self.hold = (gaps[len(gaps) // 2] / 2) if gaps else 0.25  # how long a sighting counts at the ends
+
+    def frame_of(self, t):
+        return min(range(len(self.times)), key=lambda i: abs(self.times[i] - t))
+
+    def n_objects(self):
+        return max([len(k["boxes"]) for k in self.keys] + [0])
+
+    def bracket(self, t):
+        prev = None
+        nxt = None
+        for k in self.keys:
+            if k["t"] <= t + 1e-6:
+                prev = k
+            elif nxt is None:
+                nxt = k
+        return prev, nxt
+
+    def present(self, j, t):
+        prev, nxt = self.bracket(t)
+        has = lambda k: k is not None and len(k["boxes"]) > j
+        if prev is None:
+            return has(nxt) and nxt["t"] - t <= self.hold
+        if nxt is None:
+            return has(prev) and t - prev["t"] <= self.hold
+        if has(prev) and has(nxt):
+            return True
+        mid = (prev["t"] + nxt["t"]) / 2
+        if has(prev):
+            return t < mid
+        if has(nxt):
+            return t >= mid
+        return False
+
+    def guess(self, j, t):
+        """Box j at t from the keys alone (linear between sightings)."""
+        prev, nxt = self.bracket(t)
+        pa = prev is not None and len(prev["boxes"]) > j
+        na = nxt is not None and len(nxt["boxes"]) > j
+        if pa and na:
+            k = (t - prev["t"]) / max(1e-6, nxt["t"] - prev["t"])
+            return interp_box(prev["boxes"][j], nxt["boxes"][j], k)
+        if pa:
+            return prev["boxes"][j]
+        if na:
+            return nxt["boxes"][j]
+        return None
+
+
+def track_opencv(frames, keys, want_masks):
+    """Follow each object with CSRT, re-locked at every sighting; GrabCut cuts out its shape."""
     import numpy as np
 
     H, W = frames[0].shape[:2]
-    rects = [to_px(b, W, H) for b in boxes]
-    trackers = []
-    for r in rects:
-        t = make_tracker()
-        if t is not None:
-            t.init(frames[0], tuple(r))
-            trackers.append(("csrt", t))
-        else:
-            trackers.append(("tpl", TemplateTracker(frames[0], r)))
+    n = keys.n_objects()
+    key_at = {}
+    for k in keys.keys:
+        key_at.setdefault(keys.frame_of(k["t"]), k)
+    trackers = [None] * n
+    kind = "csrt"
     out_boxes, out_masks = [], []
-    current = [list(r) for r in rects]
     for i, f in enumerate(frames):
-        if i > 0:
-            for j, (_, t) in enumerate(trackers):
-                ok, r = t.update(f)
+        t = keys.times[i]
+        k = key_at.get(i)
+        cur = []
+        for j in range(n):
+            r = None
+            if k is not None and len(k["boxes"]) > j:
+                r = to_px(k["boxes"][j], W, H)
+                tr = make_tracker()
+                if tr is None:
+                    tr = TemplateTracker(f, r)
+                    kind = "template"
+                else:
+                    tr.init(f, tuple(r))
+                trackers[j] = tr
+            elif k is not None:
+                trackers[j] = None  # a sighting says it's gone
+            elif trackers[j] is not None:
+                ok, rr = trackers[j].update(f)
                 if ok:
-                    current[j] = [int(v) for v in r]
-        out_boxes.append([to_norm(r, W, H) for r in current])
+                    r = [int(v) for v in rr]
+                else:
+                    trackers[j] = None
+            if not keys.present(j, t):
+                cur.append(None)
+                continue
+            g = keys.guess(j, t)
+            if g is not None:
+                gp = to_px(g, W, H)
+                # drifted far from where the sightings say it is? trust the sightings
+                if r is None or abs((r[0] + r[2] / 2) - (gp[0] + gp[2] / 2)) > 1.5 * max(gp[2], 8) or abs((r[1] + r[3] / 2) - (gp[1] + gp[3] / 2)) > 1.5 * max(gp[3], 8):
+                    r = gp
+            cur.append(r)
+        out_boxes.append(cur)
         if want_masks:
             m = np.zeros((H, W), np.uint8)
-            for r in current:
-                m = np.maximum(m, grabcut_mask(f, r))
+            for r in cur:
+                if r is not None:
+                    m = np.maximum(m, grabcut_mask(f, r))
             out_masks.append(m)
-    return out_boxes, out_masks, ("csrt" if trackers and trackers[0][0] == "csrt" else "template") + "+grabcut"
+    return out_boxes, out_masks, kind + "+grabcut"
 
 
 # ── SAM 2 backend ────────────────────────────────────────────────────────────
-def track_sam2(frames, boxes, want_masks):
+SAM2_CHUNK = 120
+
+
+def track_sam2(frames, keys, want_masks):
+    """SAM 2 video segmentation, prompted with a box at every sighting; long stretches go in chunks."""
     import cv2
     import numpy as np
     import torch
     from sam2.build_sam import build_sam2_video_predictor
 
     H, W = frames[0].shape[:2]
-    ckpt = sam2_checkpoint()
-    predictor = build_sam2_video_predictor("configs/sam2.1/sam2.1_hiera_s.yaml", ckpt, device="cuda")
-    with tempfile.TemporaryDirectory() as d:
-        for i, f in enumerate(frames):  # SAM 2 reads a folder of JPEGs named by index
-            cv2.imwrite(os.path.join(d, f"{i:05d}.jpg"), f, [cv2.IMWRITE_JPEG_QUALITY, 95])
-        with torch.inference_mode(), torch.autocast("cuda", dtype=torch.bfloat16):
-            state = predictor.init_state(video_path=d)
-            for j, b in enumerate(boxes):
-                x, y, w, h = to_px(b, W, H)
-                predictor.add_new_points_or_box(state, frame_idx=0, obj_id=j + 1, box=np.array([x, y, x + w, y + h], dtype=np.float32))
-            per_frame = {}
-            for f_idx, obj_ids, logits in predictor.propagate_in_video(state):
-                per_frame[f_idx] = [(logits[k] > 0.0).cpu().numpy().squeeze().astype("uint8") * 255 for k in range(len(obj_ids))]
+    n = keys.n_objects()
+    predictor = build_sam2_video_predictor("configs/sam2.1/sam2.1_hiera_s.yaml", sam2_checkpoint(), device="cuda")
+    masks = [[None] * n for _ in frames]
+    carry = {}  # obj j -> mask at the end of the previous chunk
+    for c0 in range(0, len(frames), SAM2_CHUNK):
+        c1 = min(len(frames), c0 + SAM2_CHUNK)
+        prompts = 0
+        with tempfile.TemporaryDirectory() as d:
+            for i in range(c0, c1):  # SAM 2 reads a folder of JPEGs named by index
+                cv2.imwrite(os.path.join(d, f"{i - c0:05d}.jpg"), frames[i], [cv2.IMWRITE_JPEG_QUALITY, 95])
+            with torch.inference_mode(), torch.autocast("cuda", dtype=torch.bfloat16):
+                try:
+                    state = predictor.init_state(video_path=d, offload_video_to_cpu=True)
+                except TypeError:
+                    state = predictor.init_state(video_path=d)
+                for j, m in carry.items():
+                    if m is not None and m.any() and keys.present(j, keys.times[c0]):
+                        predictor.add_new_mask(state, frame_idx=0, obj_id=j + 1, mask=m > 0)
+                        prompts += 1
+                for k in keys.keys:
+                    fi = keys.frame_of(k["t"])
+                    if not (c0 <= fi < c1):
+                        continue
+                    for j, b in enumerate(k["boxes"][:n]):
+                        x, y, w, h = to_px(b, W, H)
+                        predictor.add_new_points_or_box(state, frame_idx=fi - c0, obj_id=j + 1, box=np.array([x, y, x + w, y + h], dtype=np.float32))
+                        prompts += 1
+                if prompts:
+                    for f_idx, obj_ids, logits in predictor.propagate_in_video(state):
+                        for q, oid in enumerate(obj_ids):
+                            j = int(oid) - 1
+                            if 0 <= j < n:
+                                masks[c0 + f_idx][j] = (logits[q] > 0.0).cpu().numpy().squeeze().astype("uint8") * 255
+                predictor.reset_state(state)
+        carry = {j: masks[c1 - 1][j] for j in range(n)}
     out_boxes, out_masks = [], []
-    last = [to_px(b, W, H) for b in boxes]
     for i in range(len(frames)):
-        ms = per_frame.get(i, [])
+        t = keys.times[i]
         bx = []
-        for j in range(len(boxes)):
-            m = ms[j] if j < len(ms) else None
-            if m is not None and m.any():
-                ys, xs = np.where(m > 0)
-                last[j] = [int(xs.min()), int(ys.min()), int(xs.max() - xs.min() + 1), int(ys.max() - ys.min() + 1)]
-            bx.append(to_norm(last[j], W, H))
+        u = np.zeros((H, W), np.uint8)
+        for j in range(n):
+            m = masks[i][j]
+            if m is None or not m.any() or not keys.present(j, t):
+                bx.append(None)
+                continue
+            ys, xs = np.where(m > 0)
+            bx.append([int(xs.min()), int(ys.min()), int(xs.max() - xs.min() + 1), int(ys.max() - ys.min() + 1)])
+            u = np.maximum(u, m)
         out_boxes.append(bx)
         if want_masks:
-            u = np.zeros((H, W), np.uint8)
-            for m in ms:
-                u = np.maximum(u, m)
             out_masks.append(u)
     return out_boxes, out_masks, "sam2.1-hiera-small"
+
+
+# ── framing: source → output frame ───────────────────────────────────────────
+class Framing:
+    """Maps source work pixels to the output frame (crop / fit / position / scale / rotation of the clip)."""
+
+    def __init__(self, spec, W, H):
+        ow, oh = spec["out"]
+        if ow >= oh:
+            self.OW, self.OH = 640, max(2, int(round(640 * oh / ow)))
+        else:
+            self.OW, self.OH = max(2, int(round(640 * ow / oh))), 640
+        self.W, self.H = W, H
+        cx0, cy0, cx1, cy1 = spec["crop"]
+        self.crop = (int(round(cx0 * W)), int(round(cy0 * H)), int(round(cx1 * W)), int(round(cy1 * H)))
+        self.ms = spec["m"]  # per frame [a, b, tx, c, d, ty]: output fractions from source fractions
+
+    def M(self, i):
+        import numpy as np
+
+        a, b, tx, c, d, ty = self.ms[min(i, len(self.ms) - 1)]
+        return np.array([[self.OW * a / self.W, self.OW * b / self.H, self.OW * tx], [self.OH * c / self.W, self.OH * d / self.H, self.OH * ty]], dtype=np.float32)
+
+    def mask(self, m, i):
+        import cv2
+
+        x0, y0, x1, y1 = self.crop
+        mm = m.copy()
+        mm[:y0, :] = 0
+        mm[y1:, :] = 0
+        mm[:, :x0] = 0
+        mm[:, x1:] = 0
+        return cv2.warpAffine(mm, self.M(i), (self.OW, self.OH), flags=cv2.INTER_LINEAR, borderValue=0)
+
+    def box(self, r, i):
+        """Source work px box → output fractions (clipped), or None when it's cropped away / off frame."""
+        x0, y0, x1, y1 = self.crop
+        bx0, by0 = max(x0, r[0]), max(y0, r[1])
+        bx1, by1 = min(x1, r[0] + r[2]), min(y1, r[1] + r[3])
+        if bx1 - bx0 < 1 or by1 - by0 < 1:
+            return None
+        M = self.M(i)
+        pts = [(bx0, by0), (bx1, by0), (bx0, by1), (bx1, by1)]
+        xs = [M[0][0] * x + M[0][1] * y + M[0][2] for x, y in pts]
+        ys = [M[1][0] * x + M[1][1] * y + M[1][2] for x, y in pts]
+        X0, Y0 = max(0.0, min(xs)), max(0.0, min(ys))
+        X1, Y1 = min(float(self.OW), max(xs)), min(float(self.OH), max(ys))
+        if X1 - X0 < 1 or Y1 - Y0 < 1:
+            return None
+        return [round(float(X0) / self.OW, 5), round(float(Y0) / self.OH, 5), round(float(X1 - X0) / self.OW, 5), round(float(Y1 - Y0) / self.OH, 5)]
+
+
+def edge_of(m, width):
+    """A ring just outside the shape: its outline."""
+    import cv2
+
+    k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * width + 1, 2 * width + 1))
+    soft = cv2.GaussianBlur(m, (3, 3), 0)
+    ring = cv2.subtract(cv2.dilate(soft, k), cv2.erode(soft, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))))
+    return ring
 
 
 # ── CLI ──────────────────────────────────────────────────────────────────────
@@ -257,7 +432,8 @@ def main():
     t.add_argument("--start", type=float, required=True)
     t.add_argument("--end", type=float, required=True)
     t.add_argument("--fps", type=float, default=15)
-    t.add_argument("--box", action="append", required=True, help="x,y,w,h fractions of the source frame")
+    t.add_argument("--box", action="append", help="x,y,w,h fractions of the source frame at --start (followed to the end)")
+    t.add_argument("--plan", help="JSON: keys (sightings over time, source fractions; [] = not there) and map (framing into the output)")
     t.add_argument("--out", required=True)
     t.add_argument("--masks", action="store_true")
     t.add_argument("--backend", default="auto", choices=["auto", "sam2", "opencv"])
@@ -269,31 +445,66 @@ def main():
 
     import cv2
 
-    boxes = [[float(v) for v in b.split(",")] for b in a.box]
+    plan = {}
+    if a.plan:
+        with open(a.plan) as f:
+            plan = json.load(f)
     frames, times, _ = read_frames(a.video, a.start, a.end, a.fps)
+    if plan.get("keys"):
+        keys = Keys(plan["keys"], times, a.fps)
+    else:  # one sighting at the start, followed to the end (older callers)
+        boxes = [[float(v) for v in b.split(",")] for b in (a.box or [])]
+        keys = Keys([{"t": 0.0, "boxes": boxes}], times, a.fps)
+        keys.hold = 1e9
     caps = probe() if a.backend in ("auto", "sam2") else {"sam2": False}
     use_sam2 = a.backend == "sam2" or (a.backend == "auto" and caps.get("sam2"))
     if use_sam2:
         try:
-            bxs, masks, backend = track_sam2(frames, boxes, a.masks)
+            bxs, masks, backend = track_sam2(frames, keys, a.masks)
         except Exception as e:  # GPU trouble: fall back, but say so
             log(f"sam2 failed, using opencv: {e}")
-            bxs, masks, backend = track_opencv(frames, boxes, a.masks)
+            bxs, masks, backend = track_opencv(frames, keys, a.masks)
             backend += " (sam2 failed)"
     else:
-        bxs, masks, backend = track_opencv(frames, boxes, a.masks)
+        bxs, masks, backend = track_opencv(frames, keys, a.masks)
 
     os.makedirs(a.out, exist_ok=True)
     H, W = frames[0].shape[:2]
+    fr = Framing(plan["map"], W, H) if plan.get("map") else None
+    out_frames = []
+    for i, (t, bx) in enumerate(zip(times, bxs)):
+        if fr:
+            ob = [fr.box(r, i) for r in bx if r is not None]
+            out_frames.append({"t": t, "boxes": [b for b in ob if b]})
+        else:
+            out_frames.append({"t": t, "boxes": [to_norm(r, W, H) for r in bx if r is not None]})
+    edges = False
     if a.masks:
         import numpy as np
 
         for i, m in enumerate(masks):
-            rgba = np.dstack([np.full((H, W), 255, np.uint8)] * 3 + [m])
-            cv2.imwrite(os.path.join(a.out, f"m_{i:05d}.png"), rgba)
-    res = {"backend": backend, "fps": a.fps, "start": a.start, "work": [W, H], "frames": [{"t": t, "boxes": b} for t, b in zip(times, bxs)], "masks": len(masks) if a.masks else 0}
-    with open(os.path.join(a.out, "track.json"), "w") as f:
+            mm = fr.mask(m, i) if fr else m
+            h, w = mm.shape[:2]
+            white = np.full((h, w), 255, np.uint8)
+            cv2.imwrite(os.path.join(a.out, f"m_{i:05d}.png"), np.dstack([white] * 3 + [mm]))
+            if fr:
+                e = edge_of(mm, max(2, int(round(min(w, h) * 0.008))))
+                cv2.imwrite(os.path.join(a.out, f"e_{i:05d}.png"), np.dstack([white] * 3 + [e]))
+                edges = True
+    res = {
+        "backend": backend,
+        "fps": a.fps,
+        "start": a.start,
+        "work": [W, H],
+        "space": "out" if fr else "src",
+        "frames": out_frames,
+        "masks": len(masks) if a.masks else 0,
+        "edges": edges,
+    }
+    tmp = os.path.join(a.out, "track.json.part")
+    with open(tmp, "w") as f:
         json.dump(res, f)
+    os.replace(tmp, os.path.join(a.out, "track.json"))  # never leave a half-written result behind
     print(json.dumps({"ok": True, "backend": backend, "frames": len(times)}))
 
 

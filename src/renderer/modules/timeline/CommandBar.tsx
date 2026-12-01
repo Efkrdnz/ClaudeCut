@@ -3,7 +3,7 @@ import { Bot, Crosshair, RotateCcw, Scissors, Sparkles, Wand2, X } from 'lucide-
 import { DEFAULT_CLEANUP, type CleanupOptions, type SourceInfo } from '@shared/cleanup';
 import { CleanupCard } from './CleanupCard';
 import { addClips, edlDuration, newId, type Clip } from '@shared/edl';
-import { applyAnimations, applyTransitions, buildFxClips, resolveTrigger, type EditPlan, type Moment } from '@shared/fxbuild';
+import { applyAnimations, applyCuts, applyMarkers, applyTransitions, buildFxClips, resolveTrigger, type EditPlan, type Moment } from '@shared/fxbuild';
 import type { Job } from '@shared/types';
 import { api } from '../../lib/api';
 import { apply, flushSave, setPlayhead, setPlaying, useEdl } from '../../lib/edlStore';
@@ -23,7 +23,26 @@ const EXAMPLES = [
   'add quick crossfades between all the clips',
   'slide the title in from the left and fade it out at the end',
   'put "NO WAY" in big yellow text at the playhead',
+  'highlight the cow while it’s on screen',
+  'cut the music at every beat',
+  'put a marker on every bar of the music',
+  'shake the screen on every drop',
 ];
+type Grid = { beats: number[]; downbeats: number[]; bpm: number | null };
+/** Beat moments at a density: every bar, every 2 beats, every beat, or every half beat. */
+function gridMoments(g: Grid, density: 'bar' | '2' | '1' | 'half', from = 0, to = Infinity): Moment[] {
+  const inR = (t: number) => t >= from - 1e-3 && t <= to + 1e-3;
+  if (density === 'bar') return g.downbeats.filter(inR).map((t, i) => ({ t, label: `bar ${i + 1}` }));
+  const b = g.beats.filter(inR);
+  if (density === '2') return b.filter((_, i) => i % 2 === 0).map((t, i) => ({ t, label: `beat ${i * 2 + 1}` }));
+  if (density === '1') return b.map((t, i) => ({ t, label: `beat ${i + 1}` }));
+  const out: Moment[] = [];
+  b.forEach((t, i) => {
+    out.push({ t, label: `beat ${i + 1}` });
+    if (b[i + 1] != null && b[i + 1] - t < 2.5) out.push({ t: Math.round(((t + b[i + 1]) / 2) * 1000) / 1000, label: `beat ${i + 1}½` });
+  });
+  return out;
+}
 const fmt = (t: number) => `${Math.floor(t / 60)}:${(t % 60).toFixed(2).padStart(5, '0')}`;
 
 interface Proposal {
@@ -33,7 +52,12 @@ interface Proposal {
   picked: Record<number, boolean>;
   wordsSource: string;
   patches: { id: string; set: Partial<Clip> }[];
+  grid: Grid | null;
+  density: 'bar' | '2' | '1' | 'half' | null;
 }
+
+/** Moments the app can work out again by itself (the rest come from the server: vision, audio). */
+const refindable = (plan: EditPlan) => ['phrase', 'markers', 'times', 'playhead', 'selection', 'every'].includes(plan.trigger.kind);
 
 /** Actions that don't need moments: crop / colour, scoped animation, transitions on every cut. */
 const needsMoments = (plan: EditPlan) =>
@@ -92,7 +116,7 @@ export function CommandBar({ timelineId }: { timelineId: string }) {
 
   useEffect(() => {
     if (job?.status === 'done') {
-      const r = job.result as { plan: EditPlan; moments: Moment[]; wordsSource: string; cleanup?: { sources: Record<string, SourceInfo> }; patches?: { id: string; set: Partial<Clip> }[] };
+      const r = job.result as { plan: EditPlan; moments: Moment[]; wordsSource: string; cleanup?: { sources: Record<string, SourceInfo> }; patches?: { id: string; set: Partial<Clip> }[]; beatGrid?: Grid | null };
       if (r.cleanup) {
         const op = r.plan.operation ?? { type: 'cleanup' };
         setClean({
@@ -105,7 +129,18 @@ export function CommandBar({ timelineId }: { timelineId: string }) {
         setText('');
         return;
       }
-      setProp({ command: started ? text : '', plan: r.plan, moments: r.moments, picked: Object.fromEntries(r.moments.map((_, i) => [i, true])), wordsSource: r.wordsSource, patches: r.patches ?? [] });
+      const tg = r.plan.trigger;
+      const density = r.beatGrid && tg.kind === 'audio' && (tg.audio_event === 'beat' || tg.audio_event === 'downbeat') ? (tg.audio_event === 'downbeat' ? 'bar' : tg.every === 2 ? '2' : tg.every && tg.every < 1 ? 'half' : tg.every && tg.every >= 4 ? 'bar' : '1') : null;
+      setProp({
+        command: started ? text : '',
+        plan: r.plan,
+        moments: r.moments,
+        picked: Object.fromEntries(r.moments.map((_, i) => [i, true])),
+        wordsSource: r.wordsSource,
+        patches: r.patches ?? [],
+        grid: r.beatGrid ?? null,
+        density,
+      });
       if (r.plan.needs_region && !useFxUi.getState().region) startDrawing(r.plan.region_prompt || 'Drag a box around the target');
     }
     if (job?.status === 'error') setErr(job.error ?? 'The command failed');
@@ -139,7 +174,7 @@ export function CommandBar({ timelineId }: { timelineId: string }) {
 
   // Re-find moments (after dropping more markers, or with the playhead somewhere else)
   const refind = async () => {
-    if (!prop) return;
+    if (!prop || !refindable(prop.plan)) return;
     const e = useEdl.getState().live!;
     const words = prop.plan.trigger.kind === 'phrase' ? (await api.timelineWords(e)).words : [];
     const moments = resolveTrigger(prop.plan.trigger, { words, markers: e.markers, playhead: useEdl.getState().playhead, selection: null, duration: edlDuration(e) });
@@ -157,7 +192,7 @@ export function CommandBar({ timelineId }: { timelineId: string }) {
       const ts = chosen.map((m) => m.t);
       const built = buildFxClips(
         prop.plan,
-        chosen.map((m) => ({ t: m.t, track: m.track?.length ? m.track : undefined, mask: m.mask })),
+        chosen.map((m) => ({ t: m.t, dur: m.dur, track: m.track?.length ? m.track : undefined, mask: m.mask })),
         {
           region: useFxUi.getState().region,
           duration: edlDuration(e),
@@ -166,7 +201,8 @@ export function CommandBar({ timelineId }: { timelineId: string }) {
           sfxNames: SFX,
         },
       );
-      const sel = useEdl.getState().selection[0] ?? null;
+      const selIds = useEdl.getState().selection;
+      const sel = selIds[0] ?? null;
       const patched = (x: typeof e) => ({
         ...x,
         clips: x.clips.map((c) => {
@@ -177,11 +213,13 @@ export function CommandBar({ timelineId }: { timelineId: string }) {
       const step = (x: typeof e) => {
         const a1 = applyAnimations(addClips(patched(x), built.clips), prop.plan, ts, sel);
         const t1 = applyTransitions(a1.edl, prop.plan, ts);
-        return { edl: t1.edl, changed: [...a1.changed, ...t1.changed], warnings: [...a1.warnings, ...t1.warnings] };
+        const c1 = applyCuts(t1.edl, prop.plan, ts, selIds);
+        return { edl: applyMarkers(c1.edl, prop.plan, chosen), changed: [...a1.changed, ...t1.changed, ...c1.changed], warnings: [...a1.warnings, ...t1.warnings, ...c1.warnings] };
       };
       const anim = step(e);
       anim.changed.push(...prop.patches.map((p) => p.id));
-      if (!built.clips.length && !anim.changed.length) throw new Error([...built.warnings, ...anim.warnings][0] ?? 'Nothing to add: tick at least one moment.');
+      const marks = prop.plan.actions.some((a) => a.type === 'marker') ? chosen.length : 0;
+      if (!built.clips.length && !anim.changed.length && !marks) throw new Error([...built.warnings, ...anim.warnings][0] ?? 'Nothing to add: tick at least one moment.');
       const warns = [...built.warnings, ...anim.warnings];
       apply(
         (x) => ({
@@ -191,7 +229,7 @@ export function CommandBar({ timelineId }: { timelineId: string }) {
             {
               id: newId(),
               by: 'claude' as const,
-              summary: `“${prop.command}”: ${prop.plan.understood} (${ts.length} moment${ts.length === 1 ? '' : 's'}${built.clips.length ? `, ${built.clips.length} clips` : ''}${anim.changed.length ? `, keyframes on ${anim.changed.length} clip${anim.changed.length === 1 ? '' : 's'}` : ''})${warns.length ? ` · ${warns.join(' ')}` : ''}`,
+              summary: `“${prop.command}”: ${prop.plan.understood} (${ts.length} moment${ts.length === 1 ? '' : 's'}${built.clips.length ? `, ${built.clips.length} clips` : ''}${marks ? `, ${marks} markers` : ''}${anim.changed.length ? `, keyframes on ${anim.changed.length} clip${anim.changed.length === 1 ? '' : 's'}` : ''})${warns.length ? ` · ${warns.join(' ')}` : ''}`,
               clipIds: [...built.clips.map((c) => c.id), ...anim.changed],
               at: new Date().toISOString(),
             },
@@ -301,10 +339,38 @@ export function CommandBar({ timelineId }: { timelineId: string }) {
                 <span className="font-semibold">
                   {prop.moments.length} moment{prop.moments.length === 1 ? '' : 's'} found · {pickedCount} selected
                 </span>
-                <button onClick={refind} className="flex items-center gap-1 text-ink-3 hover:text-gold" title="Look again (e.g. after dropping more markers with M)">
-                  <RotateCcw size={12} /> Find again
-                </button>
+                {refindable(prop.plan) && (
+                  <button onClick={refind} className="flex items-center gap-1 text-ink-3 hover:text-gold" title="Look again (e.g. after dropping more markers with M)">
+                    <RotateCcw size={12} /> Find again
+                  </button>
+                )}
               </div>
+              {prop.grid && prop.density && (
+                <div className="flex flex-wrap items-center gap-1 text-[11px]" data-testid="beat-density">
+                  <span className="text-ink-3">{prop.grid.bpm ? `${prop.grid.bpm} BPM · ` : ''}Cut on:</span>
+                  {(
+                    [
+                      ['bar', 'every bar'],
+                      ['2', 'every 2 beats'],
+                      ['1', 'every beat'],
+                      ['half', 'every ½ beat'],
+                    ] as const
+                  ).map(([d, l]) => (
+                    <button
+                      key={d}
+                      onClick={() => {
+                        const tg = prop.plan.trigger;
+                        const ms = gridMoments(prop.grid!, d, tg.from ?? 0, tg.to ?? Infinity);
+                        setProp({ ...prop, density: d, moments: ms, picked: Object.fromEntries(ms.map((_, i) => [i, true])) });
+                      }}
+                      className={cx('rounded-[5px] px-1.5 py-0.5', prop.density === d ? 'bg-gold/20 font-semibold text-gold' : 'bg-panel text-ink-2 hover:text-ink')}
+                    >
+                      {l}
+                    </button>
+                  ))}
+                  <span className="text-ink-3">(if the beat feels twice too fast or slow, switch here)</span>
+                </div>
+              )}
               {prop.plan.target_object && tracked > 0 && (
                 <div className="text-[11px] text-payoff">
                   Found “{prop.plan.target_object}” at {tracked} of {pickedCount} moment{pickedCount === 1 ? '' : 's'}: the effect follows it
@@ -360,10 +426,11 @@ function MomentCard({ m, on, toggle, jump }: { m: Moment; on: boolean; toggle(v:
         <input type="checkbox" checked={on} onChange={(e) => toggle(e.target.checked)} />
         <button type="button" onClick={jump} className="font-mono text-gold hover:underline">
           {fmt(m.t)}
+          {m.dur ? `–${fmt(m.t + m.dur)}` : ''}
         </button>
         {m.mask && (
-          <span className="rounded bg-payoff/20 px-1 text-[9px] font-bold text-payoff" title={`Outline from ${m.tracker}`}>
-            OUTLINE
+          <span className="rounded bg-payoff/20 px-1 text-[9px] font-bold text-payoff" title={`Shape from ${m.tracker}`}>
+            SHAPE
           </span>
         )}
         {m.confidence != null && <span className="ml-auto text-[10px] text-ink-3">{Math.round(m.confidence * 100)}%</span>}

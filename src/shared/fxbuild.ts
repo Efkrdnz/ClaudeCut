@@ -3,7 +3,7 @@
  * the moments you approved become clips (one group, one undo step).
  */
 import { findOccurrences, type TWord } from './align';
-import { newId, r3, type Clip } from './edl';
+import { newId, r3, splitAt, type Clip } from './edl';
 export type { Clip };
 import type { Fx, Region } from './fx';
 import { trackAt, unionBox, type Track } from './track';
@@ -11,8 +11,8 @@ import { keyframes, propAt, type Keyframe, type Prop } from './anim';
 import { clipEnd, type Edl } from './edl';
 import { prevOnLane, TRANS_IDS } from './transitions';
 
-export type TriggerKind = 'phrase' | 'visual' | 'markers' | 'times' | 'playhead' | 'selection' | 'every';
-export type ActionType = 'sticker' | 'text' | 'counter' | 'sfx' | 'flash' | 'zoom' | 'shake' | 'animate' | 'transition' | 'crop' | 'adjust';
+export type TriggerKind = 'phrase' | 'visual' | 'visible' | 'audio' | 'markers' | 'times' | 'playhead' | 'selection' | 'every';
+export type ActionType = 'sticker' | 'text' | 'counter' | 'sfx' | 'flash' | 'highlight' | 'zoom' | 'shake' | 'animate' | 'transition' | 'crop' | 'adjust' | 'cut' | 'marker';
 /** Which clips an action changes: the clip at each moment (default), every picture clip, the selected ones, or every clip cut from the same video. */
 export type Scope = 'at_moments' | 'all' | 'selected' | 'same_source';
 
@@ -39,9 +39,12 @@ export interface EditAction {
   // sfx
   sound?: string;
   gain?: number;
-  // flash
+  // flash / highlight
   count?: number;
   opacity?: number;
+  style?: 'outline' | 'fill'; // highlight: an outline around the object (default) or a see-through tint over it
+  // cut: split clips at every moment ("cut the music on every beat")
+  cut_target?: 'music' | 'picture' | 'all' | 'selected';
   // zoom / shake
   scale?: number;
   // animate: keyframes on an existing clip
@@ -77,6 +80,13 @@ export interface EditPlan {
     interval?: number;
     from?: number;
     to?: number;
+    // audio: moments from the sound
+    audio_event?: 'beat' | 'downbeat' | 'onset' | 'drop';
+    every?: number; // every Nth event (2 = every other beat); 0.5 = also halfway between beats
+    source?: 'music' | 'video' | 'voice' | 'any';
+    min_strength?: number; // onsets: 0..1, only the harder hits
+    // visible: while target_object is on screen, within this part of the timeline
+    within?: 'all' | 'clip' | 'from_playhead' | 'range';
   };
   target_object: string; // what the effect sits on ("obsidian towers"), located by vision; "" when none
   needs_region: boolean;
@@ -89,11 +99,12 @@ export interface EditPlan {
 
 export interface Moment {
   t: number;
+  dur?: number; // a stretch of time (e.g. while the object is on screen), not an instant
   label: string;
   confidence?: number;
   thumb?: { src: string; t: number }; // source frame for the review list
   track?: Track; // where the target object is, keyframes relative to the moment
-  mask?: { base: string; fps: number; count: number; t0: number; aspect: number; punch: number }; // outline, t0 relative to the moment
+  mask?: { base: string; fps: number; count: number; t0: number; aspect: number; punch: number; space?: 'src' | 'out'; edges?: boolean }; // outline, t0 relative to the moment
   tracker?: string; // which backend followed it
 }
 
@@ -110,7 +121,9 @@ export function resolveTrigger(trig: EditPlan['trigger'], ctx: TriggerContext): 
   const clamp = (t: number) => Math.max(0, Math.min(ctx.duration, t));
   switch (trig.kind) {
     case 'visual':
-      return []; // found by the vision service on the server
+    case 'visible':
+    case 'audio':
+      return []; // found on the server (vision / audio analysis)
     case 'phrase': {
       if (!trig.phrase || !ctx.words.length) return [];
       return findOccurrences(trig.phrase, ctx.words, 0.6)
@@ -137,7 +150,7 @@ export function resolveTrigger(trig: EditPlan['trigger'], ctx: TriggerContext): 
   }
 }
 
-const DEFAULT_DUR: Record<ActionType, number> = { sticker: 1.2, text: 1.5, counter: 0, sfx: 0, flash: 0.8, zoom: 0.8, shake: 0.5, animate: 1, transition: 0.5, crop: 0, adjust: 0 };
+const DEFAULT_DUR: Record<ActionType, number> = { sticker: 1.2, text: 1.5, counter: 0, sfx: 0, flash: 0.8, highlight: 1.5, zoom: 0.8, shake: 0.5, animate: 1, transition: 0.5, crop: 0, adjust: 0, cut: 0, marker: 0 };
 const SFX_LEN: Record<string, number> = { whoosh: 0.6, pop: 0.09, hit: 0.5, riser: 1.2, bing: 0.6, ding: 0.9, coin: 0.43, boom: 0.9 };
 
 export interface BuildContext {
@@ -149,11 +162,11 @@ export interface BuildContext {
 }
 
 /** Plan + approved moments → clips (all sharing one group id). */
-export function buildFxClips(plan: EditPlan, input: (number | { t: number; track?: Track; mask?: Moment['mask'] })[], b: BuildContext): { clips: Clip[]; group: string; warnings: string[] } {
+export function buildFxClips(plan: EditPlan, input: (number | { t: number; dur?: number; track?: Track; mask?: Moment['mask'] })[], b: BuildContext): { clips: Clip[]; group: string; warnings: string[] } {
   const group = newId();
   const clips: Clip[] = [];
   const warnings: string[] = [];
-  const moments = input.map((m) => (typeof m === 'number' ? { t: m, track: undefined, mask: undefined } : m)).sort((x, y) => x.t - y.t);
+  const moments = input.map((m) => (typeof m === 'number' ? { t: m, dur: undefined, track: undefined, mask: undefined } : m)).sort((x, y) => x.t - y.t);
   const maskOf = (t: number) => moments.find((m) => m.t === t)?.mask;
   const ts = moments.map((m) => m.t);
   const trackOf = (t: number) => moments.find((m) => m.t === t)?.track;
@@ -165,7 +178,6 @@ export function buildFxClips(plan: EditPlan, input: (number | { t: number; track
 
   for (const a of plan.actions) {
     const off = a.offset ?? 0;
-    const dur = a.duration ?? DEFAULT_DUR[a.type];
     if (a.type === 'counter') {
       if (!ts.length) continue;
       const fromStart = (a.counter_from ?? 'beginning') === 'beginning';
@@ -188,8 +200,11 @@ export function buildFxClips(plan: EditPlan, input: (number | { t: number; track
       );
       continue;
     }
-    for (const t of ts) {
+    for (const m of moments) {
+      const t = m.t;
       const at = t + off;
+      // a stretch (e.g. while the object is on screen) lasts as long as the stretch unless told otherwise
+      const dur = a.duration ?? (m.dur != null ? Math.max(0.1, m.dur - off) : DEFAULT_DUR[a.type]);
       if (a.type === 'sfx') {
         const name = a.sound && b.sfxNames.includes(a.sound) ? a.sound : 'pop';
         if (a.sound && name !== a.sound) warnings.push(`No “${a.sound}” sound; used “pop”.`);
@@ -227,6 +242,7 @@ export function buildFxClips(plan: EditPlan, input: (number | { t: number; track
             dur,
             {
               type: 'flash',
+              style: 'fill',
               color: a.color ?? '#ff2a2a',
               opacity: a.opacity ?? 0.45,
               count: a.count ?? 2,
@@ -235,6 +251,31 @@ export function buildFxClips(plan: EditPlan, input: (number | { t: number; track
               mask: a.at_region && maskOf(t) ? { ...maskOf(t)!, t0: +(maskOf(t)!.t0 - off).toFixed(3) } : undefined,
             },
             `Flash ×${a.count ?? 2}${a.at_region && maskOf(t) ? ' (outline)' : tr?.length ? ' (tracked)' : ''}`,
+          ),
+        );
+      } else if (a.type === 'highlight') {
+        const tr = trackOf(t);
+        const mk = maskOf(t);
+        if (!tr?.length && !mk && !b.region) {
+          warnings.push(`Couldn’t find “${plan.target_object || 'the target'}” at ${t.toFixed(1)} s, so nothing is highlighted there.`);
+          continue;
+        }
+        const style = a.style ?? 'outline';
+        clips.push(
+          fx(
+            at,
+            dur,
+            {
+              type: 'flash',
+              color: a.color ?? '#ffd21f',
+              opacity: a.opacity ?? (style === 'outline' ? 1 : 0.4),
+              count: a.count ?? 0,
+              style,
+              region: tr?.length ? null : b.region,
+              track: tr?.length ? shift(tr, off) : undefined,
+              mask: mk ? { ...mk, t0: +(mk.t0 - off).toFixed(3) } : undefined,
+            },
+            `Highlight${plan.target_object ? ` ${plan.target_object.split('(')[0].trim()}` : ''}`,
           ),
         );
       } else if (a.type === 'zoom') {
@@ -333,4 +374,56 @@ export function applyTransitions(e: Edl, plan: EditPlan, moments: number[]): { e
     }
   }
   return { edl: { ...e, clips }, changed: [...changed], warnings };
+}
+
+/**
+ * `cut` actions: razor the chosen clips at every moment ("cut the music on every beat").
+ * music = the music lane (A2); picture = the main video (V1/V2, with its linked sound); all = everything; selected = the selected clips.
+ */
+export function applyCuts(e: Edl, plan: EditPlan, moments: number[], selectedIds: string[]): { edl: Edl; changed: string[]; warnings: string[] } {
+  const warnings: string[] = [];
+  const changed = new Set<string>();
+  let edl = e;
+  for (const a of plan.actions.filter((x) => x.type === 'cut')) {
+    const target = a.cut_target ?? 'music';
+    const pick = (c: Clip) =>
+      target === 'all'
+        ? !!(c.src || c.text != null || c.fx)
+        : target === 'music'
+          ? c.lane === 'A2'
+          : target === 'picture'
+            ? c.lane === 'V1' || c.lane === 'V2'
+            : selectedIds.includes(c.id);
+    // the clips to cut (and their linked partners); pieces made by a cut stay in the set
+    const ids = new Set(edl.clips.filter(pick).map((c) => c.id));
+    const links = new Set(edl.clips.filter((c) => ids.has(c.id) && c.linkId).map((c) => c.linkId!));
+    for (const c of edl.clips) if (c.linkId && links.has(c.linkId)) ids.add(c.id);
+    if (!ids.size) {
+      warnings.push(target === 'music' ? 'There’s no music on the Music lane to cut.' : target === 'selected' ? 'Select the clips to cut first.' : 'There’s nothing to cut.');
+      continue;
+    }
+    let cuts = 0;
+    for (const t of [...moments].sort((x, y) => x - y)) {
+      const before = new Set(edl.clips.map((c) => c.id));
+      const next = splitAt(edl, t + (a.offset ?? 0), (c) => ids.has(c.id));
+      if (next === edl || next.clips.length === edl.clips.length) continue;
+      for (const c of next.clips) if (!before.has(c.id)) (ids.add(c.id), changed.add(c.id));
+      edl = next;
+      cuts++;
+    }
+    for (const id of ids) if (edl.clips.some((c) => c.id === id)) changed.add(id);
+    if (!cuts) warnings.push('None of the moments fall inside the clips to cut.');
+  }
+  return { edl, changed: [...changed], warnings };
+}
+
+/** `marker` actions: drop a timeline marker at every moment (handy for syncing by hand). */
+export function applyMarkers(e: Edl, plan: EditPlan, moments: Moment[]): Edl {
+  const a = plan.actions.find((x) => x.type === 'marker');
+  if (!a) return e;
+  const have = new Set(e.markers.map((m) => m.t.toFixed(2)));
+  const add = moments
+    .map((m) => ({ t: r3(Math.max(0, m.t + (a.offset ?? 0))), label: a.label ?? m.label.split(' ·')[0].slice(0, 30) }))
+    .filter((m) => !have.has(m.t.toFixed(2)));
+  return { ...e, markers: [...e.markers, ...add].sort((x, y) => x.t - y.t) };
 }

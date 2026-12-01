@@ -11,8 +11,8 @@ import type { JobCtx } from '../jobs';
 import { buildAss, buildSrt } from '../../shared/captions';
 import { clipEnd, cropOf, edlDuration, isCropped, normaliseEdl, pictureFit, spd, type Clip, type Edl } from '../../shared/edl';
 import { correctionToFfmpeg, LOOKS, type LookPreset } from '../../shared/audio';
-import { blinkRanges, POP_EXPR, type Fx } from '../../shared/fx';
-import { trackExpr, unionBox, type Track } from '../../shared/track';
+import { blinkRanges, outlineBox, outlineWidth, POP_EXPR, type Fx, type Region } from '../../shared/fx';
+import { trackExpr, trackPresence, unionBox, type Track } from '../../shared/track';
 import { animated, baseValue, colorAnimated, colorAt, hasTransform, hslAt, propExpr, snapAnimated, toneAnimated, toneTableAt, vignetteAnimated } from '../../shared/anim';
 import { audioWindow, dipColor, isDip, layerWindow, transOf } from '../../shared/transitions';
 import { bake3d, cube3d, HALD_LEVEL, HALD_N, haldBytes, parseCube, type CubeLut } from '../../shared/lut';
@@ -374,14 +374,16 @@ export function buildRender(e: Edl, opts: { assName: string; fontsDir: string; e
     const en = blinkRanges(c.start, c.duration, fx.count).map(([a, b]) => `between(t,${f3(a)},${f3(b)})`).join('+');
     const hex = fx.color.replace('#', '');
     if (fx.mask) {
-      // Outline mask sequence (source framing) → same cover-crop/punch as the video → tinted.
+      // The object's shape (or its outline) as a PNG sequence → framed like the video → tinted.
+      const pre = fx.style === 'outline' && fx.mask.edges ? 'e' : 'm';
       const dir = mediaPath(`${fx.mask.base}/m_00000.png`).replace(/m_00000\.png$/, '');
-      inputs.push('-framerate', String(fx.mask.fps), '-start_number', '0', '-i', `${dir}m_%05d.png`);
+      inputs.push('-framerate', String(fx.mask.fps), '-start_number', '0', '-i', `${dir}${pre}_%05d.png`);
       const k = n++;
       const p = fx.mask.punch > 1 ? fx.mask.punch : 1;
       const [R, G, B] = [0, 2, 4].map((o) => parseInt(hex.slice(o, o + 2), 16) / 255);
+      const fit = fx.mask.space === 'out' ? `scale=${W}:${H}` : `scale=${Math.ceil(W * p)}:${Math.ceil(H * p)}:force_original_aspect_ratio=increase,crop=${W}:${H}`;
       graph.push(
-        `[${k}:v]format=rgba,scale=${Math.ceil(W * p)}:${Math.ceil(H * p)}:force_original_aspect_ratio=increase,crop=${W}:${H},colorchannelmixer=rr=${R.toFixed(3)}:gg=${G.toFixed(3)}:bb=${B.toFixed(3)}:aa=${fx.opacity.toFixed(2)},setpts=PTS+${f3(Math.max(0, c.start + fx.mask.t0))}/TB[mk${k}]`,
+        `[${k}:v]format=rgba,${fit},colorchannelmixer=rr=${R.toFixed(3)}:gg=${G.toFixed(3)}:bb=${B.toFixed(3)}:aa=${fx.opacity.toFixed(2)},setpts=PTS+${f3(c.start + fx.mask.t0)}/TB[mk${k}]`,
       );
       graph.push(`[${last}][mk${k}]overlay=eof_action=pass:enable='${en}'[fm${k}]`);
       last = `fm${k}`;
@@ -389,19 +391,49 @@ export function buildRender(e: Edl, opts: { assName: string; fontsDir: string; e
     }
     if (fx.track?.length) {
       const nBoxes = Math.max(...fx.track.map((k) => k.boxes.length));
+      const th = outlineWidth(W, H);
+      const pad = (r: Region) => (fx.style === 'outline' ? outlineBox(r) : r);
       for (let j = 0; j < nBoxes; j++) {
-        const lbl = `fl${i}_${j}`;
-        // size follows the track in the layer's own time (0 = clip start); position in timeline time
-        const wE = trackExpr(fx.track, j, 0, (r) => Math.max(2, r.w * W));
-        const hE = trackExpr(fx.track, j, 0, (r) => Math.max(2, r.h * H));
-        graph.push(
-          `color=c=0x${hex}:s=16x16:r=30:d=${f3(c.duration)},format=rgba,colorchannelmixer=aa=${fx.opacity.toFixed(2)},scale=w='${wE}':h='${hE}':eval=frame,setpts=PTS+${f3(c.start)}/TB[${lbl}c]`,
-        );
-        graph.push(
-          `[${last}][${lbl}c]overlay=x='${trackExpr(fx.track, j, c.start, (r) => r.x * W)}':y='${trackExpr(fx.track, j, c.start, (r) => r.y * H)}':eval=frame:eof_action=pass:enable='${en}'[${lbl}]`,
-        );
-        last = lbl;
+        // only while this box is there (the object is on screen)
+        const pres = trackPresence(fx.track, j, c.duration).map(([a, b]) => `between(t,${f3(c.start + a)},${f3(c.start + b)})`).join('+');
+        if (!pres) continue;
+        const on = `(${en})*(${pres})`;
+        // one colour layer per rectangle: the whole box (fill) or its four sides (outline)
+        const X = (r: Region) => pad(r).x * W;
+        const Y = (r: Region) => pad(r).y * H;
+        const BW = (r: Region) => Math.max(2, pad(r).w * W);
+        const BH = (r: Region) => Math.max(2, pad(r).h * H);
+        const rects: { x: (r: Region) => number; y: (r: Region) => number; w: (r: Region) => number; h: (r: Region) => number }[] =
+          fx.style === 'outline'
+            ? [
+                { x: X, y: Y, w: BW, h: () => th },
+                { x: X, y: (r) => Y(r) + BH(r) - th, w: BW, h: () => th },
+                { x: X, y: Y, w: () => th, h: BH },
+                { x: (r) => X(r) + BW(r) - th, y: Y, w: () => th, h: BH },
+              ]
+            : [{ x: X, y: Y, w: BW, h: BH }];
+        for (const [q, rc] of rects.entries()) {
+          const lbl = `fl${i}_${j}_${q}`;
+          // size follows the track in the layer's own time (0 = clip start); position in timeline time
+          const wE = trackExpr(fx.track, j, 0, rc.w);
+          const hE = trackExpr(fx.track, j, 0, rc.h);
+          graph.push(
+            `color=c=0x${hex}:s=16x16:r=30:d=${f3(c.duration)},format=rgba,colorchannelmixer=aa=${fx.opacity.toFixed(2)},scale=w='${wE}':h='${hE}':eval=frame,setpts=PTS+${f3(c.start)}/TB[${lbl}c]`,
+          );
+          graph.push(
+            `[${last}][${lbl}c]overlay=x='${trackExpr(fx.track, j, c.start, rc.x)}':y='${trackExpr(fx.track, j, c.start, rc.y)}':eval=frame:eof_action=pass:enable='${on}'[${lbl}]`,
+          );
+          last = lbl;
+        }
       }
+      continue;
+    }
+    if (fx.style === 'outline' && fx.region) {
+      const r = outlineBox(fx.region);
+      graph.push(
+        `[${last}]drawbox=x=${Math.round(r.x * W)}:y=${Math.round(r.y * H)}:w=${Math.max(2, Math.round(r.w * W))}:h=${Math.max(2, Math.round(r.h * H))}:color=0x${hex}@${fx.opacity.toFixed(2)}:t=${outlineWidth(W, H)}:enable='${en}'[fl${i}]`,
+      );
+      last = `fl${i}`;
       continue;
     }
     const r = fx.region ?? { x: 0, y: 0, w: 1, h: 1 };

@@ -9,7 +9,7 @@ import { setRegion, stopDrawing, stopCrop, useCropUi, useFxUi } from '../../lib/
 import { clipEnd, cropOf, edlDuration, pictureFit, spd, srcAt, type Clip, type Edl } from '@shared/edl';
 import { captionStyle, clipWords, GRAPHIC, TITLE } from '@shared/captions';
 import { LOOKS, type LookPreset } from '@shared/audio';
-import { blinkOn, cameraAt, counterValue, floatAlpha, floatDy, popScale } from '@shared/fx';
+import { blinkOn, cameraAt, counterValue, floatAlpha, floatDy, maskIndex, outlineBox, outlineWidth, popScale } from '@shared/fx';
 import { trackAt, unionBox } from '@shared/track';
 import { colorAnimated, colorAt, hslAt, snapAnimated, toneAnimated, toneTableAt, vignetteAt, fadeAt, propAt, textStyleOf, transformAt, type TextStyle } from '@shared/anim';
 import { audioLayersAt, laneLayersAt, transLook } from '@shared/transitions';
@@ -568,9 +568,11 @@ export function render(out: CanvasRenderingContext2D, e: Edl, t: number, playing
     const fx = c.fx!;
     if (!blinkOn(fx.count, t - c.start, c.duration)) continue;
     if (fx.mask) {
-      // Outline: tint only the object's pixels (mask in source framing, cover-cropped like the video)
-      const idx = Math.max(0, Math.min(fx.mask.count - 1, Math.floor((t - c.start - fx.mask.t0) * fx.mask.fps)));
-      const im = imageFor(`${fx.mask.base}/m_${String(idx).padStart(5, '0')}.png`);
+      // The object's shape: tint its pixels (or its outline). Nothing outside the tracked stretch.
+      const idx = maskIndex(fx.mask, t - c.start);
+      if (idx < 0) continue;
+      const edge = fx.style === 'outline' && fx.mask.edges;
+      const im = imageFor(`${fx.mask.base}/${edge ? 'e' : 'm'}_${String(idx).padStart(5, '0')}.png`);
       if (im.complete && im.naturalWidth) {
         tint ??= document.createElement('canvas');
         if (tint.width !== CW || tint.height !== CH) Object.assign(tint, { width: CW, height: CH });
@@ -580,7 +582,8 @@ export function render(out: CanvasRenderingContext2D, e: Edl, t: number, playing
         tg.fillStyle = fx.color;
         tg.fillRect(0, 0, CW, CH);
         tg.globalCompositeOperation = 'destination-in';
-        drawCover(tg, im, im.naturalWidth, im.naturalHeight, fx.mask.punch);
+        if (fx.mask.space === 'out') tg.drawImage(im, 0, 0, CW, CH);
+        else drawCover(tg, im, im.naturalWidth, im.naturalHeight, fx.mask.punch);
         g.save();
         g.globalAlpha = fx.opacity;
         g.drawImage(tint, 0, 0);
@@ -591,8 +594,19 @@ export function render(out: CanvasRenderingContext2D, e: Edl, t: number, playing
     const boxes = fx.track?.length ? trackAt(fx.track, t - c.start) : [fx.region ?? { x: 0, y: 0, w: 1, h: 1 }];
     g.save();
     g.globalAlpha = fx.opacity;
-    g.fillStyle = fx.color;
-    for (const r of boxes) g.fillRect(r.x * CW, r.y * CH, r.w * CW, r.h * CH);
+    if (fx.style === 'outline') {
+      const lw = outlineWidth(e.width, e.height) * S;
+      g.strokeStyle = fx.color;
+      g.lineWidth = lw;
+      for (const r of boxes) {
+        const p = outlineBox(r);
+        roundRect(g, p.x * CW, p.y * CH, p.w * CW, p.h * CH, Math.min(p.w * CW, p.h * CH) * 0.12);
+        g.stroke();
+      }
+    } else {
+      g.fillStyle = fx.color;
+      for (const r of boxes) g.fillRect(r.x * CW, r.y * CH, r.w * CW, r.h * CH);
+    }
     g.restore();
   }
   // Stickers + counter icons

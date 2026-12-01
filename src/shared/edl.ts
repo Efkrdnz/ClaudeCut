@@ -256,12 +256,13 @@ function pinAt(c0: Clip, rel: number): Clip {
   return { ...c, kf };
 }
 
-/** Razor: split every unlocked clip (or just one lane) under time t. */
-export function splitAt(e: Edl, t: number, lane?: LaneId): Edl {
+/** Razor: split every unlocked clip (or just one lane, or the clips `only` picks) under time t. */
+export function splitAt(e: Edl, t: number, only?: LaneId | ((c: Clip) => boolean)): Edl {
   const out: Clip[] = [];
   const linkMap = new Map<string, string>();
+  const skip = (c: Clip) => (typeof only === 'function' ? !only(c) : !!only && c.lane !== only);
   for (const c of e.clips) {
-    if (t <= c.start + 1e-3 || t >= clipEnd(c) - 1e-3 || (lane && c.lane !== lane) || locked(e, c.lane)) {
+    if (t <= c.start + 1e-3 || t >= clipEnd(c) - 1e-3 || skip(c) || locked(e, c.lane)) {
       out.push(c);
       continue;
     }

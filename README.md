@@ -318,6 +318,20 @@ Timelines can now be **9:16, 16:9, 1:1 or 4:5** (16:9 for gameplay). Add any vid
 - **GPU:** NVIDIA, SAM 2.1, about 5 GB.
 - Details are in `docs/AI_EDIT_PLAN.md`.
 
+**Highlighting things on screen.** *"highlight the cow"*, *"outline the boss while it's visible"*, *"highlight the diamond in this clip"*.
+- ARK looks through the footage (coarse, then every 0.5 s wherever it sees it) and finds each stretch where it's on screen. Each stretch is one moment with a length.
+- The highlight is an outline (or a see-through fill: Inspector → Look). It lasts exactly that stretch, follows the object, and stops when it leaves the screen. Every "not there" check ends it, so nothing is left behind in a corner.
+- With the vision pack it follows every frame (re-locked at each sighting) and outlines the object's real **shape**; without it, a box outline.
+- Boxes and shapes go through the clip's own crop, fill, position, scale and rotation, so they line up after you cut off a taskbar or zoom.
+
+**Where you are.** Claude is told which clip and which moment of the recording the playhead is on and, with a Gemini key, what's on screen there. "Here", "this clip" and "from here" refer to it, and "me" / "my character" in gameplay means your player.
+
+**Beats and loudness.** Every music, voice and video sound clip is analysed (cached next to the file):
+- tempo and the beat grid, bars, hard sound hits, loudness per second and drops (where it suddenly gets much louder);
+- Claude sees a summary of it, so *"cut the music at every beat"*, *"chop the video to the beat"*, *"put a marker on every bar"*, *"shake the screen on every drop"* or *"zoom on every hit"* work.
+- New actions: **cut** (razor the music / the picture / everything / the selected clips at every moment) and **marker**.
+- The review card has **every bar / every 2 beats / every beat / every ½ beat** in case the beat feels twice too fast or slow.
+
 ## Updates
 
 The installed app (**ARK-VIDEO-Setup**) updates itself from this repo's GitHub Releases.

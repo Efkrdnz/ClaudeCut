@@ -62,11 +62,14 @@ export const FxSchema = z.discriminatedUnion('type', [
     color: z.string().default('#ff2a2a'),
     opacity: N.min(0.05).max(1).default(0.45),
     count: z.number().int().min(0).max(20).default(2),
+    // fill = see-through tint over the area; outline = a line around it (the object's shape when there's a mask)
+    style: z.enum(['fill', 'outline']).default('fill'),
     region: RegionSchema.nullable().default(null),
     track: z.array(z.object({ t: N, boxes: z.array(RegionSchema) })).optional(), // boxes that move with the camera
     // Outline masks from the vision pack: PNG sequence <base>/m_00000.png … in source framing
+    // space 'out': the masks are already in output-frame framing (crop / scale / position applied); edges: e_00000.png … outlines too
     mask: z
-      .object({ base: z.string(), fps: N, count: z.number().int(), t0: N, aspect: N, punch: N.default(1) })
+      .object({ base: z.string(), fps: N, count: z.number().int(), t0: N, aspect: N, punch: N.default(1), space: z.enum(['src', 'out']).optional(), edges: z.boolean().optional() })
       .optional(),
   }),
   z.object({ type: z.literal('zoom'), scale: N.min(1.02).max(3).default(1.25), x: N.default(0.5), y: N.default(0.5) }),
@@ -128,4 +131,20 @@ export function cameraAt(clips: { start: number; duration: number; fx?: Fx }[], 
     }
   }
   return { scale, cx, cy, dx, dy };
+}
+
+/** Outline thickness in output pixels for a frame W wide. */
+export const outlineWidth = (W: number, H: number) => Math.max(3, Math.round(Math.min(W, H) * 0.006));
+/** Mask frame index at clip-relative time rel, or -1 outside the sequence (nothing to draw). */
+export function maskIndex(m: { fps: number; count: number; t0: number }, rel: number) {
+  const i = Math.floor((rel - m.t0) * m.fps + 1e-6);
+  return i >= 0 && i < m.count ? i : -1;
+}
+/** A tracked box with a little breathing room, for drawing an outline around it. */
+export function outlineBox(r: Region): Region {
+  const px = r.w * 0.06;
+  const py = r.h * 0.06;
+  const x = Math.max(0, r.x - px);
+  const y = Math.max(0, r.y - py);
+  return { x, y, w: Math.min(1, r.x + r.w + px) - x, h: Math.min(1, r.y + r.h + py) - y };
 }

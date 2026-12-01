@@ -327,7 +327,7 @@ function ClipView({ c, edl, zoom, h, top, timeAt, dim }: { c: Clip; edl: Edl; zo
     if (tool === 'select') drag(ev, 'move');
   };
 
-  const fxLabel = c.fx ? `${FX_LABEL[c.fx.type]}${c.fx.type === 'text' ? ` “${c.fx.text}”` : c.fx.type === 'sticker' && c.fx.label ? ` ${c.fx.label}` : c.fx.type === 'flash' ? ` ×${c.fx.count}${c.fx.region ? ' (region)' : ''}` : c.fx.type === 'counter' ? ` ${c.fx.steps.length} steps` : ''}` : null;
+  const fxLabel = c.fx?.type === 'flash' && (c.fx.track?.length || c.fx.mask) ? c.name || 'Highlight' : c.fx ? `${FX_LABEL[c.fx.type]}${c.fx.type === 'text' ? ` “${c.fx.text}”` : c.fx.type === 'sticker' && c.fx.label ? ` ${c.fx.label}` : c.fx.type === 'flash' ? ` ×${c.fx.count}${c.fx.region ? ' (region)' : ''}` : c.fx.type === 'counter' ? ` ${c.fx.steps.length} steps` : ''}` : null;
   const label = c.placeholder ? `⚠ ${c.placeholder}` : fxLabel ?? c.text ?? (c.words?.map((x) => x.w).join(' ') || c.name || (c.src ? c.src.split('/').pop() : ''));
   return (
     <div

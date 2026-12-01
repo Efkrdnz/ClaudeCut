@@ -5,6 +5,8 @@
  */
 import { z } from 'zod';
 import { RegionSchema, type Region } from './fx';
+import { pictureFit, type Clip } from './edl';
+import { transformAt } from './anim';
 
 export const TrackKeySchema = z.object({ t: z.number().finite(), boxes: z.array(RegionSchema) });
 export type TrackKey = z.infer<typeof TrackKeySchema>;
@@ -95,4 +97,68 @@ export function srcToOut(r: Region, src: { w: number; h: number }, out: { w: num
   const ox = (out.w - dw) / 2;
   const oy = (out.h - dh) / 2;
   return { x: (r.x * dw + ox) / out.w, y: (r.y * dh + oy) / out.h, w: (r.w * dw) / out.w, h: (r.h * dh) / out.h };
+}
+
+/**
+ * Where a clip's source pixels land in the output frame at clip-relative time rel: the same crop, fit/cover,
+ * punch-in and keyframed position / scale / rotation the preview and export use.
+ * m = [a, b, tx, c, d, ty]: X = a·sx + b·sy + tx, Y = c·sx + d·sy + ty (output pixels from source pixels).
+ * crop = the part of the source that is shown (source pixels).
+ */
+export interface FrameMap {
+  m: [number, number, number, number, number, number];
+  crop: { x0: number; y0: number; x1: number; y1: number };
+}
+export function frameMap(c: Clip, rel: number, src: { w: number; h: number }, out: { w: number; h: number }): FrameMap {
+  const f = pictureFit(c, src.w, src.h, out.w, out.h);
+  const tr = transformAt(c, Math.max(0, Math.min(c.duration, rel)));
+  const th = (tr.rotation * Math.PI) / 180;
+  const cs = Math.cos(th) * tr.scale;
+  const sn = Math.sin(th) * tr.scale;
+  const u0 = -f.sx * f.k - f.w / 2;
+  const v0 = -f.sy * f.k - f.h / 2;
+  const cx = out.w / 2 + tr.x * out.w;
+  const cy = out.h / 2 + tr.y * out.h;
+  return {
+    m: [cs * f.k, -sn * f.k, cx + cs * u0 - sn * v0, sn * f.k, cs * f.k, cy + sn * u0 + cs * v0],
+    crop: { x0: f.sx, y0: f.sy, x1: f.sx + f.cw, y1: f.sy + f.ch },
+  };
+}
+
+/** A box in source fractions → output-frame fractions through a FrameMap (null when it's cropped away or off screen). */
+export function regionToFrame(r: Region, fm: FrameMap, src: { w: number; h: number }, out: { w: number; h: number }): Region | null {
+  const x0 = Math.max(fm.crop.x0, r.x * src.w);
+  const y0 = Math.max(fm.crop.y0, r.y * src.h);
+  const x1 = Math.min(fm.crop.x1, (r.x + r.w) * src.w);
+  const y1 = Math.min(fm.crop.y1, (r.y + r.h) * src.h);
+  if (x1 - x0 < 1 || y1 - y0 < 1) return null;
+  const [a, b, tx, c, d, ty] = fm.m;
+  const pts = [
+    [x0, y0],
+    [x1, y0],
+    [x0, y1],
+    [x1, y1],
+  ].map(([x, y]) => [a * x + b * y + tx, c * x + d * y + ty]);
+  const X0 = Math.max(0, Math.min(...pts.map((p) => p[0])));
+  const Y0 = Math.max(0, Math.min(...pts.map((p) => p[1])));
+  const X1 = Math.min(out.w, Math.max(...pts.map((p) => p[0])));
+  const Y1 = Math.min(out.h, Math.max(...pts.map((p) => p[1])));
+  if (X1 - X0 < 2 || Y1 - Y0 < 2) return null;
+  return { x: X0 / out.w, y: Y0 / out.h, w: (X1 - X0) / out.w, h: (Y1 - Y0) / out.h };
+}
+
+/** Stretches of [0, dur] where box j of a track is there (the object is on screen), at `step` resolution. */
+export function trackPresence(track: Track, j: number, dur: number, step = 1 / 30): [number, number][] {
+  const out: [number, number][] = [];
+  let from: number | null = null;
+  for (let t = 0; t <= dur + 1e-9; t += step) {
+    const on = !!trackAt(track, t)[j];
+    if (on && from == null) from = t;
+    if (!on && from != null) {
+      out.push([+from.toFixed(3), +t.toFixed(3)]);
+      from = null;
+    }
+  }
+  if (from != null) out.push([+from.toFixed(3), +dur.toFixed(3)]);
+  return out;
 }

@@ -235,25 +235,35 @@ async function installSteps(
 export interface PackTrack {
   backend: string;
   fps: number;
+  space: 'src' | 'out';
   frames: { t: number; boxes: [number, number, number, number][] }[];
-  masks: { base: string; count: number } | null;
+  masks: { base: string; count: number; edges: boolean } | null;
 }
 
-/** Follow `boxes` (source fractions at `start`) through [start, end] of a source file. */
-export async function packTrack(file: string, start: number, end: number, boxes: { x: number; y: number; w: number; h: number }[], masks: boolean, fps = 15): Promise<PackTrack> {
-  const key = crypto.createHash('sha1').update(JSON.stringify([file, fs.statSync(file).mtimeMs, start.toFixed(3), end.toFixed(3), boxes, masks, fps])).digest('hex').slice(0, 16);
+export interface TrackPlan {
+  /** Sightings (seconds from `start`, boxes as source fractions); an empty list = not on screen then. */
+  keys: { t: number; boxes: { x: number; y: number; w: number; h: number }[] }[];
+  /** The clip's framing into the output: crop (source fractions) + per-frame affine (output fractions from source fractions). */
+  map?: { out: [number, number]; crop: [number, number, number, number]; m: number[][] };
+}
+
+/** Follow the sightings through [start, end] of a source file, frame by frame (and cut out the shapes). */
+export async function packTrack(file: string, start: number, end: number, plan: TrackPlan, masks: boolean, fps = 15): Promise<PackTrack> {
+  const key = crypto.createHash('sha1').update(JSON.stringify([3, file, fs.statSync(file).mtimeMs, start.toFixed(3), end.toFixed(3), plan, masks, fps])).digest('hex').slice(0, 16);
   const out = path.join(config.mediaDir, 'cache', 'vision', key);
   const done = path.join(out, 'track.json');
   if (!fs.existsSync(done)) {
-    const args = [script(), 'track', '--video', file, '--start', start.toFixed(3), '--end', end.toFixed(3), '--fps', String(fps), '--out', out];
-    for (const b of boxes) args.push('--box', [b.x, b.y, b.w, b.h].map((v) => v.toFixed(5)).join(','));
+    fs.mkdirSync(out, { recursive: true });
+    const planFile = path.join(out, 'plan.json');
+    fs.writeFileSync(planFile, JSON.stringify({ keys: plan.keys.map((k) => ({ t: k.t, boxes: k.boxes.map((b) => [b.x, b.y, b.w, b.h]) })), map: plan.map }));
+    const args = [script(), 'track', '--video', file, '--start', start.toFixed(3), '--end', end.toFixed(3), '--fps', String(fps), '--out', out, '--plan', planFile];
     if (masks) args.push('--masks');
     const env: Record<string, string> = {};
     const ckpt = path.join(packDir, 'models', 'sam2.1_hiera_small.pt');
     if (fs.existsSync(ckpt)) env.ARK_SAM2_CKPT = ckpt;
-    const r = await run(venvPython(), args, { timeoutMs: 15 * 60_000, env: { ...process.env, ...env } as any });
+    const r = await run(venvPython(), args, { timeoutMs: 30 * 60_000, env: { ...process.env, ...env } as any });
     if (r.code !== 0 || !fs.existsSync(done)) throw new Error(`Vision pack failed: ${r.stderr.split('\n').filter(Boolean).slice(-3).join(' ')}`);
   }
   const j = JSON.parse(fs.readFileSync(done, 'utf8'));
-  return { backend: j.backend, fps: j.fps, frames: j.frames, masks: j.masks ? { base: mediaUrl(out)!, count: j.masks } : null };
+  return { backend: j.backend, fps: j.fps, space: j.space ?? 'src', frames: j.frames, masks: j.masks ? { base: mediaUrl(out)!, count: j.masks, edges: !!j.edges } : null };
 }
