@@ -69,3 +69,28 @@ The API paths come from HeyGen's long-standing v2 API, because docs.heygen.com w
 - [ ] Expect "HeyGen is rendering…", then "Ready: take N". It keeps polling even if you close and reopen the app.
 - [ ] Open the timeline, press AutoCut, then Export.
 - [ ] Check the framing: your photo avatar is a landscape image (1280×768), so in 9:16 it will be cropped or letterboxed. A digital twin filmed vertically gives the best reels, and your plan includes 5.
+
+## Slice 7: Publishing
+
+Every platform uses your own developer app; ARK doesn't share credentials. Open **Add Connection**, expand **Developer app setup**, follow the steps for each platform, and register the redirect URI shown there (`http://localhost:53682/callback/<provider>`).
+
+**YouTube** (easiest; works the same day)
+- [ ] Google Cloud project → enable YouTube Data API v3 → OAuth consent screen (External, add yourself as a test user) → create an OAuth client of type **Desktop app**.
+- [ ] Paste the Client ID and secret → Connect account. Your browser opens and signs in, then the channel appears.
+- [ ] Deliver: post a test as **Unlisted** first. The title gets `#Shorts`. A custom thumbnail from the cover frame only applies if the channel is verified.
+- [ ] Schedule a post 10 minutes ahead. In YouTube Studio it should show as scheduled.
+
+**Instagram + Facebook** (Meta)
+- [ ] Instagram is a Business or Creator account linked to a Facebook Page.
+- [ ] Meta app (Business type) with Facebook Login for Business and the Instagram Graph API. Add the redirect URI. You are a role on the app, so Development mode works for your own accounts.
+- [ ] Connect. Both the Page (Facebook Reels) and the IG account appear. If the browser sign-in fights you, use "paste an access token" from the Graph API Explorer.
+- [ ] Post a Reel. In Development mode it is visible on your own accounts. Posting for other people needs App Review.
+
+**TikTok**
+- [ ] TikTok developer app with Login Kit and the Content Posting API (Direct Post). Add the redirect URI and add yourself as a Sandbox target user.
+- [ ] Connect. Deliver shows "Only me" as the only privacy until TikTok audits the app, which is expected.
+- [ ] If TikTok rejects the http://localhost redirect, tell me: the fallback is a small https redirect page.
+
+**Always**
+- [ ] Every post shows the review dialog first, listing who, where, privacy and when, and the Post log records it.
+- [ ] Instagram and TikTok scheduled posts are sent by ARK at that time, so ARK must be running then. YouTube and Facebook hold the schedule themselves.

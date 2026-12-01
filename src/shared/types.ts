@@ -323,3 +323,54 @@ export interface AutoCutReport {
   missingShots: number[];
   placeholders: number;
 }
+
+// ── Slice 7: publishing ──────────────────────────────────────────────────────
+
+export type Platform = 'youtube' | 'instagram' | 'facebook' | 'tiktok';
+export const PLATFORM_LABEL: Record<Platform, string> = { youtube: 'YouTube Shorts', instagram: 'Instagram Reels', facebook: 'Facebook Reels', tiktok: 'TikTok' };
+/** Caption limits (characters) per platform. */
+export const CAPTION_LIMIT: Record<Platform, number> = { youtube: 5000, instagram: 2200, facebook: 2200, tiktok: 2200 };
+
+export interface Connection {
+  id: string;
+  brand_id: string | null;
+  platform: Platform;
+  account: string; // display name / handle
+  account_id: string;
+  created_at: string;
+  meta: { expires_at?: string; scopes?: string[]; note?: string; unaudited?: boolean };
+}
+
+export type PostStatus = 'queued' | 'scheduled' | 'uploading' | 'processing' | 'published' | 'failed' | 'manual' | 'cancelled';
+export interface Post {
+  id: string;
+  brand_id: string | null;
+  platform: Platform;
+  connection_id: string | null;
+  account: string | null;
+  export_id: string | null;
+  title: string | null;
+  caption: string | null;
+  status: PostStatus;
+  url: string | null;
+  error: string | null;
+  scheduled_at: string | null;
+  progress: number;
+  ts: string;
+  options: PostOptions;
+}
+
+export interface PostOptions {
+  privacy?: 'public' | 'unlisted' | 'private' | 'SELF_ONLY' | 'MUTUAL_FOLLOW_FRIENDS' | 'FOLLOWER_OF_CREATOR' | 'PUBLIC_TO_EVERYONE';
+  coverMs?: number;
+  shareToFeed?: boolean; // Instagram
+  allowComments?: boolean; // TikTok
+  allowDuet?: boolean;
+  allowStitch?: boolean;
+  nativeSchedule?: boolean; // the platform holds the scheduled post (YouTube, Facebook)
+}
+
+export interface ExportListItem extends ExportRow {
+  timeline_name: string;
+  file: string; // absolute path (for "Show in folder")
+}

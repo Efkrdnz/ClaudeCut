@@ -91,6 +91,20 @@ const MIGRATIONS: string[] = [
   ALTER TABLE takes ADD COLUMN transcript_json TEXT;
   ALTER TABLE exports ADD COLUMN srt_path TEXT;
   ALTER TABLE exports ADD COLUMN meta_json TEXT NOT NULL DEFAULT '{}';
+  `,
+  /* 5 — Slice 7: publishing */ `
+  ALTER TABLE connections ADD COLUMN account_id TEXT;
+  ALTER TABLE connections ADD COLUMN meta_json TEXT NOT NULL DEFAULT '{}';
+  ALTER TABLE posts ADD COLUMN connection_id TEXT;
+  ALTER TABLE posts ADD COLUMN export_id TEXT;
+  ALTER TABLE posts ADD COLUMN account TEXT;
+  ALTER TABLE posts ADD COLUMN title TEXT;
+  ALTER TABLE posts ADD COLUMN caption TEXT;
+  ALTER TABLE posts ADD COLUMN options_json TEXT NOT NULL DEFAULT '{}';
+  ALTER TABLE posts ADD COLUMN external_id TEXT;
+  ALTER TABLE posts ADD COLUMN error TEXT;
+  ALTER TABLE posts ADD COLUMN scheduled_at TEXT;
+  ALTER TABLE posts ADD COLUMN progress REAL NOT NULL DEFAULT 0;
   `
 ];
 

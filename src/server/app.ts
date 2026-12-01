@@ -14,6 +14,7 @@ import { studioRoutes } from './routes/studio';
 import { timelineRoutes } from './routes/timelines';
 import { assetRoutes } from './routes/assets';
 import { heygenRoutes } from './routes/heygen';
+import { deliverRoutes } from './routes/deliver';
 import { ensureSfx } from './media/sfx';
 
 export async function buildServer(opts: { rendererDir?: string } = {}) {
@@ -48,6 +49,7 @@ export async function buildServer(opts: { rendererDir?: string } = {}) {
   await app.register(timelineRoutes);
   await app.register(assetRoutes);
   await app.register(heygenRoutes);
+  await app.register(deliverRoutes);
   ensureSfx().catch((e) => app.log.warn(`SFX generation failed: ${e.message}`));
 
   // Caption fonts, so the preview canvas draws with the same font the export burns in.

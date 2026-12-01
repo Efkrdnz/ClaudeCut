@@ -9,7 +9,7 @@ export function Button({
   size = 'md',
   className,
   ...p
-}: ButtonHTMLAttributes<HTMLButtonElement> & { variant?: 'gold' | 'dark' | 'ghost'; size?: 'sm' | 'md' | 'lg' }) {
+}: ButtonHTMLAttributes<HTMLButtonElement> & { variant?: 'gold' | 'dark' | 'ghost' | 'danger'; size?: 'sm' | 'md' | 'lg' }) {
   return (
     <button
       {...p}
@@ -18,6 +18,7 @@ export function Button({
         variant === 'gold' && 'btn-gold',
         variant === 'dark' && 'btn-dark',
         variant === 'ghost' && 'text-ink-2 hover:text-ink hover:bg-raised',
+        variant === 'danger' && 'bg-rec font-semibold text-white hover:brightness-110',
         size === 'sm' && 'h-7 px-2.5 text-[12px]',
         size === 'md' && 'h-9 px-3.5 text-[13px] font-medium',
         size === 'lg' && 'h-12 px-5 text-[15px]',

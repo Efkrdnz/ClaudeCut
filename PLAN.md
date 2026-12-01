@@ -141,7 +141,7 @@ Each slice is committed and pushed separately, and comes with screenshots. I sto
 
 **Slice 6 — HeyGen.** ✅ done. Adds a Film myself / HeyGen toggle and an avatar and voice picker. The script is sent, the job is polled, and the finished clip lands on V1, after which AutoCut runs.
 
-**Slice 7 — Deliver.**
+**Slice 7 — Deliver.** ✅ done.
 - Per-brand OAuth connections, plus caption, hashtags and a cover-frame picker.
 - Schedule or **Publish now**, always behind a confirmation dialog, with a post log.
 

@@ -32,7 +32,10 @@ async function hg<T>(path: string, init: RequestInit = {}): Promise<T> {
   if (!key) throw new Error('HeyGen is not connected. Add your API key (HeyGen → Settings → API).');
   const res = await fetch(base() + path, {
     ...init,
+    signal: init.signal ?? AbortSignal.timeout(60_000),
     headers: { 'X-Api-Key': key, accept: 'application/json', ...(init.body ? { 'content-type': 'application/json' } : {}), ...(init.headers ?? {}) },
+  }).catch((e: Error) => {
+    throw new Error(`Can’t reach HeyGen (${new URL(base()).host}): ${(e as any).cause?.code ?? e.message}. Check your internet connection or firewall.`);
   });
   const text = await res.text();
   let j: any = null;

@@ -1,4 +1,4 @@
-import type { Asset, AssetKind, AutoCutReport, ExportRow, Brand, Hook, Job, Preflight, StudioSetup, Take, TakeMarker, Project, ProviderStatus, Script, Session, Swipe, TimelineRow, UsageSummary, VideoType, VoiceCheckResult } from '@shared/types';
+import type { Connection, ExportListItem, Platform, Post, PostOptions, Asset, AssetKind, AutoCutReport, ExportRow, Brand, Hook, Job, Preflight, StudioSetup, Take, TakeMarker, Project, ProviderStatus, Script, Session, Swipe, TimelineRow, UsageSummary, VideoType, VoiceCheckResult } from '@shared/types';
 
 export interface HgAvatar {
   id: string;
@@ -25,7 +25,7 @@ export interface HgDefaults {
 
 declare global {
   interface Window {
-    ark?: { token: string; platform: string; pathForFile(f: File): string };
+    ark?: { token: string; platform: string; pathForFile(f: File): string; showItemInFolder?(path: string): void };
   }
 }
 
@@ -104,6 +104,25 @@ export const api = {
   sessions: () => req<Session[]>('GET', '/api/sessions'),
   setSessionMode: (id: string, mode: 'film' | 'heygen') => req('PATCH', `/api/sessions/${id}`, { mode }),
 
+  providers: () =>
+    req<{
+      canStore: boolean;
+      providers: { provider: 'google' | 'meta' | 'tiktok'; platforms: Platform[]; credentials: { name: string; source: string }[]; configured: boolean; guide: string[]; redirect: string }[];
+    }>('GET', '/api/connections/providers'),
+  connections: (brand?: string | null) => req<Connection[]>('GET', `/api/connections${brand !== undefined ? `?brand=${brand ?? ''}` : ''}`),
+  startConnect: (provider: string, brand_id: string | null) => req<{ authUrl: string; state: string; redirect: string }>('POST', `/api/connections/${provider}/start`, { brand_id }),
+  connectAttempt: (state: string) => req<{ status: 'waiting' | 'done' | 'error'; accounts: string[]; error: string | null }>('GET', `/api/connections/attempt/${state}`),
+  connectMetaToken: (brand_id: string | null, token: string) => req<{ accounts: string[] }>('POST', '/api/connections/meta/token', { brand_id, token }),
+  tiktokOptions: (id: string) => req<{ privacy: string[]; maxDurationSec: number | null; commentDisabled: boolean; duetDisabled: boolean; stitchDisabled: boolean }>('GET', `/api/connections/${id}/tiktok`),
+  deleteConnection: (id: string) => req('DELETE', `/api/connections/${id}`),
+  exports: () => req<ExportListItem[]>('GET', '/api/exports'),
+  writeCaption: (export_id: string, brand_id: string | null, platforms: Platform[]) =>
+    req<{ caption: string; hashtags: string[]; youtube_title: string }>('POST', '/api/deliver/caption', { export_id, brand_id, platforms }),
+  createPosts: (b: { export_id: string; brand_id: string | null; title: string; caption: string; scheduled_at: string | null; targets: { platform: Platform; connection_id: string | null; options: PostOptions }[] }) =>
+    req<Post[]>('POST', '/api/posts', { ...b, confirm: true }),
+  posts: (brand?: string | null) => req<Post[]>('GET', `/api/posts${brand ? `?brand=${brand}` : ''}`),
+  retryPost: (id: string) => req('POST', `/api/posts/${id}/retry`),
+  cancelPost: (id: string) => req('POST', `/api/posts/${id}/cancel`),
   secrets: () => req<{ canStore: boolean; keys: Record<string, 'env' | 'stored' | 'missing'> }>('GET', '/api/secrets'),
   saveSecret: (name: string, value: string) => req<{ ok: boolean }>('PUT', `/api/secrets/${name}`, { value }),
   deleteSecret: (name: string) => req('DELETE', `/api/secrets/${name}`),

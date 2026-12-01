@@ -1,0 +1,9 @@
+{
+  "type": "object",
+  "properties": {
+    "caption": { "type": "string" },
+    "hashtags": { "type": "array", "items": { "type": "string" } },
+    "youtube_title": { "type": "string" }
+  },
+  "required": ["caption", "hashtags", "youtube_title"]
+}

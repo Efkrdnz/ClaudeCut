@@ -2,7 +2,7 @@
  * Electron main: starts the Fastify backend in-process on a random localhost port with a
  * per-launch token, then opens the UI from that same origin.
  */
-import { app, BrowserWindow, session, shell } from 'electron';
+import { app, BrowserWindow, ipcMain, session, shell } from 'electron';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import dotenv from 'dotenv';
@@ -25,6 +25,13 @@ async function boot() {
   await server.listen({ port: Number(process.env.ARK_ELECTRON_PORT ?? 0), host: '127.0.0.1' });
   const addr = server.server.address();
   const port = typeof addr === 'object' && addr ? addr.port : 0;
+
+  // Only files inside the app's media folder can be revealed.
+  ipcMain.handle('show-item', (_e, p: string) => {
+    const media = path.resolve(path.join(process.env.ARK_DATA_DIR!, 'media'));
+    const abs = path.resolve(String(p));
+    if (abs.startsWith(media + path.sep)) shell.showItemInFolder(abs);
+  });
 
   const win = new BrowserWindow({
     width: 1680,

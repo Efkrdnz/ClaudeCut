@@ -2,7 +2,7 @@
 
 A personal AI video studio. You find a reel, analyze its structure, write your own version in your brand voice, film it (or generate it), let Claude edit it, and publish. See `PLAN.md` for the roadmap and `docs/BUILD_PROMPT.md` for the full spec.
 
-**Status:** Slices 1–6 are done: the shell, three-pane workspace, brands and voice check; the Swipe Analyzer; Scripts with format transfer; the teleprompter and recorder; the timeline editor with AutoCut and export; and HeyGen generation. Hardware checks for your PC are in `docs/WINDOWS_CHECKLIST.md`.
+**Status:** Slices 1–7 are done: the shell, three-pane workspace, brands and voice check; the Swipe Analyzer; Scripts with format transfer; the teleprompter and recorder; the timeline editor with AutoCut and export; HeyGen generation; and publishing. Hardware checks for your PC are in `docs/WINDOWS_CHECKLIST.md`.
 
 ## Setup on Windows
 
@@ -140,6 +140,30 @@ Connect HeyGen in **Add Connection** (or set `HEYGEN_API_KEY` in `.env`). In the
 5. **AutoCut**, the editor and export then work on it as on filmed footage.
 
 **Testing without credits:** run `npx tsx scripts/fake-heygen.ts`, then start the app with `HEYGEN_API_BASE=http://127.0.0.1:5199 HEYGEN_API_KEY=test`.
+
+## Deliver and publish (Slice 7)
+
+**Release → Deliver**
+1. Pick an export, play it, and set the cover frame.
+2. Write the caption, or have Claude draft the caption, hashtags and YouTube title in the brand voice.
+3. Tick destinations: the brand's connected accounts, each with its options (YouTube privacy, Instagram "also in feed", TikTok privacy limited to what TikTok allows, comments/duet/stitch).
+4. **Publish now** or **Schedule**.
+5. A review dialog always lists exactly what goes where before anything is sent, and the server refuses requests that skip it.
+6. The **Post log** shows live progress, links, errors, retry and cancel.
+
+**Connections** (Add Connection, per brand)
+- Each platform uses your own developer app.
+- Sign-in uses the system browser with a loopback redirect (`http://localhost:53682/callback/<provider>`) and PKCE where supported.
+- Credentials and tokens are encrypted with your Windows account (safeStorage, DPAPI).
+
+**Platforms**
+- **YouTube Shorts:** resumable upload, the platform holds scheduled posts (`publishAt`), and a thumbnail is set from the cover frame.
+- **Instagram Reels:** resumable upload, processing wait, `thumb_offset` cover.
+- **Facebook Page Reels:** the platform holds scheduled posts.
+- **TikTok:** Direct Post, chunked upload. Posts are private until TikTok audits your app.
+- **Platforms without a connection:** copy the caption, open the upload page, and log a manual upload.
+
+**Testing without real accounts:** run `npx tsx scripts/fake-platforms.ts`, then start the app with `ARK_PLATFORM_BASE=http://127.0.0.1:5299 ARK_DEV_PLAIN_SECRETS=1`.
 
 ## Tests
 
