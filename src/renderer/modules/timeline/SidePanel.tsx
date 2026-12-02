@@ -6,9 +6,10 @@ import type { Asset, AssetKind } from '@shared/types';
 import { api } from '../../lib/api';
 import { apply, useEdl } from '../../lib/edlStore';
 import { Button, cx } from '../../ui';
+import { PresetsPanel } from './Presets';
 import { AudioSection, ColorSection, CropSection, CurvesSection, HslSection, LutSection, VignetteSection, WheelsSection, SpeedSection, TextSection, TransformSection, TransitionSection } from './ClipProps';
 
-type PanelTab = 'decisions' | 'media' | 'inspector';
+type PanelTab = 'decisions' | 'media' | 'inspector' | 'presets';
 
 export function SidePanel({ sessionId, tab: editorTab }: { sessionId: string | null; tab: 'reel' | 'pip' }) {
   const selection = useEdl((s) => s.selection);
@@ -26,6 +27,7 @@ export function SidePanel({ sessionId, tab: editorTab }: { sessionId: string | n
           [
             ['media', 'Media'],
             ['inspector', 'Inspector'],
+            ['presets', 'Presets'],
             ['decisions', 'AI log'],
           ] as const
         ).map(([id, label]) => (
@@ -38,6 +40,7 @@ export function SidePanel({ sessionId, tab: editorTab }: { sessionId: string | n
         {active === 'decisions' && <Decisions />}
         {active === 'media' && <MediaBin sessionId={sessionId} />}
         {active === 'inspector' && <Inspector />}
+        {active === 'presets' && <PresetsPanel />}
       </div>
     </div>
   );

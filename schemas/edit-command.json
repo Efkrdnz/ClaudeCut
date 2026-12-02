@@ -327,6 +327,15 @@
               "all",
               "selected"
             ]
+          },
+          "design": {
+            "type": "string"
+          },
+          "preset_name": {
+            "type": "string"
+          },
+          "save_as": {
+            "type": "string"
           }
         },
         "required": [

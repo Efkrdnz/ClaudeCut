@@ -5,6 +5,7 @@ import { db } from '../db';
 import { startJob } from '../jobs';
 import { autoCut } from '../autocut';
 import { runCommand, cleanupSources, timelineWords } from '../commands';
+import type { EditPlan } from '../../shared/fxbuild';
 import { exportTimeline } from '../render/export';
 import { mediaUrl } from '../swipe/repo';
 import { edlDuration, emptyEdl, EdlSchema, newId, normaliseEdl } from '../../shared/edl';
@@ -114,10 +115,21 @@ export async function timelineRoutes(app: FastifyInstance) {
 export async function commandRoutes(app: FastifyInstance) {
   app.post<{ Params: { id: string } }>('/api/timelines/:id/command', (req) => {
     const b = z
-      .object({ command: z.string().min(3).max(1000), edl: z.unknown(), playhead: z.number().min(0), selection: z.object({ start: z.number(), end: z.number() }).nullable().default(null), selectedIds: z.array(z.string()).max(500).default([]) })
+      .object({
+        command: z.string().min(3).max(1000),
+        edl: z.unknown(),
+        playhead: z.number().min(0),
+        selection: z.object({ start: z.number(), end: z.number() }).nullable().default(null),
+        selectedIds: z.array(z.string()).max(500).default([]),
+        plan: z.record(z.string(), z.unknown()).optional(), // a saved recipe
+      })
       .parse(req.body);
     const edl = normaliseEdl(b.edl);
-    return { job: startJob('edit-command', (ctx) => runCommand({ command: b.command, edl, playhead: b.playhead, selection: b.selection, selectedIds: b.selectedIds }, ctx)) };
+    return {
+      job: startJob('edit-command', (ctx) =>
+        runCommand({ command: b.command, edl, playhead: b.playhead, selection: b.selection, selectedIds: b.selectedIds, plan: b.plan as unknown as EditPlan | undefined }, ctx),
+      ),
+    };
   });
   // Clean-up without Claude: words + waveform of the main video
   app.post('/api/timelines/cleanup-sources', (req) => {

@@ -105,7 +105,14 @@ const MIGRATIONS: string[] = [
   ALTER TABLE posts ADD COLUMN error TEXT;
   ALTER TABLE posts ADD COLUMN scheduled_at TEXT;
   ALTER TABLE posts ADD COLUMN progress REAL NOT NULL DEFAULT 0;
-  `
+  `,
+  /* 6 — presets: transitions, colour looks, text styles, AI recipes */ `
+  CREATE TABLE presets (
+    id TEXT PRIMARY KEY, kind TEXT NOT NULL, name TEXT NOT NULL, data_json TEXT NOT NULL,
+    source TEXT NOT NULL DEFAULT 'user', created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE INDEX presets_kind ON presets(kind, created_at);
+  `,
 ];
 
 function migrate() {

@@ -79,6 +79,9 @@ Vision is {{VISION}}.
   - Use the `selection` trigger with target "selected" for "this clip"; `playhead` for "here"; `times` for given times.
   - Slow push-in: scale 1 → 1.15 over the clip; slide in from left: x from -1 to 0 over 0.5 s; fade out: opacity to 0.
 - `transition`: transitions between clips on the main video: `transition` (dissolve, dip-black, dip-white, slide-left/right/up/down, push-left/right, wipe-left/right, zoom-in), `duration` (default 0.5 s), `all_cuts: true` for "between all the clips"; otherwise it goes on the cut nearest each moment.
+  - Saved and ready-made transitions: {{TRANS_PRESETS}}. Use one with `preset_name` (its exact name) when the editor names it or it clearly fits.
+  - To **invent** a new transition ("make a transition where the next clip spins in with a red flash", "something glitchy and punchy"), put a vivid description in `design` (what moves, how fast, any flash or blur); it gets designed for you. Leave `transition` empty then.
+  - `save_as`: a short preset name when the editor asks to save / keep it ("save it as 'Slam'"), or when they say they'll reuse it.
 - `crop`: cut the edges off clips. `detect: "bars"` finds the Windows taskbar, window title bar and black bars automatically (use it for "remove the taskbar / window bar / black bars", "make the game fullscreen"); or give `crop` {l, t, r, b} as fractions to cut off. `fill: true` (default) scales the cropped picture up to fill the frame.
 - `adjust`: colour grade on clips: `grade` {exposure (stops −2..2), brightness (−1..1), contrast (−1..1), saturation (−1..1, −1 = black & white), hue (degrees), temperature (−1..1, warm +), tint (−1..1), fade (0..1)}. E.g. warmer: temperature 0.4; punchier: contrast 0.25, saturation 0.3; black & white: saturation −1.
 - `scope` (for `animate`, `crop`, `adjust`): which clips change.

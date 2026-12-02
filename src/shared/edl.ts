@@ -4,7 +4,7 @@
  * only ever referenced, never modified.
  */
 import { z } from 'zod';
-import { ColorAdjustSchema, CurvesSchema, FxSchema, HslSchema, LutRefSchema, VignetteSchema, WheelsSchema } from './fx';
+import { ColorAdjustSchema, CurvesSchema, FxSchema, HslSchema, LutRefSchema, TransDefSchema, VignetteSchema, WheelsSchema } from './fx';
 const SnapEase = z.enum(['linear', 'ease', 'hold']).optional();
 import { keyframes, mapSnaps, pinSnaps, PROPS, propAt, shiftKeyframes, type Prop } from './anim';
 
@@ -102,7 +102,8 @@ export const ClipSchema = z.object({
     .partial()
     .optional(),
   crop: z.object({ l: Num.min(0).max(0.95), t: Num.min(0).max(0.95), r: Num.min(0).max(0.95), b: Num.min(0).max(0.95) }).optional(), // fractions of the source cut off each side
-  transIn: z.object({ type: z.string(), duration: Num.min(0.05).max(5) }).optional(), // transition from the previous clip (transitions.ts)
+  // transition from the previous clip (transitions.ts); type 'custom' carries its own definition (and the preset it came from)
+  transIn: z.object({ type: z.string(), duration: Num.min(0.05).max(5), def: TransDefSchema.optional(), preset: z.string().optional() }).optional(),
   speed: Num.min(0.05).max(16).optional(), // playback speed (2 = twice as fast); duration is timeline time
   fadeIn: Num.min(0).optional(), // seconds
   fadeOut: Num.min(0).optional(),

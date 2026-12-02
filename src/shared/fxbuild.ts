@@ -5,7 +5,7 @@
 import { findOccurrences, type TWord } from './align';
 import { newId, r3, splitAt, type Clip } from './edl';
 export type { Clip };
-import type { Fx, Region } from './fx';
+import type { Fx, Region, TransDef } from './fx';
 import { trackAt, unionBox, type Track } from './track';
 import { keyframes, propAt, type Keyframe, type Prop } from './anim';
 import { clipEnd, type Edl } from './edl';
@@ -57,6 +57,11 @@ export interface EditAction {
   // transition between clips
   transition?: string; // dissolve, dip-black, slide-left, push-left, wipe-left, zoom-in, …
   all_cuts?: boolean; // every cut on the main video instead of the cuts at the moments
+  design?: string; // invent a new transition from this description (the server designs it into `custom`)
+  preset_name?: string; // use a saved (or built-in style) transition by name
+  save_as?: string; // also save the transition as a preset with this name
+  custom?: TransDef; // a custom transition (filled in by the server)
+  preset?: string; // id of the preset it came from
   // which clips (animate / crop / adjust)
   scope?: Scope;
   // crop: fractions to cut off, or detect the bars (taskbar, title bar, black bars) automatically
@@ -360,8 +365,8 @@ export function applyTransitions(e: Edl, plan: EditPlan, moments: number[]): { e
   let clips = e.clips;
   const valid = new Set(TRANS_IDS as readonly string[]);
   for (const a of plan.actions.filter((x) => x.type === 'transition')) {
-    const type = valid.has(a.transition ?? '') ? (a.transition as string) : 'dissolve';
-    if (a.transition && type !== a.transition) warnings.push(`No “${a.transition}” transition; used a dissolve.`);
+    const type = a.custom ? 'custom' : valid.has(a.transition ?? '') ? (a.transition as string) : 'dissolve';
+    if (!a.custom && a.transition && type !== a.transition) warnings.push(`No “${a.transition}” transition; used a dissolve.`);
     const cuts = clips.filter((c) => c.lane === 'V1' && c.src && prevOnLane({ ...e, clips }, c));
     if (!cuts.length) {
       warnings.push('There are no cuts between clips on the main video yet (split it first).');
@@ -369,7 +374,9 @@ export function applyTransitions(e: Edl, plan: EditPlan, moments: number[]): { e
     }
     const pick = a.all_cuts || !moments.length ? cuts : moments.map((t) => cuts.reduce((b, c) => (Math.abs(c.start - t) < Math.abs(b.start - t) ? c : b)));
     for (const c of pick) {
-      clips = clips.map((x) => (x.id === c.id ? { ...x, transIn: { type, duration: Math.max(0.1, Math.min(3, a.duration ?? 0.5)) } } : x));
+      const duration = Math.max(0.1, Math.min(3, a.duration ?? 0.5));
+      const transIn = a.custom ? { type: 'custom', duration, def: a.custom, preset: a.preset } : { type, duration };
+      clips = clips.map((x) => (x.id === c.id ? { ...x, transIn } : x));
       changed.add(c.id);
     }
   }

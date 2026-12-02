@@ -1,0 +1,288 @@
+{
+ "type": "object",
+ "properties": {
+  "name": {
+   "type": "string"
+  },
+  "explanation": {
+   "type": "string"
+  },
+  "duration": {
+   "type": "number"
+  },
+  "ease": {
+   "type": "string",
+   "enum": [
+    "linear",
+    "smooth",
+    "in",
+    "out"
+   ]
+  },
+  "overlap": {
+   "type": "boolean"
+  },
+  "in": {
+   "type": "object",
+   "properties": {
+    "alpha": {
+     "type": "array",
+     "items": {
+      "type": "array",
+      "items": {
+       "type": "number"
+      },
+      "minItems": 2,
+      "maxItems": 2
+     },
+     "minItems": 1,
+     "maxItems": 24
+    },
+    "x": {
+     "type": "array",
+     "items": {
+      "type": "array",
+      "items": {
+       "type": "number"
+      },
+      "minItems": 2,
+      "maxItems": 2
+     },
+     "minItems": 1,
+     "maxItems": 24
+    },
+    "y": {
+     "type": "array",
+     "items": {
+      "type": "array",
+      "items": {
+       "type": "number"
+      },
+      "minItems": 2,
+      "maxItems": 2
+     },
+     "minItems": 1,
+     "maxItems": 24
+    },
+    "scale": {
+     "type": "array",
+     "items": {
+      "type": "array",
+      "items": {
+       "type": "number"
+      },
+      "minItems": 2,
+      "maxItems": 2
+     },
+     "minItems": 1,
+     "maxItems": 24
+    },
+    "rotation": {
+     "type": "array",
+     "items": {
+      "type": "array",
+      "items": {
+       "type": "number"
+      },
+      "minItems": 2,
+      "maxItems": 2
+     },
+     "minItems": 1,
+     "maxItems": 24
+    },
+    "blur": {
+     "type": "array",
+     "items": {
+      "type": "array",
+      "items": {
+       "type": "number"
+      },
+      "minItems": 2,
+      "maxItems": 2
+     },
+     "minItems": 1,
+     "maxItems": 24
+    },
+    "wipe": {
+     "type": "object",
+     "properties": {
+      "dir": {
+       "type": "string",
+       "enum": [
+        "left",
+        "right",
+        "up",
+        "down"
+       ]
+      },
+      "keys": {
+       "type": "array",
+       "items": {
+        "type": "array",
+        "items": {
+         "type": "number"
+        },
+        "minItems": 2,
+        "maxItems": 2
+       },
+       "minItems": 1,
+       "maxItems": 24
+      }
+     },
+     "required": [
+      "dir",
+      "keys"
+     ]
+    }
+   }
+  },
+  "out": {
+   "type": "object",
+   "properties": {
+    "alpha": {
+     "type": "array",
+     "items": {
+      "type": "array",
+      "items": {
+       "type": "number"
+      },
+      "minItems": 2,
+      "maxItems": 2
+     },
+     "minItems": 1,
+     "maxItems": 24
+    },
+    "x": {
+     "type": "array",
+     "items": {
+      "type": "array",
+      "items": {
+       "type": "number"
+      },
+      "minItems": 2,
+      "maxItems": 2
+     },
+     "minItems": 1,
+     "maxItems": 24
+    },
+    "y": {
+     "type": "array",
+     "items": {
+      "type": "array",
+      "items": {
+       "type": "number"
+      },
+      "minItems": 2,
+      "maxItems": 2
+     },
+     "minItems": 1,
+     "maxItems": 24
+    },
+    "scale": {
+     "type": "array",
+     "items": {
+      "type": "array",
+      "items": {
+       "type": "number"
+      },
+      "minItems": 2,
+      "maxItems": 2
+     },
+     "minItems": 1,
+     "maxItems": 24
+    },
+    "rotation": {
+     "type": "array",
+     "items": {
+      "type": "array",
+      "items": {
+       "type": "number"
+      },
+      "minItems": 2,
+      "maxItems": 2
+     },
+     "minItems": 1,
+     "maxItems": 24
+    },
+    "blur": {
+     "type": "array",
+     "items": {
+      "type": "array",
+      "items": {
+       "type": "number"
+      },
+      "minItems": 2,
+      "maxItems": 2
+     },
+     "minItems": 1,
+     "maxItems": 24
+    },
+    "wipe": {
+     "type": "object",
+     "properties": {
+      "dir": {
+       "type": "string",
+       "enum": [
+        "left",
+        "right",
+        "up",
+        "down"
+       ]
+      },
+      "keys": {
+       "type": "array",
+       "items": {
+        "type": "array",
+        "items": {
+         "type": "number"
+        },
+        "minItems": 2,
+        "maxItems": 2
+       },
+       "minItems": 1,
+       "maxItems": 24
+      }
+     },
+     "required": [
+      "dir",
+      "keys"
+     ]
+    }
+   }
+  },
+  "flash": {
+   "type": "object",
+   "properties": {
+    "color": {
+     "type": "string"
+    },
+    "keys": {
+     "type": "array",
+     "items": {
+      "type": "array",
+      "items": {
+       "type": "number"
+      },
+      "minItems": 2,
+      "maxItems": 2
+     },
+     "minItems": 1,
+     "maxItems": 24
+    }
+   },
+   "required": [
+    "color",
+    "keys"
+   ]
+  }
+ },
+ "required": [
+  "name",
+  "explanation",
+  "duration",
+  "ease",
+  "overlap",
+  "in",
+  "out"
+ ]
+}

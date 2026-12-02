@@ -13,7 +13,8 @@ import { animated, curvesAt, hslAt, setSnap, snapAnimated, snapAt, snapsOf, togg
 import { cropOf, isCropped, pictureFit, setSpeed, updateClip, type Clip, type Edl } from '@shared/edl';
 import { startCrop, stopCrop, useCropUi } from '../../lib/fxUi';
 import { mediaSize } from './Preview';
-import { prevOnLane, TRANSITIONS, type TransType } from '@shared/transitions';
+import { prevOnLane, TRANSITIONS } from '@shared/transitions';
+import { LookPresets, TextPresets, TransitionLibrary, TransThumb } from './Presets';
 import { COLOR_INFO, COLOR_KEYS, COLOR_PRESETS, CURVE_CHANNELS, CURVE_PRESETS, curveFn, curvesNeutral, isNeutral, VIGNETTE_DEFAULT, vignetteOn, type ColorAdjust, type ColorKey, type CurveChannel, type Curves, type Vignette } from '@shared/color';
 import { apply, preview, setPlayhead, setPlaying, useEdl } from '../../lib/edlStore';
 import { Button, cx } from '../../ui';
@@ -266,6 +267,7 @@ export function TextSection({ c }: { c: Clip }) {
         className="field w-full resize-y px-2 py-1 text-[13px]"
         aria-label="Text"
       />
+      <TextPresets c={c} />
       {!st ? (
         <button onClick={() => set({}, 'Free text')} className="w-full rounded-[6px] border border-dashed border-gold/60 py-1.5 text-[12px] text-gold hover:bg-gold/10">
           Style this text freely (font, colour, outline, position anywhere)
@@ -398,29 +400,33 @@ export function SpeedSection({ c }: { c: Clip }) {
 export function TransitionSection({ c }: { c: Clip }) {
   const live = useEdl((s) => s.live)!;
   const prev = prevOnLane(live, c);
-  const cur = c.transIn as { type: TransType; duration: number } | undefined;
-  const set = (t: { type: TransType; duration: number } | undefined, label: string) => apply(edit(c.id, (x) => ({ ...x, transIn: t })), label);
+  const cur = c.transIn;
+  type TransIn = NonNullable<Clip['transIn']>;
+  const set = (t: TransIn | undefined, label: string) => apply(edit(c.id, (x) => ({ ...x, transIn: t })), label);
   const dur = cur?.duration ?? 0.5;
-  const allCuts = (t: { type: TransType; duration: number } | undefined) =>
+  const allCuts = (t: TransIn | undefined) =>
     apply((e) => ({ ...e, clips: e.clips.map((x) => (x.lane === c.lane && prevOnLane(e, x) ? { ...x, transIn: t } : x)) }), t ? 'Transition on every cut' : 'Remove all transitions');
+  const label = cur ? (cur.type === 'custom' ? cur.def?.name ?? 'Custom' : TRANSITIONS.find((x) => x.id === cur.type)?.label ?? cur.type) : '';
   return (
-    <Section title={`Transition in${cur ? ` · ${TRANSITIONS.find((x) => x.id === cur.type)?.label ?? cur.type}` : ''}`}>
-      {!prev && <p className="text-[11px] text-ink-3">No clip right before this one on {c.lane}: only the dips work here (fade in from black / white).</p>}
-      <div className="grid grid-cols-3 gap-1">
-        <button onClick={() => set(undefined, 'Remove transition')} className={cx('h-7 rounded-[6px] text-[11px]', !cur ? 'bg-gold font-semibold text-black' : 'bg-raised text-ink-2 hover:text-ink')}>
+    <Section title={`Transition in${cur ? ` · ${label}` : ''}`}>
+      {!prev && <p className="text-[11px] text-ink-3">No clip right before this one on {c.lane}: only the dips and hard-cut styles show here (e.g. fade in from black, camera flash).</p>}
+      <div className="grid grid-cols-4 gap-1">
+        <button onClick={() => set(undefined, 'Remove transition')} className={cx('flex h-[52px] items-center justify-center rounded-[6px] text-[11px]', !cur ? 'bg-gold font-semibold text-black' : 'bg-raised text-ink-2 hover:text-ink')}>
           None
         </button>
         {TRANSITIONS.map((t) => (
           <button
             key={t.id}
             onClick={() => set({ type: t.id, duration: dur }, `Transition: ${t.label}`)}
-            className={cx('h-7 truncate rounded-[6px] px-1 text-[11px]', cur?.type === t.id ? 'bg-gold font-semibold text-black' : 'bg-raised text-ink-2 hover:text-ink')}
-            title={t.label}
+            className={cx('overflow-hidden rounded-[6px] border text-[10px]', cur?.type === t.id ? 'border-gold font-semibold text-gold' : 'border-line text-ink-2 hover:text-ink')}
+            title={`${t.label} (hover to play)`}
           >
-            {t.label}
+            <TransThumb type={t.id} w={56} h={32} play={cur?.type === t.id} />
+            <span className="block truncate px-0.5 py-px">{t.label}</span>
           </button>
         ))}
       </div>
+      <TransitionLibrary c={c} dur={dur} set={set} />
       {cur && (
         <label className="flex items-center gap-2 text-[12px] text-ink-2">
           Length
@@ -428,18 +434,18 @@ export function TransitionSection({ c }: { c: Clip }) {
             type="range"
             min={0.2}
             max={2}
-            step={0.1}
+            step={0.05}
             value={dur}
             onChange={(e) => preview(edit(c.id, (x) => ({ ...x, transIn: { ...cur, duration: Number(e.target.value) } })))}
             onPointerUp={(e) => set({ ...cur, duration: Number((e.target as HTMLInputElement).value) }, 'Transition length')}
             className="flex-1 accent-[var(--color-gold,#d4a72c)]"
             aria-label="Transition length"
           />
-          <span className="w-10 text-right font-mono text-gold">{dur.toFixed(1)} s</span>
+          <span className="w-10 text-right font-mono text-gold">{dur.toFixed(2)} s</span>
         </label>
       )}
       <div className="flex gap-2 text-[11px]">
-        <button disabled={!cur} onClick={() => allCuts(cur as { type: TransType; duration: number })} className="text-ink-3 underline hover:text-ink disabled:opacity-30">
+        <button disabled={!cur} onClick={() => allCuts(cur)} className="text-ink-3 underline hover:text-ink disabled:opacity-30">
           Use on every cut on {c.lane}
         </button>
         <button onClick={() => allCuts(undefined)} className="text-ink-3 underline hover:text-ink">
@@ -594,6 +600,7 @@ export function ColorSection({ ids }: { ids: string[] }) {
           </button>
         ))}
       </div>
+      <LookPresets ids={ids} />
       {clips.length === 1 ? COLOR_KEYS.map((k) => <PropRow key={k} c={first} p={k} />) : COLOR_KEYS.map(row)}
       {clips.length === 1 && <p className="text-[10px] text-ink-3">◆ keyframes colour too: e.g. fade to black & white, or warm up over a shot.</p>}
       {isLayer && <p className="text-[10px] text-ink-3">Colours every picture underneath it for as long as it’s on the timeline. Trim it on X1 to choose when.</p>}

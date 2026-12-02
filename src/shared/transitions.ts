@@ -7,6 +7,7 @@
  * The preview and the export both use `layerWindow` + `transLook` so they show the same thing.
  */
 import { clipEnd, type Clip, type Edl } from './edl';
+import type { Curve, TransDef, TransSide } from './fx';
 
 export const TRANSITIONS = [
   { id: 'dissolve', label: 'Dissolve' },
@@ -25,12 +26,122 @@ export const TRANSITIONS = [
 export type TransType = (typeof TRANSITIONS)[number]['id'];
 export const TRANS_IDS = TRANSITIONS.map((t) => t.id) as [TransType, ...TransType[]];
 export interface Trans {
-  type: TransType;
+  type: TransType | 'custom';
   duration: number;
+  def?: TransDef; // type 'custom'
 }
 
-export const isDip = (t: TransType) => t === 'dip-black' || t === 'dip-white';
-export const dipColor = (t: TransType) => (t === 'dip-white' ? '#ffffff' : '#000000');
+export const isDip = (t: string) => t === 'dip-black' || t === 'dip-white';
+export const dipColor = (t: string) => (t === 'dip-white' ? '#ffffff' : '#000000');
+/** Hard cut underneath (dips, and custom transitions without overlap): neither clip extends past the cut. */
+export const noOverlap = (t: Trans) => isDip(t.type) || (t.type === 'custom' && t.def?.overlap === false);
+/** A custom transition's definition (unknown types play as a dissolve). */
+export const customDef = (t: Pick<Trans, 'type' | 'def'> | null | undefined): TransDef | null => (t?.type === 'custom' && t.def ? t.def : null);
+
+// ── Curves ───────────────────────────────────────────────────────────────────
+export function easeP(p: number, ease: TransDef['ease'] = 'smooth') {
+  const q = Math.max(0, Math.min(1, p));
+  return ease === 'linear' ? q : ease === 'in' ? q * q : ease === 'out' ? 1 - (1 - q) * (1 - q) : q * q * (3 - 2 * q);
+}
+/** Value of a curve at progress p (0..1). */
+export function curveAt(k: Curve, p: number): number {
+  const keys = [...k].sort((a, b) => a[0] - b[0]);
+  if (p <= keys[0][0]) return keys[0][1];
+  for (let i = 1; i < keys.length; i++) {
+    const [p1, v1] = keys[i];
+    if (p <= p1) {
+      const [p0, v0] = keys[i - 1];
+      return p1 > p0 ? v0 + ((v1 - v0) * (p - p0)) / (p1 - p0) : v1;
+    }
+  }
+  return keys[keys.length - 1][1];
+}
+/** The same as an ffmpeg expression of a progress expression `pe` (already eased). */
+export function curveExpr(k: Curve, pe: string): string {
+  const keys = [...k].sort((a, b) => a[0] - b[0]);
+  const n = (v: number) => (v < 0 ? `(${v.toFixed(4)})` : v.toFixed(4));
+  let expr = n(keys[keys.length - 1][1]);
+  for (let i = keys.length - 1; i >= 1; i--) {
+    const [p0, v0] = keys[i - 1];
+    const [p1, v1] = keys[i];
+    const seg = p1 > p0 ? `${n(v0)}+${n(v1 - v0)}*(${pe}-${p0.toFixed(4)})/${(p1 - p0).toFixed(4)}` : n(v1);
+    expr = `if(lte(${pe},${p1.toFixed(4)}),${seg},${expr})`;
+  }
+  return `if(lte(${pe},${keys[0][0].toFixed(4)}),${n(keys[0][1])},${expr})`;
+}
+/** ffmpeg expression of the eased progress for a raw progress expression. */
+export function easeExpr(raw: string, ease: TransDef['ease'] = 'smooth') {
+  const q = `clip(${raw},0,1)`;
+  return ease === 'linear' ? q : ease === 'in' ? `(${q}*${q})` : ease === 'out' ? `(1-(1-${q})*(1-${q}))` : `(${q}*${q}*(3-2*${q}))`;
+}
+
+/** Ready-made custom transitions (also examples for the AI). */
+export const TRANS_STYLES: { id: string; def: TransDef }[] = [
+  {
+    id: 'whip-left',
+    def: {
+      name: 'Whip pan ←',
+      ease: 'smooth',
+      overlap: true,
+      out: { x: [[0, 0], [1, -1]], blur: [[0, 0], [0.35, 1], [1, 1]] },
+      in: { x: [[0, 1], [1, 0]], blur: [[0, 1], [0.65, 1], [1, 0]] },
+    },
+  },
+  {
+    id: 'spin',
+    def: {
+      name: 'Spin in',
+      ease: 'out',
+      overlap: true,
+      out: { scale: [[0, 1], [1, 1.3]], alpha: [[0.4, 1], [1, 0]] },
+      in: { rotation: [[0, -180], [1, 0]], scale: [[0, 0.2], [1, 1]], alpha: [[0, 0], [0.35, 1]] },
+    },
+  },
+  {
+    id: 'zoom-punch',
+    def: {
+      name: 'Zoom punch',
+      ease: 'smooth',
+      overlap: true,
+      out: { scale: [[0, 1], [1, 1.8]], blur: [[0.3, 0], [1, 0.9]], alpha: [[0.45, 1], [0.55, 0]] },
+      in: { scale: [[0, 1.8], [1, 1]], blur: [[0, 0.9], [0.7, 0]], alpha: [[0.45, 0], [0.55, 1]] },
+      flash: { color: '#ffffff', keys: [[0.4, 0], [0.5, 0.7], [0.65, 0]] },
+    },
+  },
+  {
+    id: 'camera-flash',
+    def: {
+      name: 'Camera flash',
+      ease: 'linear',
+      overlap: false,
+      out: {},
+      in: { scale: [[0.5, 1.08], [1, 1]] },
+      flash: { color: '#ffffff', keys: [[0, 0], [0.48, 1], [0.6, 0.85], [1, 0]] },
+    },
+  },
+  {
+    id: 'drop-in',
+    def: {
+      name: 'Drop in (bounce)',
+      ease: 'linear',
+      overlap: true,
+      out: { y: [[0, 0], [1, 0.15]], alpha: [[0.6, 1], [1, 0.6]] },
+      in: { y: [[0, -1], [0.6, 0], [0.75, -0.05], [0.9, 0], [0.96, -0.012], [1, 0]] },
+    },
+  },
+  {
+    id: 'swing',
+    def: { name: 'Swing in', ease: 'out', overlap: true, out: {}, in: { x: [[0, 1], [1, 0]], rotation: [[0, 30], [1, 0]] } },
+  },
+  {
+    id: 'blur-dissolve',
+    def: { name: 'Blur dissolve', ease: 'smooth', overlap: true, out: { blur: [[0, 0], [1, 1]] }, in: { alpha: [[0, 0], [1, 1]], blur: [[0, 1], [1, 0]] } },
+  },
+  {
+    id: 'wipe-down',
+    def: { name: 'Wipe down', ease: 'smooth', overlap: true, out: {}, in: { wipe: { dir: 'down', keys: [[0, 0], [1, 1]] } } },
+  },
+];
 const PICTURE = new Set(['V1', 'V2']);
 const EPS = 0.05;
 
@@ -48,6 +159,7 @@ export function transOf(e: Edl, c: Clip): Trans | null {
   const prev = prevOnLane(e, c);
   const lim = Math.min(c.duration, prev ? prev.duration : c.duration);
   const d = Math.max(0.1, Math.min(c.transIn.duration, lim));
+  if (c.transIn.type === 'custom') return c.transIn.def ? { type: 'custom', duration: d, def: c.transIn.def } : { type: 'dissolve', duration: d };
   return { type: c.transIn.type as TransType, duration: d };
 }
 
@@ -56,8 +168,8 @@ export function layerWindow(e: Edl, c: Clip) {
   const tin = transOf(e, c);
   const nxt = nextOnLane(e, c);
   const tout = nxt ? transOf(e, nxt) : null;
-  const pre = tin && !isDip(tin.type) && prevOnLane(e, c) ? tin.duration / 2 : 0;
-  const post = tout && !isDip(tout.type) ? tout.duration / 2 : 0;
+  const pre = tin && !noOverlap(tin) && prevOnLane(e, c) ? tin.duration / 2 : 0;
+  const post = tout && !noOverlap(tout) ? tout.duration / 2 : 0;
   return { pre, post, tin, tout, from: c.start - pre, to: clipEnd(c) + post };
 }
 
@@ -65,10 +177,38 @@ export function layerWindow(e: Edl, c: Clip) {
 export const transP = (cut: number, d: number, t: number) => Math.max(0, Math.min(1, (t - (cut - d / 2)) / d));
 const smooth = (p: number) => p * p * (3 - 2 * p);
 
+export interface Look {
+  alpha: number;
+  dx: number;
+  dy: number;
+  scale: number;
+  rotation: number; // degrees
+  blur: number; // 0..1
+  wipe: null | { dir: 'left' | 'right' | 'up' | 'down'; frac: number }; // frac of the picture shown
+}
+/** Blur radius for blur 1, as a fraction of the frame width (same in the preview and the export). */
+export const TRANS_BLUR = 0.02;
+
+/** One side of a custom transition at progress p. */
+export function sideLook(def: TransDef, s: TransSide, p: number): Look {
+  const q = easeP(p, def.ease);
+  const at = (k: Curve | undefined, d: number) => (k ? curveAt(k, q) : d);
+  return {
+    alpha: Math.max(0, Math.min(1, at(s.alpha, 1))),
+    dx: at(s.x, 0),
+    dy: at(s.y, 0),
+    scale: Math.max(0.01, at(s.scale, 1)),
+    rotation: at(s.rotation, 0),
+    blur: Math.max(0, Math.min(1, at(s.blur, 0))),
+    wipe: s.wipe ? { dir: s.wipe.dir, frac: Math.max(0, Math.min(1, curveAt(s.wipe.keys, q))) } : null,
+  };
+}
+
 /** What a layer looks like at progress p: as the incoming ('in') or outgoing ('out') side. */
-export function transLook(type: TransType, p: number, side: 'in' | 'out') {
+export function transLook(type: string, p: number, side: 'in' | 'out', def?: TransDef | null): Look {
+  if (type === 'custom' && def) return sideLook(def, side === 'in' ? def.in : def.out, p);
   const e = smooth(p);
-  const r = { alpha: 1, dx: 0, dy: 0, scale: 1, wipe: null as null | { keepFrom: 'left' | 'right'; frac: number } };
+  const r: Look = { alpha: 1, dx: 0, dy: 0, scale: 1, rotation: 0, blur: 0, wipe: null };
   if (side === 'in') {
     if (type === 'dissolve') r.alpha = p;
     else if (type === 'zoom-in') {
@@ -78,8 +218,8 @@ export function transLook(type: TransType, p: number, side: 'in' | 'out') {
     else if (type === 'slide-right' || type === 'push-right') r.dx = -(1 - e);
     else if (type === 'slide-up') r.dy = 1 - e;
     else if (type === 'slide-down') r.dy = -(1 - e);
-    else if (type === 'wipe-left') r.wipe = { keepFrom: 'right', frac: p }; // revealed from the right edge
-    else if (type === 'wipe-right') r.wipe = { keepFrom: 'left', frac: p };
+    else if (type === 'wipe-left') r.wipe = { dir: 'left', frac: p }; // revealed from the right edge
+    else if (type === 'wipe-right') r.wipe = { dir: 'right', frac: p };
   } else {
     if (type === 'push-left') r.dx = -e;
     else if (type === 'push-right') r.dx = e;
@@ -98,10 +238,10 @@ export function laneLayersAt(e: Edl, lane: 'V1' | 'V2', t: number) {
   let slot = 0;
   for (const c of clips) {
     const tin = transOf(e, c);
-    if (tin && !isDip(tin.type) && prevOnLane(e, c)) slot = 1 - slot;
+    if (tin && !noOverlap(tin) && prevOnLane(e, c)) slot = 1 - slot;
     slots.set(c.id, slot);
   }
-  const layers: { c: Clip; slot: number; look: ReturnType<typeof transLook> | null; lookOut: ReturnType<typeof transLook> | null }[] = [];
+  const layers: { c: Clip; slot: number; look: Look | null; lookOut: Look | null }[] = [];
   const dips: { color: string; alpha: number }[] = [];
   for (const c of clips) {
     const w = layerWindow(e, c);
@@ -109,9 +249,18 @@ export function laneLayersAt(e: Edl, lane: 'V1' | 'V2', t: number) {
       const p = transP(c.start, w.tin.duration, t);
       if (p > 0 && p < 1) dips.push({ color: dipColor(w.tin.type), alpha: dipAlpha(p) });
     }
+    const fl = customDef(w.tin)?.flash;
+    if (w.tin && fl) {
+      const p = transP(c.start, w.tin.duration, t);
+      const a = Math.max(0, Math.min(1, curveAt(fl.keys, easeP(p, w.tin.def!.ease))));
+      if (p > 0 && p < 1 && a > 0.001) dips.push({ color: fl.color, alpha: a });
+    }
     if (t < w.from || t >= w.to) continue;
-    const look = w.tin && w.pre ? transLook(w.tin.type, transP(c.start, w.tin.duration, t), 'in') : null;
-    const lookOut = w.tout && w.post ? transLook(w.tout.type, transP(clipEnd(c), w.tout.duration, t), 'out') : null;
+    // custom transitions shape both sides even without overlap (e.g. a zoom settling after a flash cut)
+    const inP = w.tin && (w.pre || customDef(w.tin)) ? transP(c.start, w.tin.duration, t) : null;
+    const outP = w.tout && (w.post || customDef(w.tout)) ? transP(clipEnd(c), w.tout.duration, t) : null;
+    const look = w.tin && inP != null && inP < 1 ? transLook(w.tin.type, inP, 'in', w.tin.def) : null;
+    const lookOut = w.tout && outP != null && outP > 0 ? transLook(w.tout.type, outP, 'out', w.tout.def) : null;
     layers.push({ c, slot: slots.get(c.id) ?? 0, look, lookOut });
   }
   // Coming up within a second: lets the preview get those videos ready (seeked) before they are needed.
@@ -131,16 +280,17 @@ const AUDIO = new Set(['A1', 'A2', 'A3']);
 export function audioTransOf(e: Edl, c: Clip): Trans | null {
   if (!AUDIO.has(c.lane)) return null;
   let t: Trans | null = null;
-  if (c.transIn) t = { type: c.transIn.type as TransType, duration: c.transIn.duration };
+  if (c.transIn) t = { type: c.transIn.type as TransType, duration: c.transIn.duration, def: c.transIn.def };
   else if (c.linkId) {
     const v = e.clips.find((x) => x.linkId === c.linkId && PICTURE.has(x.lane));
     if (v) t = transOf(e, v);
   }
   if (!t) return null;
   const prev = prevOnLane(e, c);
-  if (!prev && !isDip(t.type)) return null;
+  if (!prev && !noOverlap(t)) return null;
   const lim = Math.min(c.duration, prev ? prev.duration : c.duration);
-  return { type: isDip(t.type) ? t.type : 'dissolve', duration: Math.max(0.05, Math.min(t.duration, lim)) };
+  // overlap → crossfade; hard cuts (dips, custom without overlap) → fade out to silence and back in
+  return { type: noOverlap(t) ? 'dip-black' : 'dissolve', duration: Math.max(0.05, Math.min(t.duration, lim)) };
 }
 
 export function audioWindow(e: Edl, c: Clip) {

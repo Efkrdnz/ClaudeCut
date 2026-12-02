@@ -23,6 +23,9 @@ import { probe } from '../media/ffmpeg';
 import { peaks } from '../media/peaks';
 import type { SourceInfo } from '../../shared/cleanup';
 import { packReady, packTrack } from '../vision/pack';
+import { designTransition } from '../ai/transitions';
+import { savePreset } from '../routes/presets';
+import { TRANS_STYLES } from '../../shared/transitions';
 import { audioAnalysis } from '../media/audio';
 import type { AudioAnalysis } from '../../shared/beats';
 import { findEventsCached, snapToSound, visionProvider } from '../vision';
@@ -74,6 +77,8 @@ export interface CommandInput {
   playhead: number;
   selection: { start: number; end: number } | null;
   selectedIds?: string[];
+  /** A saved recipe: run this plan again instead of asking Claude. */
+  plan?: EditPlan;
 }
 
 /** Changes to existing clips (crop / colour) worked out on the server, applied by the app in the same undo step. */
@@ -222,7 +227,8 @@ export async function runCommand(inp: CommandInput, ctx: JobCtx): Promise<Comman
   const vision = visionProvider();
   const tracks = await audioTracks(inp.edl, ctx);
   ctx.step('Looking at where you are', 0.25);
-  const where = await playheadContext(inp, vision);
+  const where = inp.plan ? '' : await playheadContext(inp, vision);
+  const transPresets = (db.prepare("SELECT id, name, data_json FROM presets WHERE kind='transition' ORDER BY created_at DESC LIMIT 40").all() as any[]).map((r) => ({ id: r.id as string, name: r.name as string, data: JSON.parse(r.data_json) }));
   // Transcript as short timestamped lines (kept compact).
   const lines: string[] = [];
   for (let i = 0; i < words.length; i += 8) lines.push(`[${fmt(words[i].start)}] ${words.slice(i, i + 8).map((w) => w.w).join(' ')}`);
@@ -245,10 +251,11 @@ export async function runCommand(inp: CommandInput, ctx: JobCtx): Promise<Comman
     .replace('{{CLIPS}}', await clipsContext(inp))
     .replace('{{WHERE}}', where)
     .replace('{{AUDIO}}', audioSummary(tracks, duration))
+    .replace('{{TRANS_PRESETS}}', [...transPresets.map((p) => `"${p.name}" (saved)`), ...TRANS_STYLES.map((t) => `"${t.def.name}"`)].join(', '))
     .replace('{{VISION}}', visionProvider() ? 'ON: you can use `visual` triggers and `target_object`' : 'OFF (no Gemini key): use markers for visual moments and needs_region for on-screen targets');
 
-  ctx.step('Claude is planning the edit', 0.35);
-  const plan = await claudeJson<EditPlan>({
+  ctx.step(inp.plan ? 'Running the recipe' : 'Claude is planning the edit', 0.35);
+  const plan: EditPlan = inp.plan ? structuredClone(inp.plan) : await claudeJson<EditPlan>({
     task: 'edit-command',
     tier: 'smart',
     timeoutMs: 4 * 60_000,
@@ -265,6 +272,36 @@ export async function runCommand(inp: CommandInput, ctx: JobCtx): Promise<Comman
   });
   plan.notes ??= [];
   plan.actions ??= [];
+  if (inp.plan) plan.notes = [];
+
+  // Transitions: saved / ready-made ones by name, new ones designed by Claude (and saved when asked)
+  for (const a of plan.actions.filter((x) => x.type === 'transition')) {
+    if (a.custom) continue; // a recipe that already carries its transition
+    const want = (a.preset_name ?? '').trim().toLowerCase();
+    if (want) {
+      const p = transPresets.find((x) => x.name.toLowerCase() === want) ?? transPresets.find((x) => x.name.toLowerCase().includes(want) || want.includes(x.name.toLowerCase()));
+      const st = TRANS_STYLES.find((x) => x.def.name.toLowerCase() === want || x.id === want) ?? TRANS_STYLES.find((x) => x.def.name.toLowerCase().includes(want));
+      if (p) {
+        a.custom = p.data.def;
+        a.duration ??= p.data.duration;
+        a.preset = p.id;
+      } else if (st) a.custom = st.def;
+      else if (!a.design) plan.notes.push(`No transition called “${a.preset_name}”; used ${a.transition || 'a dissolve'}.`);
+    }
+    if (!a.custom && a.design?.trim()) {
+      ctx.step('Designing the transition', 0.45);
+      const t = await designTransition(a.design);
+      a.custom = t.def;
+      a.duration ??= t.duration;
+      plan.notes.push(`New transition “${t.def.name}”: ${t.explanation}`);
+    }
+    if (a.custom && a.save_as?.trim() && !a.preset) {
+      a.custom = { ...a.custom, name: a.save_as.trim().slice(0, 40) };
+      const saved = savePreset('transition', a.save_as.trim(), { def: a.custom, duration: a.duration ?? 0.5 }, 'ai');
+      a.preset = saved.id;
+      plan.notes.push(`Saved as “${saved.name}” in your transitions.`);
+    }
+  }
 
   if (plan.operation?.type === 'cleanup') {
     const o = plan.operation;

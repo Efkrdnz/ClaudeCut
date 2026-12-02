@@ -12,7 +12,7 @@ import { LOOKS, type LookPreset } from '@shared/audio';
 import { blinkOn, cameraAt, counterValue, floatAlpha, floatDy, maskIndex, outlineBox, outlineWidth, popScale } from '@shared/fx';
 import { trackAt, unionBox } from '@shared/track';
 import { colorAnimated, colorAt, hslAt, snapAnimated, toneAnimated, toneTableAt, vignetteAt, fadeAt, propAt, textStyleOf, transformAt, type TextStyle } from '@shared/anim';
-import { audioLayersAt, laneLayersAt, transLook } from '@shared/transitions';
+import { audioLayersAt, laneLayersAt, TRANS_BLUR, transLook } from '@shared/transitions';
 import { colorAffine, curvesLut, toneNeutral, isNeutral, svgMatrix, vignetteOn, vignetteRadii, type ColorAdjust, type Curves, type Vignette } from '@shared/color';
 import { bake3d, BAKE_N, HALD_N, parseCube, type CubeLut, type Wheels } from '@shared/lut';
 import { gradeOf, lut3dKey, needs3d, type Grade } from '@shared/grade';
@@ -432,21 +432,27 @@ export function render(out: CanvasRenderingContext2D, e: Edl, t: number, playing
       const tr = transformAt(c, Math.max(0, Math.min(c.duration, t - c.start)));
       const alpha = tr.opacity * (look?.alpha ?? 1) * (lookOut?.alpha ?? 1);
       if (alpha <= 0.001) return g.restore();
-      const wipe = look?.wipe;
-      if (wipe) {
-        g.beginPath();
-        if (wipe.keepFrom === 'right') g.rect(CW * (1 - wipe.frac), 0, CW * wipe.frac, CH);
-        else g.rect(0, 0, CW * wipe.frac, CH);
-        g.clip();
-      }
       const dx = (look?.dx ?? 0) + (lookOut?.dx ?? 0);
       const dy = (look?.dy ?? 0) + (lookOut?.dy ?? 0);
-      const sc = tr.scale * (look?.scale ?? 1);
+      const sc = tr.scale * (look?.scale ?? 1) * (lookOut?.scale ?? 1);
+      const rot = tr.rotation + (look?.rotation ?? 0) + (lookOut?.rotation ?? 0);
+      const blur = Math.max(look?.blur ?? 0, lookOut?.blur ?? 0);
+      if (blur > 0.002) g.filter = `${g.filter === 'none' ? '' : g.filter} blur(${(blur * TRANS_BLUR * CW).toFixed(2)}px)`.trim();
       g.globalAlpha = alpha;
       g.translate(CW / 2 + (tr.x + dx) * CW, CH / 2 + (tr.y + dy) * CH);
-      if (tr.rotation) g.rotate((tr.rotation * Math.PI) / 180);
+      if (rot) g.rotate((rot * Math.PI) / 180);
       if (sc !== 1) g.scale(sc, sc);
       g.translate(-CW / 2, -CH / 2);
+      // Wipes reveal the layer itself (the edge moves with it, like the export)
+      for (const wp of [look?.wipe, lookOut?.wipe]) {
+        if (!wp) continue;
+        g.beginPath();
+        if (wp.dir === 'left') g.rect(CW * (1 - wp.frac), 0, CW * wp.frac, CH);
+        else if (wp.dir === 'right') g.rect(0, 0, CW * wp.frac, CH);
+        else if (wp.dir === 'up') g.rect(0, CH * (1 - wp.frac), CW, CH * wp.frac);
+        else g.rect(0, 0, CW, CH * wp.frac);
+        g.clip();
+      }
     }
     if (IMAGE.test(c.src)) {
       const im = imageFor(c.src);

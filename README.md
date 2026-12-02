@@ -332,6 +332,25 @@ Timelines can now be **9:16, 16:9, 1:1 or 4:5** (16:9 for gameplay). Add any vid
 - New actions: **cut** (razor the music / the picture / everything / the selected clips at every moment) and **marker**.
 - The review card has **every bar / every 2 beats / every beat / every ½ beat** in case the beat feels twice too fast or slow.
 
+## Presets, templates and AI transitions
+
+Everything reusable lives in **Presets** (side panel tab), saved in the app (not in a project):
+- **Transitions.** Under Inspector → Transition in:
+  - The basic transitions now show a little animated preview (hover to play).
+  - **Styles** are ready-made motion transitions: whip pan, spin in, zoom punch, camera flash, drop in (bounce), swing in, blur dissolve, wipe down.
+  - **My transitions** holds the ones you saved.
+- **Create a transition with AI.** Describe it, e.g. *"the next clip slams down from the top with a screen shake and a red flash"*. Claude designs it, puts it on the cut and saves it in My transitions. **Change this one** edits the transition on the cut (*"faster, with a blue flash"*).
+- **From the command bar:**
+  - *"put a transition on every cut where the next clip spins in with a white flash, and save it as Spin flash"* designs it, applies it and saves it.
+  - *"use my Spin flash between all the clips"* reuses a saved one.
+- **How custom transitions work.** Each one is a set of curves over the transition, for each clip (outgoing and incoming): opacity, position, scale, rotation, blur and a moving wipe edge, plus an optional colour flash. They can overlap both clips, or cut hard behind a flash.
+  - The preview and the export use the same maths.
+  - The definition is stored in the clip, so a project still plays the same if you delete the preset.
+  - Blur is a real Gaussian blur, set frame by frame, and only computed during the transition.
+- **Colour looks.** Colour → **Save look** saves the whole grade (adjustments, curves, wheels, HSL, vignette, LUT). One click applies it to the selected clips.
+- **Text styles.** Text → **Save style**: font, colour, outline, background and alignment.
+- **AI recipes.** After any AI command, **Save as recipe**. Recipes appear under the command bar and run the same plan again on the current timeline without asking Claude: beats, on-screen objects and markers are found again in the new footage.
+
 ## Updates
 
 The installed app (**ARK-VIDEO-Setup**) updates itself from this repo's GitHub Releases.

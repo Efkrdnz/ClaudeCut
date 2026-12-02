@@ -1,3 +1,4 @@
+import type { Preset, PresetKind } from '@shared/presets';
 import type { Connection, ExportListItem, Platform, Post, PostOptions, Asset, AssetKind, AutoCutReport, ExportRow, Brand, Hook, Job, Preflight, StudioSetup, Take, TakeMarker, Project, ProviderStatus, Script, Session, Swipe, TimelineRow, UsageSummary, VideoType, VoiceCheckResult } from '@shared/types';
 
 export interface HgAvatar {
@@ -181,8 +182,13 @@ export const api = {
   storage: () =>
     req<{ dataDir: string; total: number; free: number | null; items: { id: string; label: string; detail: string; path: string; bytes: number; cleanable: boolean }[] }>('GET', '/api/storage'),
   cleanStorage: (id: 'cache' | 'vision' | 'uv-cache') => req<{ freed: number }>('POST', '/api/storage/clean', { id }),
-  editCommand: (id: string, b: { command: string; edl: unknown; playhead: number; selection: { start: number; end: number } | null; selectedIds?: string[] }) =>
+  editCommand: (id: string, b: { command: string; edl: unknown; playhead: number; selection: { start: number; end: number } | null; selectedIds?: string[]; plan?: unknown }) =>
     req<{ job: Job }>('POST', `/api/timelines/${id}/command`, b),
+  presets: (kind?: PresetKind) => req<Preset[]>('GET', `/api/presets${kind ? `?kind=${kind}` : ''}`),
+  savePreset: (b: { kind: PresetKind; name: string; data: unknown; source?: 'user' | 'ai' }) => req<Preset>('POST', '/api/presets', b),
+  patchPreset: (id: string, b: { name?: string; data?: unknown }) => req<Preset>('PATCH', `/api/presets/${id}`, b),
+  deletePreset: (id: string) => req('DELETE', `/api/presets/${id}`),
+  aiTransition: (b: { description: string; base?: { def: unknown; duration: number } | null; save?: boolean }) => req<{ job: Job }>('POST', '/api/ai/transition', b),
   cleanupSources: (edl: unknown, words = true) => req<{ job: Job }>('POST', '/api/timelines/cleanup-sources', { edl, words }),
   timelineWords: (edl: unknown) => req<{ words: { w: string; start: number; end: number }[]; source: string }>('POST', '/api/timelines/words', { edl }),
   autocut: (id: string, useClaude = true) => req<{ job: Job }>('POST', `/api/timelines/${id}/autocut`, { useClaude }),

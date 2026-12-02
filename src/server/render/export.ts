@@ -14,7 +14,8 @@ import { correctionToFfmpeg, LOOKS, type LookPreset } from '../../shared/audio';
 import { blinkRanges, outlineBox, outlineWidth, POP_EXPR, type Fx, type Region } from '../../shared/fx';
 import { trackExpr, trackPresence, unionBox, type Track } from '../../shared/track';
 import { animated, baseValue, colorAnimated, colorAt, hasTransform, hslAt, propExpr, snapAnimated, toneAnimated, toneTableAt, vignetteAnimated } from '../../shared/anim';
-import { audioWindow, dipColor, isDip, layerWindow, transOf } from '../../shared/transitions';
+import { audioWindow, curveAt, curveExpr, customDef, dipColor, easeExpr, easeP, isDip, layerWindow, TRANS_BLUR, transOf, type Trans } from '../../shared/transitions';
+import type { Curve, TransSide } from '../../shared/fx';
 import { bake3d, cube3d, HALD_LEVEL, HALD_N, haldBytes, parseCube, type CubeLut } from '../../shared/lut';
 import { gradeOf, needs3d } from '../../shared/grade';
 import { colorAffine, cube1d, cubeFromTable, toneNeutral, VIGNETTE_DEFAULT, isNeutral, mixerPass, mixerPasses, vignetteOn, vignetteRadii, type Affine, type ColorAdjust, type Vignette } from '../../shared/color';
@@ -196,8 +197,11 @@ export function buildRender(e: Edl, opts: { assName: string; fontsDir: string; e
     const p = c.punchIn && c.punchIn > 1 ? c.punchIn : 1;
     const tin = w.pre ? w.tin : null; // overlap transition into this clip
     const tout = w.post ? w.tout : null; // overlap transition out of it (push moves it away)
+    // custom transitions shape the clip even across a hard cut (e.g. settling after a flash)
+    const cIn = customDef(w.tin) ? w.tin : null;
+    const cOut = customDef(w.tout) ? w.tout : null;
     const cropped = isCropped(c);
-    const moved = hasTransform(c) || !!tin || !!tout || cropped;
+    const moved = hasTransform(c) || !!tin || !!tout || !!cIn || !!cOut || cropped;
     const o = w.pre; // chain time 0 = c.start - pre
     const hold = IMAGE.test(c.src!) ? 0 : Math.max(0, w.pre - (c.in ?? 0) / spd(c));
     // Cover the frame. Transformed layers keep their whole picture (scaled down you see all of it, like the preview).
@@ -242,6 +246,44 @@ export function buildRender(e: Edl, opts: { assName: string; fontsDir: string; e
     else if (baseValue(c, 'opacity') < 1) f.push(`colorchannelmixer=aa=${baseValue(c, 'opacity').toFixed(3)}`);
     if (c.fadeIn) f.push(`fade=t=in:st=${f3(o)}:d=${f3(c.fadeIn)}:alpha=1`);
     if (c.fadeOut) f.push(`fade=t=out:st=${f3(o + Math.max(0, c.duration - c.fadeOut))}:d=${f3(c.fadeOut)}:alpha=1`);
+    // Custom transitions: each side's curves over its window (chain time)
+    const sides: { tr: Trans; s: TransSide; a: number }[] = [];
+    if (cIn) sides.push({ tr: cIn, s: cIn.def!.in, a: o - cIn.duration / 2 });
+    if (cOut) sides.push({ tr: cOut, s: cOut.def!.out, a: o + c.duration - cOut.duration / 2 });
+    const cv = (sd: (typeof sides)[number], k: Curve, v: 'T' | 't') => curveExpr(k, easeExpr(`(${v}-${f3(sd.a)})/${f3(sd.tr.duration)}`, sd.tr.def!.ease));
+    const win = (sd: (typeof sides)[number]) => `between(t,${f3(Math.max(0, sd.a))},${f3(sd.a + sd.tr.duration)})`;
+    for (const sd of sides) {
+      const parts: string[] = [];
+      if (sd.s.alpha) parts.push(`clip(${cv(sd, sd.s.alpha, 'T')},0,1)`);
+      if (sd.s.wipe) {
+        const fr = `clip(${cv(sd, sd.s.wipe.keys, 'T')},0,1)`;
+        const d = sd.s.wipe.dir;
+        parts.push(d === 'left' ? `gte(X,W*(1-${fr}))` : d === 'right' ? `lte(X,W*${fr})` : d === 'up' ? `gte(Y,H*(1-${fr}))` : `lte(Y,H*${fr})`);
+      }
+      if (parts.length) f.push(`geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='alpha(X,Y)*${parts.join('*')}':enable='${win(sd)}'`);
+    }
+    const blurSides = sides.filter((sd) => sd.s.blur);
+    if (blurSides.length) {
+      // One Gaussian blur whose strength follows the curve frame by frame (timed commands), only inside the windows
+      const lines: string[] = [];
+      for (const sd of blurSides) {
+        const d = sd.tr.duration;
+        for (let q = 0; q <= Math.ceil(d * 30); q++) {
+          const ct = sd.a + q / 30;
+          if (ct < 0) continue;
+          const b = Math.max(0, Math.min(1, curveAt(sd.s.blur!, easeP(q / 30 / d, sd.tr.def!.ease))));
+          const sg = (b * TRANS_BLUR * W).toFixed(2);
+          // set both directions: changing only `sigma` at run time leaves the vertical pass at its old value
+          lines.push(`${f3(ct)} [enter] gblur@tb${k} sigma ${sg}, [enter] gblur@tb${k} sigmaV ${sg};`);
+        }
+        lines.push(`${f3(sd.a + d + 0.02)} [enter] gblur@tb${k} sigma 0, [enter] gblur@tb${k} sigmaV 0;`);
+      }
+      const name = `tblur_${fileN++}.cmd`;
+      files[name] = lines.sort((x, y) => parseFloat(x) - parseFloat(y)).join('\n') + '\n';
+      f.push(`sendcmd=f=${name}`, `gblur@tb${k}=sigma=0:enable='${blurSides.map(win).join('+')}'`);
+    }
+    const rotC = sides.filter((sd) => sd.s.rotation).map((sd) => `+${cv(sd, sd.s.rotation!, 't')}`).join('');
+    const scaleC = sides.filter((sd) => sd.s.scale).map((sd) => `*max(0.01,${cv(sd, sd.s.scale!, 't')})`).join('');
     if (tin?.type === 'dissolve') f.push(`fade=t=in:st=0:d=${f3(tin.duration)}:alpha=1`);
     if (tin?.type === 'zoom-in') f.push(`fade=t=in:st=0:d=${f3(tin.duration / 1.6)}:alpha=1`);
     if (tin?.type === 'wipe-left' || tin?.type === 'wipe-right') {
@@ -249,10 +291,10 @@ export function buildRender(e: Edl, opts: { assName: string; fontsDir: string; e
       const keep = tin.type === 'wipe-left' ? `gte(X,W*(1-${frac}))` : `lte(X,W*${frac})`;
       f.push(`geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='alpha(X,Y)*${keep}':enable='lt(t,${f3(tin.duration)})'`);
     }
-    if (animated(c, 'rotation') || baseValue(c, 'rotation') !== 0) f.push(`rotate=a='(${propExpr(c, 'rotation', (v) => v, o)})*PI/180':c=0x00000000:ow='hypot(iw,ih)':oh=ow`);
+    if (animated(c, 'rotation') || baseValue(c, 'rotation') !== 0 || rotC) f.push(`rotate=a='(${propExpr(c, 'rotation', (v) => v, o)}${rotC})*PI/180':c=0x00000000:ow='hypot(iw,ih)':oh=ow`);
     const zoomE = tin?.type === 'zoom-in' ? `*(1.25-0.25*${smoothE(`min(1,t/${f3(tin.duration)})`)})` : '';
-    if (animated(c, 'scale') || baseValue(c, 'scale') !== 1 || zoomE) {
-      const sE = `max(0.01,${propExpr(c, 'scale', (v) => v, o)}${zoomE})`;
+    if (animated(c, 'scale') || baseValue(c, 'scale') !== 1 || zoomE || scaleC) {
+      const sE = `max(0.01,${propExpr(c, 'scale', (v) => v, o)}${zoomE}${scaleC})`;
       f.push(`scale=w='max(2,trunc(iw*${sE}/2)*2)':h='max(2,trunc(ih*${sE}/2)*2)':eval=frame`);
     }
     f.push(`setpts=PTS+${f3(c.start - o)}/TB[${label}]`);
@@ -272,6 +314,12 @@ export function buildRender(e: Edl, opts: { assName: string; fontsDir: string; e
       if (tout.type === 'push-left') dx += `-${W}*${ee}`;
       if (tout.type === 'push-right') dx += `+${W}*${ee}`;
     }
+    // custom transitions move the layer too (timeline time)
+    for (const sd of sides) {
+      const pe = (k: Curve) => curveExpr(k, easeExpr(`(t-${f3(c.start - o + sd.a)})/${f3(sd.tr.duration)}`, sd.tr.def!.ease));
+      if (sd.s.x) dx += `+${W}*(${pe(sd.s.x)})`;
+      if (sd.s.y) dy += `+${H}*(${pe(sd.s.y)})`;
+    }
     const xE = propExpr(c, 'x', (v) => v * W, c.start);
     const yE = propExpr(c, 'y', (v) => v * H, c.start);
     return `:x='(W-overlay_w)/2+${xE}${dx}':y='(H-overlay_h)/2+${yE}${dy}':eval=frame`;
@@ -280,6 +328,18 @@ export function buildRender(e: Edl, opts: { assName: string; fontsDir: string; e
   const dips = (clips: Clip[]) => {
     for (const c of clips) {
       const tin = transOf(e, c);
+      const fl = customDef(tin)?.flash;
+      if (tin && fl) {
+        // a custom transition's colour flash: a colour layer with its alpha curve
+        const d = tin.duration;
+        const lbl = `fls${c.id.replace(/[^a-z0-9]/gi, '')}`;
+        const A = curveExpr(fl.keys, easeExpr(`T/${f3(d)}`, tin.def!.ease));
+        graph.push(
+          `color=c=${fl.color.replace('#', '0x')}:s=16x16:r=30:d=${f3(d)},format=rgba,geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='255*clip(${A},0,1)',scale=${W}:${H},setpts=PTS+${f3(Math.max(0, c.start - d / 2))}/TB[${lbl}]`,
+        );
+        graph.push(`[${last}][${lbl}]overlay=eof_action=pass:enable='between(t,${f3(c.start - d / 2)},${f3(c.start + d / 2)})'[${lbl}o]`);
+        last = `${lbl}o`;
+      }
       if (!tin || !isDip(tin.type)) continue;
       const d = tin.duration;
       const lbl = `dip${c.id.replace(/[^a-z0-9]/gi, '')}`;

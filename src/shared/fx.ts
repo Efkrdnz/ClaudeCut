@@ -148,3 +148,30 @@ export function outlineBox(r: Region): Region {
   const y = Math.max(0, r.y - py);
   return { x, y, w: Math.min(1, r.x + r.w + px) - x, h: Math.min(1, r.y + r.h + py) - y };
 }
+
+// ── Custom transitions (made by hand, by the AI, or from a preset) ───────────
+/** [progress 0..1, value] points; straight lines between them, held flat before the first and after the last. */
+export const CurveSchema = z.array(z.tuple([z.number().min(0).max(1), N])).min(1).max(24);
+export type Curve = z.infer<typeof CurveSchema>;
+export const TransSideSchema = z
+  .object({
+    alpha: CurveSchema, // 0..1
+    x: CurveSchema, // offset, fraction of the frame width (1 = a whole frame to the right)
+    y: CurveSchema, // offset, fraction of the frame height (1 = a whole frame down)
+    scale: CurveSchema, // 1 = normal
+    rotation: CurveSchema, // degrees
+    blur: CurveSchema, // 0..1 (1 = strongly blurred)
+    // reveal with a moving edge: dir is where the edge travels; keys = how much is shown (0..1)
+    wipe: z.object({ dir: z.enum(['left', 'right', 'up', 'down']), keys: CurveSchema }),
+  })
+  .partial();
+export type TransSide = z.infer<typeof TransSideSchema>;
+export const TransDefSchema = z.object({
+  name: z.string().max(40),
+  ease: z.enum(['linear', 'smooth', 'in', 'out']).default('smooth'), // applied to the progress before the curves
+  overlap: z.boolean().default(true), // both clips on screen during it (false = hard cut in the middle, e.g. behind a flash)
+  in: TransSideSchema.default({}), // the incoming clip
+  out: TransSideSchema.default({}), // the outgoing clip
+  flash: z.object({ color: z.string(), keys: CurveSchema }).optional(), // a colour over both (alpha curve)
+});
+export type TransDef = z.infer<typeof TransDefSchema>;

@@ -11,6 +11,7 @@ import { setRegion, startDrawing, stopDrawing, useFxUi } from '../../lib/fxUi';
 import { resolveIcons } from '../../lib/icons';
 import { useJob } from '../../lib/useJob';
 import { Button, cx } from '../../ui';
+import { SaveAs, useInvalidatePresets, usePresets } from './Presets';
 
 const SFX = ['bing', 'ding', 'coin', 'pop', 'whoosh', 'hit', 'boom', 'riser'];
 const EXAMPLES = [
@@ -85,6 +86,8 @@ export function CommandBar({ timelineId }: { timelineId: string }) {
   const region = useFxUi((s) => s.region);
   const drawing = useFxUi((s) => s.drawing);
   const running = job?.status === 'running';
+  const recipes = usePresets('recipe');
+  const invalidatePresets = useInvalidatePresets();
 
   useEffect(() => {
     if (cjob?.status === 'done') {
@@ -146,9 +149,11 @@ export function CommandBar({ timelineId }: { timelineId: string }) {
     if (job?.status === 'error') setErr(job.error ?? 'The command failed');
   }, [job?.status]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const send = async () => {
+  const send = async (recipe?: { command: string; plan: EditPlan }) => {
     const e = useEdl.getState();
-    if (!e.live || !text.trim()) return;
+    const command = recipe?.command ?? text.trim();
+    if (!e.live || !command) return;
+    if (recipe) setText(recipe.command);
     setErr(null);
     setProp(null);
     setClean(null);
@@ -160,7 +165,8 @@ export function CommandBar({ timelineId }: { timelineId: string }) {
       e.live.clips.find((c) => c.id === e.selection[0]) ?? ['V2', 'V1'].map((l) => e.live!.clips.find((c) => c.lane === l && e.playhead >= c.start && e.playhead < c.start + c.duration)).find(Boolean);
     try {
       const r = await api.editCommand(timelineId, {
-        command: text.trim(),
+        command,
+        plan: recipe?.plan,
         edl: e.live,
         playhead: e.playhead,
         selection: sel ? { start: sel.start, end: sel.start + sel.duration } : null,
@@ -286,6 +292,21 @@ export function CommandBar({ timelineId }: { timelineId: string }) {
           <Scissors size={14} /> {cjob?.status === 'running' ? `${cjob.step}…` : 'Clean up'}
         </Button>
       </form>
+      {recipes.length > 0 && !prop && !running && (
+        <div className="flex flex-wrap items-center gap-1 text-[11px]" data-testid="recipes">
+          <span className="text-ink-3">Recipes:</span>
+          {recipes.map((r) => (
+            <button
+              key={r.id}
+              onClick={() => send({ command: r.data.command, plan: r.data.plan as unknown as EditPlan })}
+              className="flex h-6 items-center gap-1 rounded-[6px] bg-raised px-2 text-ink-2 hover:text-gold"
+              title={`Runs “${r.data.command}” again on this timeline, no AI planning needed`}
+            >
+              <Sparkles size={10} /> {r.name}
+            </button>
+          ))}
+        </div>
+      )}
       {err && <p className="rounded-[6px] border border-rec/50 bg-rec/10 px-2 py-1 text-[12px] text-rec">{err}</p>}
       {clean && <CleanupCard key={clean.title + Object.keys(clean.sources).join()} {...clean} onClose={() => setClean(null)} />}
 
@@ -395,7 +416,21 @@ export function CommandBar({ timelineId }: { timelineId: string }) {
               ))}
             </div>
           )}
-          <div className="flex justify-end gap-2">
+          <div className="flex items-center justify-end gap-2">
+            {!recipes.some((r) => r.data.command === prop.command) && prop.command && (
+              <span className="mr-auto">
+                <SaveAs
+                  label="Save as recipe"
+                  placeholder="Recipe name"
+                  initial={prop.plan.understood.split(/[.,:]/)[0].slice(0, 40)}
+                  testId="save-recipe"
+                  onSave={async (name) => {
+                    await api.savePreset({ kind: 'recipe', name, data: { command: prop.command, plan: prop.plan } });
+                    invalidatePresets('recipe');
+                  }}
+                />
+              </span>
+            )}
             <Button size="sm" onClick={() => (setProp(null), setRegion(null), stopDrawing())}>
               Cancel
             </Button>
