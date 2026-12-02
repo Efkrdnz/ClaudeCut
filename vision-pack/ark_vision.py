@@ -250,7 +250,10 @@ def track_opencv(frames, keys, want_masks):
     key_at = {}
     for k in keys.keys:
         key_at.setdefault(keys.frame_of(k["t"]), k)
+    import cv2
+
     trackers = [None] * n
+    good = {}  # obj j -> (last good shape inside its box, box)
     kind = "csrt"
     out_boxes, out_masks = [], []
     for i, f in enumerate(frames):
@@ -289,9 +292,23 @@ def track_opencv(frames, keys, want_masks):
         out_boxes.append(cur)
         if want_masks:
             m = np.zeros((H, W), np.uint8)
-            for r in cur:
-                if r is not None:
-                    m = np.maximum(m, grabcut_mask(f, r))
+            for j, r in enumerate(cur):
+                if r is None:
+                    continue
+                g = grabcut_mask(f, r)
+                x, y, w, h = r
+                area = float(np.count_nonzero(g[max(0, y) : y + h, max(0, x) : x + w])) / max(1, w * h)
+                if area >= 0.15 and area < 0.98:
+                    good[j] = (g[max(0, y) : y + h, max(0, x) : x + w].copy(), r)
+                elif good.get(j) is not None:
+                    # the cut-out failed here (dark on dark, motion blur): reuse the last good shape, moved and sized to the box
+                    shape, _ = good[j]
+                    g = np.zeros((H, W), np.uint8)
+                    x0, y0 = max(0, x), max(0, y)
+                    x1, y1 = min(W, x + w), min(H, y + h)
+                    if x1 > x0 and y1 > y0:
+                        g[y0:y1, x0:x1] = cv2.resize(shape, (w, h), interpolation=cv2.INTER_NEAREST)[y0 - y : y1 - y, x0 - x : x1 - x]
+                m = np.maximum(m, g)
             out_masks.append(m)
     return out_boxes, out_masks, kind + "+grabcut"
 
