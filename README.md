@@ -332,6 +332,25 @@ Timelines can now be **9:16, 16:9, 1:1 or 4:5** (16:9 for gameplay). Add any vid
 - New actions: **cut** (razor the music / the picture / everything / the selected clips at every moment) and **marker**.
 - The review card has **every bar / every 2 beats / every beat / every ½ beat** in case the beat feels twice too fast or slow.
 
+## Speed: ramps and smooth slow motion
+
+Inspector → **Speed** has two modes.
+- **Normal:** a steady speed from 0.1× to 16×.
+- **Curve (ramp):** the speed follows a curve, CapCut-style.
+  - Presets: slow → speed up, fast → slow down, hero moment, montage, bullet time, flash in, flash out, jump cut.
+  - Or edit the curve itself: drag the points, double-click to add or remove one. Speeds range from 0.1× to 10×, on a log scale.
+  - The same footage plays, so the clip gets longer or shorter. Its linked sound gets the same curve and keeps its pitch, and the clips after it move along.
+- **How exports follow the curve:** the export maps every frame to its exact place on the curve (an exact inverse of the ramp). Sound is cut into 0.2 s chunks, each played at its own speed with pitch kept. Splitting or trimming a ramped clip keeps the footage continuous.
+- **Smooth slow-mo (optical flow)** is for clips that go below 1×.
+  - Without it, slow parts repeat frames, which is choppy on 30/60 fps footage.
+  - **Make smooth** invents the in-between frames from the motion, like Twixtor (ffmpeg minterpolate, motion-compensated). It renders a proxy of just that part at the frame rate the slowest speed needs (0.25× → 120 fps), once. The preview and the export both use it. It's skipped when the footage already has enough real frames (e.g. 120 fps at 0.25×).
+  - Rendering takes a while on the CPU: roughly real time × 10–40 at 1080p, depending on the computer.
+- **AI:**
+  - *"slow motion and gradually speed up"* puts a curve on the selected clip (or the one under the playhead).
+  - *"bullet time on the kill"* or *"slow-mo when he gets the hit, then ramp back up"* cuts out the stretch around each moment and ramps it.
+  - Say *smooth*, *buttery* or *twixtor* to get optical-flow slow motion.
+  - *"speed up the boring part 4×"* also works.
+
 ## Presets, templates and AI transitions
 
 Everything reusable lives in **Presets** (side panel tab), saved in the app (not in a project):

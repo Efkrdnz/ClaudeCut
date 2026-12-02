@@ -114,7 +114,7 @@ async function clipsContext(inp: CommandInput): Promise<string> {
       c.tf?.scale && c.tf.scale !== 1 ? `scale ${c.tf.scale}` : '',
       c.kf?.scale?.length ? 'zoom keyframes' : '',
       c.color ? 'colour graded' : '',
-      c.speed && c.speed !== 1 ? `${c.speed}×` : '',
+      c.ramp?.length ? 'speed curve' : c.speed && c.speed !== 1 ? `${c.speed}×` : '',
       inp.selectedIds?.includes(c.id) ? 'SELECTED' : '',
       inp.playhead >= c.start && inp.playhead < clipEnd(c) ? 'under the playhead' : '',
     ].filter(Boolean);

@@ -3,7 +3,7 @@
  * the moments you approved become clips (one group, one undo step).
  */
 import { findOccurrences, type TWord } from './align';
-import { newId, r3, splitAt, type Clip } from './edl';
+import { newId, r3, RAMP_PRESETS, setRamp, setSpeed, splitAt, type Clip, type Ramp } from './edl';
 export type { Clip };
 import type { Fx, Region, TransDef } from './fx';
 import { trackAt, unionBox, type Track } from './track';
@@ -12,7 +12,7 @@ import { clipEnd, type Edl } from './edl';
 import { prevOnLane, TRANS_IDS } from './transitions';
 
 export type TriggerKind = 'phrase' | 'visual' | 'visible' | 'audio' | 'markers' | 'times' | 'playhead' | 'selection' | 'every';
-export type ActionType = 'sticker' | 'text' | 'counter' | 'sfx' | 'flash' | 'highlight' | 'zoom' | 'shake' | 'animate' | 'transition' | 'crop' | 'adjust' | 'cut' | 'marker';
+export type ActionType = 'sticker' | 'text' | 'counter' | 'sfx' | 'flash' | 'highlight' | 'zoom' | 'shake' | 'animate' | 'transition' | 'crop' | 'adjust' | 'cut' | 'marker' | 'speed';
 /** Which clips an action changes: the clip at each moment (default), every picture clip, the selected ones, or every clip cut from the same video. */
 export type Scope = 'at_moments' | 'all' | 'selected' | 'same_source';
 
@@ -43,6 +43,11 @@ export interface EditAction {
   count?: number;
   opacity?: number;
   style?: 'outline' | 'fill'; // highlight: an outline around the object (default) or a see-through tint over it
+  // speed: steady `speed`, or a curve (`ramp` points over 0..1 of the stretch, or a `ramp_preset` id); smooth = optical flow
+  speed?: number;
+  ramp?: [number, number][];
+  ramp_preset?: string;
+  smooth?: boolean;
   // cut: split clips at every moment ("cut the music on every beat")
   cut_target?: 'music' | 'picture' | 'all' | 'selected';
   // zoom / shake
@@ -155,7 +160,7 @@ export function resolveTrigger(trig: EditPlan['trigger'], ctx: TriggerContext): 
   }
 }
 
-const DEFAULT_DUR: Record<ActionType, number> = { sticker: 1.2, text: 1.5, counter: 0, sfx: 0, flash: 0.8, highlight: 1.5, zoom: 0.8, shake: 0.5, animate: 1, transition: 0.5, crop: 0, adjust: 0, cut: 0, marker: 0 };
+const DEFAULT_DUR: Record<ActionType, number> = { sticker: 1.2, text: 1.5, counter: 0, sfx: 0, flash: 0.8, highlight: 1.5, zoom: 0.8, shake: 0.5, animate: 1, transition: 0.5, crop: 0, adjust: 0, cut: 0, marker: 0, speed: 0 };
 const SFX_LEN: Record<string, number> = { whoosh: 0.6, pop: 0.09, hit: 0.5, riser: 1.2, bing: 0.6, ding: 0.9, coin: 0.43, boom: 0.9 };
 
 export interface BuildContext {
@@ -433,4 +438,62 @@ export function applyMarkers(e: Edl, plan: EditPlan, moments: Moment[]): Edl {
     .map((m) => ({ t: r3(Math.max(0, m.t + (a.offset ?? 0))), label: a.label ?? m.label.split(' ·')[0].slice(0, 30) }))
     .filter((m) => !have.has(m.t.toFixed(2)));
   return { ...e, markers: [...e.markers, ...add].sort((x, y) => x.t - y.t) };
+}
+
+/**
+ * `speed` actions: slow motion, speed-ups and ramps. With a scope, whole clips change; at moments, the stretch
+ * [moment + offset, + duration] of the picture there is cut out (with its linked sound) and changed, or the whole
+ * clip under the moment when no duration is given. Returns the changed clips and the ones that want smooth slow-mo.
+ */
+export function applySpeed(e: Edl, plan: EditPlan, moments: number[], selectedIds: string[]): { edl: Edl; changed: string[]; smooth: string[]; warnings: string[] } {
+  const warnings: string[] = [];
+  const changed = new Set<string>();
+  const smooth = new Set<string>();
+  let edl = e;
+  for (const a of plan.actions.filter((x) => x.type === 'speed')) {
+    const shape: Ramp | null = a.ramp?.length ? (a.ramp as Ramp) : a.ramp_preset ? (RAMP_PRESETS.find((p) => p.id === a.ramp_preset)?.shape ?? null) : null;
+    if (!shape && !a.speed) {
+      warnings.push('Speed: no speed or curve given.');
+      continue;
+    }
+    const change = (x: Edl, id: string) => (shape ? setRamp(x, id, shape) : setSpeed(x, id, a.speed!));
+    const pics = (x: Edl) => x.clips.filter((c) => (c.lane === 'V1' || c.lane === 'V2') && c.src);
+    const scope = a.scope && a.scope !== 'at_moments' ? a.scope : null;
+    if (scope || !moments.length) {
+      const anchor = pics(edl).find((c) => selectedIds.includes(c.id)) ?? pics(edl).find((c) => c.lane === 'V1' && moments[0] != null && moments[0] >= c.start && moments[0] < clipEnd(c)) ?? null;
+      const targets = scopeTargets(edl, scope ?? 'selected', selectedIds, anchor);
+      // from the last one back, so ripples don't move the ones still to do
+      for (const c of [...targets].sort((x, y) => y.start - x.start)) {
+        edl = change(edl, c.id);
+        changed.add(c.id);
+        if (a.smooth) smooth.add(c.id);
+      }
+      if (!targets.length) warnings.push('Speed: no clip to change (select one, or put the playhead on it).');
+      continue;
+    }
+    for (const t of [...moments].sort((x, y) => y - x)) {
+      const c = ['V2', 'V1'].map((l) => edl.clips.find((x) => x.lane === l && x.src && t >= x.start - 1e-3 && t < clipEnd(x))).find(Boolean);
+      if (!c) {
+        warnings.push(`Speed: no video at ${t.toFixed(1)} s.`);
+        continue;
+      }
+      let id = c.id;
+      if (a.duration) {
+        const from = Math.max(c.start, t + (a.offset ?? -0.5));
+        const to = Math.min(clipEnd(c), from + a.duration);
+        const linked = new Set(edl.clips.filter((x) => x.id === c.id || (c.linkId && x.linkId === c.linkId)).map((x) => x.id));
+        const before = new Set(edl.clips.map((x) => x.id));
+        edl = splitAt(edl, to, (x) => linked.has(x.id));
+        edl = splitAt(edl, from, (x) => linked.has(x.id));
+        // the middle piece: the picture clip that now starts at `from`
+        const mid = edl.clips.find((x) => x.lane === c.lane && Math.abs(x.start - from) < 1e-3 && (x.id === c.id || !before.has(x.id)));
+        if (!mid) continue;
+        id = mid.id;
+      }
+      edl = change(edl, id);
+      changed.add(id);
+      if (a.smooth) smooth.add(id);
+    }
+  }
+  return { edl, changed: [...changed], smooth: [...smooth], warnings };
 }

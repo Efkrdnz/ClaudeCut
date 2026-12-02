@@ -3,7 +3,8 @@ import { Bot, Crosshair, RotateCcw, Scissors, Sparkles, Wand2, X } from 'lucide-
 import { DEFAULT_CLEANUP, type CleanupOptions, type SourceInfo } from '@shared/cleanup';
 import { CleanupCard } from './CleanupCard';
 import { addClips, edlDuration, newId, type Clip } from '@shared/edl';
-import { applyAnimations, applyCuts, applyMarkers, applyTransitions, buildFxClips, resolveTrigger, type EditPlan, type Moment } from '@shared/fxbuild';
+import { applyAnimations, applyCuts, applyMarkers, applySpeed, applyTransitions, buildFxClips, resolveTrigger, type EditPlan, type Moment } from '@shared/fxbuild';
+import { makeSmooth } from '../../lib/flow';
 import type { Job } from '@shared/types';
 import { api } from '../../lib/api';
 import { apply, flushSave, setPlayhead, setPlaying, useEdl } from '../../lib/edlStore';
@@ -62,7 +63,16 @@ const refindable = (plan: EditPlan) => ['phrase', 'markers', 'times', 'playhead'
 
 /** Actions that don't need moments: crop / colour, scoped animation, transitions on every cut. */
 const needsMoments = (plan: EditPlan) =>
-  plan.actions.some((a) => !(a.type === 'crop' || a.type === 'adjust' || (a.type === 'animate' && a.scope && a.scope !== 'at_moments') || (a.type === 'transition' && a.all_cuts)));
+  plan.actions.some(
+    (a) =>
+      !(
+        a.type === 'crop' ||
+        a.type === 'adjust' ||
+        ((a.type === 'animate' || a.type === 'speed') && a.scope && a.scope !== 'at_moments') ||
+        (a.type === 'speed' && ['playhead', 'selection'].includes(plan.trigger.kind)) ||
+        (a.type === 'transition' && a.all_cuts)
+      ),
+  );
 
 interface CleanupProp {
   title: string;
@@ -79,6 +89,7 @@ export function CommandBar({ timelineId }: { timelineId: string }) {
   const [prop, setProp] = useState<Proposal | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [info, setInfo] = useState<string | null>(null);
   const [clean, setClean] = useState<CleanupProp | null>(null);
   const [cleanJob, setCleanJob] = useState<Job | null>(null);
   const job = useJob(started, [['usage']]);
@@ -220,7 +231,13 @@ export function CommandBar({ timelineId }: { timelineId: string }) {
         const a1 = applyAnimations(addClips(patched(x), built.clips), prop.plan, ts, sel);
         const t1 = applyTransitions(a1.edl, prop.plan, ts);
         const c1 = applyCuts(t1.edl, prop.plan, ts, selIds);
-        return { edl: applyMarkers(c1.edl, prop.plan, chosen), changed: [...a1.changed, ...t1.changed, ...c1.changed], warnings: [...a1.warnings, ...t1.warnings, ...c1.warnings] };
+        const s1 = applySpeed(c1.edl, prop.plan, ts, selIds);
+        return {
+          edl: applyMarkers(s1.edl, prop.plan, chosen),
+          changed: [...a1.changed, ...t1.changed, ...c1.changed, ...s1.changed],
+          smooth: s1.smooth,
+          warnings: [...a1.warnings, ...t1.warnings, ...c1.warnings, ...s1.warnings],
+        };
       };
       const anim = step(e);
       anim.changed.push(...prop.patches.map((p) => p.id));
@@ -247,6 +264,15 @@ export function CommandBar({ timelineId }: { timelineId: string }) {
       setText('');
       setRegion(null);
       stopDrawing();
+      // smooth slow-mo: render the optical-flow frames for the slowed clips (in the background)
+      if (anim.smooth.length) {
+        setInfo(`Rendering smooth slow-mo for ${anim.smooth.length} clip${anim.smooth.length === 1 ? '' : 's'} (optical flow)…`);
+        (async () => {
+          const notes: string[] = [];
+          for (const id of anim.smooth) notes.push(await makeSmooth(id).catch((x) => (x as Error).message));
+          setInfo(notes.join(' '));
+        })();
+      }
     } catch (x) {
       setErr((x as Error).message);
     } finally {
@@ -308,6 +334,14 @@ export function CommandBar({ timelineId }: { timelineId: string }) {
         </div>
       )}
       {err && <p className="rounded-[6px] border border-rec/50 bg-rec/10 px-2 py-1 text-[12px] text-rec">{err}</p>}
+      {info && (
+        <p className="flex items-center gap-2 rounded-[6px] bg-payoff/10 px-2 py-1 text-[12px] text-payoff" data-testid="command-info">
+          <span className="flex-1">{info}</span>
+          <button onClick={() => setInfo(null)} className="text-ink-3 hover:text-ink">
+            <X size={12} />
+          </button>
+        </p>
+      )}
       {clean && <CleanupCard key={clean.title + Object.keys(clean.sources).join()} {...clean} onClose={() => setClean(null)} />}
 
       {prop && (

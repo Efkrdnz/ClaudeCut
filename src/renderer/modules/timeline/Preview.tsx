@@ -6,7 +6,7 @@
  */
 import { useEffect, useRef, useState } from 'react';
 import { setRegion, stopDrawing, stopCrop, useCropUi, useFxUi } from '../../lib/fxUi';
-import { clipEnd, cropOf, edlDuration, pictureFit, spd, srcAt, type Clip, type Edl } from '@shared/edl';
+import { clipEnd, cropOf, edlDuration, flowClip, pictureFit, spdAt, srcAt, type Clip, type Edl } from '@shared/edl';
 import { captionStyle, clipWords, GRAPHIC, TITLE } from '@shared/captions';
 import { LOOKS, type LookPreset } from '@shared/audio';
 import { blinkOn, cameraAt, counterValue, floatAlpha, floatDy, maskIndex, outlineBox, outlineWidth, popScale } from '@shared/fx';
@@ -84,7 +84,8 @@ export function mediaSize(src: string): { w: number; h: number } {
 /** Keep a media element at the right source time for a clip. */
 function sync(el: HTMLMediaElement, c: Clip, t: number, playing: boolean) {
   const want = srcAt(c, t);
-  const rate = spd(c);
+  // speed ramps: the playback rate follows the curve frame by frame
+  const rate = spdAt(c, Math.max(0, Math.min(c.duration, t - c.start)));
   if (Math.abs(el.playbackRate - rate) > 1e-3) el.playbackRate = Math.max(0.0625, Math.min(16, rate));
   const tol = playing ? 0.25 * Math.max(1, rate) : 0.04;
   if (Math.abs(el.currentTime - want) > tol && el.readyState >= 1) el.currentTime = Math.max(0, want);
@@ -499,9 +500,11 @@ export function render(out: CanvasRenderingContext2D, e: Edl, t: number, playing
   const drawLane = (lane: 'V1' | 'V2') => {
     if (hidden.has(lane)) return;
     const { layers, dips, upcoming } = laneLayersAt(e, lane, t);
-    for (const l of layers) if (l.c.src) drawMedia(l.c, undefined, l.look, l.lookOut, l.slot);
-    for (const u of upcoming) {
-      if (!u.c.src || IMAGE.test(u.c.src) || layers.some((l) => l.slot === u.slot && l.c.src === u.c.src)) continue;
+    // smooth slow-mo: the optical-flow proxy (same timing, more frames) instead of the source
+    for (const l of layers) if (l.c.src) drawMedia(flowClip(l.c), undefined, l.look, l.lookOut, l.slot);
+    for (const u0 of upcoming) {
+      const u = { ...u0, c: flowClip(u0.c) };
+      if (!u.c.src || IMAGE.test(u.c.src) || layers.some((l) => l.slot === u.slot && flowClip(l.c).src === u.c.src)) continue;
       const v = videoFor(u.c.src, u.slot);
       usedVideos.add(u.slot ? `${u.c.src}#${u.slot}` : u.c.src);
       const want = srcAt(u.c, u.from);

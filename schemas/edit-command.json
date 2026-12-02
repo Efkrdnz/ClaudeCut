@@ -117,7 +117,8 @@
               "crop",
               "adjust",
               "cut",
-              "marker"
+              "marker",
+              "speed"
             ]
           },
           "offset": {
@@ -336,6 +337,36 @@
           },
           "save_as": {
             "type": "string"
+          },
+          "speed": {
+            "type": "number"
+          },
+          "ramp": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "number"
+              },
+              "minItems": 2,
+              "maxItems": 2
+            }
+          },
+          "ramp_preset": {
+            "type": "string",
+            "enum": [
+              "slow-up",
+              "fast-down",
+              "hero",
+              "montage",
+              "bullet",
+              "flash-in",
+              "flash-out",
+              "jump"
+            ]
+          },
+          "smooth": {
+            "type": "boolean"
           }
         },
         "required": [

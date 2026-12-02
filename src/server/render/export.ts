@@ -9,7 +9,7 @@ import { mediaPath } from '../media/paths';
 import { mediaUrl } from '../swipe/repo';
 import type { JobCtx } from '../jobs';
 import { buildAss, buildSrt } from '../../shared/captions';
-import { clipEnd, cropOf, edlDuration, isCropped, normaliseEdl, pictureFit, spd, type Clip, type Edl } from '../../shared/edl';
+import { clipEnd, cropOf, edlDuration, flowClip, isCropped, normaliseEdl, pictureFit, rampInverseExpr, spd, spdAt, srcAt, type Clip, type Edl } from '../../shared/edl';
 import { correctionToFfmpeg, LOOKS, type LookPreset } from '../../shared/audio';
 import { blinkRanges, outlineBox, outlineWidth, POP_EXPR, type Fx, type Region } from '../../shared/fx';
 import { trackExpr, trackPresence, unionBox, type Track } from '../../shared/track';
@@ -60,10 +60,19 @@ export function buildRender(e: Edl, opts: { assName: string; fontsDir: string; e
     if (kind === 'v' && IMAGE.test(file)) inputs.push('-loop', '1', '-framerate', '30', '-t', f3(c.duration + pre + post), '-i', file);
     else {
       // Transitions need a little source before the in point / after the out point (held frames where there is none).
-      const from = Math.max(0, (c.in ?? 0) - pre * spd(c));
-      inputs.push('-ss', f3(from), '-t', f3((c.duration + post) * spd(c) + ((c.in ?? 0) - from)), '-i', file);
+      const from = srcFrom(c, pre);
+      inputs.push('-ss', f3(from), '-t', f3(srcAt(c, clipEnd(c) + post) - from), '-i', file);
     }
     return n++;
+  };
+
+  /** Where a clip's input starts in its source (a little before the in point for transitions, never before 0). */
+  const srcFrom = (c: Clip, pre: number) => Math.max(0, srcAt(c, c.start - pre));
+  /** Input time (seconds since the input's first frame) → chain time (0 = c.start - pre), following speed / ramp. */
+  const retime = (c: Clip, pre: number, inT: string) => {
+    const off = srcFrom(c, pre) - (c.in ?? 0); // source seconds from the in point at the input's first frame
+    const x = `(${inT}+${off.toFixed(6)})`;
+    return c.ramp?.length ? `(${rampInverseExpr(c.ramp, x)}+${pre.toFixed(6)})` : `(${x}/${(c.speed ?? 1).toFixed(6)}+${pre.toFixed(6)})`;
   };
 
   graph.push(`color=c=black:s=${W}x${H}:r=30:d=${f3(D)},format=yuv420p[base]`);
@@ -203,9 +212,16 @@ export function buildRender(e: Edl, opts: { assName: string; fontsDir: string; e
     const cropped = isCropped(c);
     const moved = hasTransform(c) || !!tin || !!tout || !!cIn || !!cOut || cropped;
     const o = w.pre; // chain time 0 = c.start - pre
-    const hold = IMAGE.test(c.src!) ? 0 : Math.max(0, w.pre - (c.in ?? 0) / spd(c));
+    // Source runs out before the in point (transition pre-roll at the very start): hold the first frame.
+    const hold = IMAGE.test(c.src!) ? 0 : Math.max(0, w.pre - (c.in ?? 0) / spdAt(c, 0));
     // Cover the frame. Transformed layers keep their whole picture (scaled down you see all of it, like the preview).
-    const f = [`[${k}:v]setpts=${spd(c) === 1 ? 'PTS-STARTPTS' : `(PTS-STARTPTS)/${spd(c)}`}`, 'fps=30'];
+    // Timing: input time → timeline (speed or ramp), so slow parts repeat frames and fast parts drop them.
+    const plain = !c.ramp?.length && (c.speed ?? 1) === 1;
+    const f = [
+      // (minus the held part: tpad below adds it back in front)
+      `[${k}:v]setpts=${IMAGE.test(c.src!) || plain ? 'PTS-STARTPTS' : `'(${retime(c, w.pre, '(T-STARTT)')}-${f3(hold)})/TB'`}`,
+      'fps=30',
+    ];
     if (!IMAGE.test(c.src!) && (hold > 0 || w.post > 0)) f.push(`tpad=start_mode=clone:start_duration=${f3(hold)}:stop_mode=clone:stop_duration=${f3(w.post)}`);
     if (cropped) {
       const cp = cropOf(c);
@@ -395,7 +411,8 @@ export function buildRender(e: Edl, opts: { assName: string; fontsDir: string; e
 
   const v1 = e.clips.filter((c) => c.lane === 'V1' && c.src && !hidden.has('V1')).sort((a, b) => a.start - b.start);
   const pipJobs: { label: string; c: Clip }[] = [];
-  for (const c of v1) {
+  for (const c0 of v1) {
+    const c = flowClip(c0); // smooth slow-mo proxy when there is one
     const k = addInput(c, 'v', layerWindow(e, c));
     const lbl = `v${k}`;
     const pos = videoChain(c, k, pip ? `${lbl}pre` : lbl);
@@ -407,7 +424,8 @@ export function buildRender(e: Edl, opts: { assName: string; fontsDir: string; e
     last = `o${k}`;
   }
   dips(v1);
-  for (const c of v2) {
+  for (const c0 of v2) {
+    const c = flowClip(c0);
     const k = addInput(c, 'v', layerWindow(e, c));
     const pos = videoChain(c, k, `v${k}`);
     graph.push(`[${last}][v${k}]overlay=eof_action=pass${pos}:enable='${enableOf(c)}'[o${k}]`);
@@ -573,9 +591,27 @@ export function buildRender(e: Edl, opts: { assName: string; fontsDir: string; e
       const w = audioWindow(e, c);
       const k = addInput(c, 'a', w);
       // Chain time 0 = where the input actually starts (crossfades read a little before the in point when there is source).
-      const pa = Math.min(w.pre, (c.in ?? 0) / spd(c));
+      const pa = Math.min(w.pre, (c.in ?? 0) / spdAt(c, 0));
       const ms = Math.max(0, Math.round((c.start - pa) * 1000));
-      const af = [`[${k}:a]asetpts=PTS-STARTPTS`, 'aresample=48000', 'aformat=channel_layouts=stereo', ...atempo(spd(c)), `volume=${((c.gain ?? 0) + (animated(c, 'volume') ? 0 : baseValue(c, 'volume'))).toFixed(1)}dB`];
+      const vol = `volume=${((c.gain ?? 0) + (animated(c, 'volume') ? 0 : baseValue(c, 'volume'))).toFixed(1)}dB`;
+      let af: string[];
+      if (c.ramp?.length) {
+        // Speed ramp: short chunks, each at its own tempo (pitch kept), joined back together
+        const from = srcFrom(c, w.pre);
+        const total = pa + c.duration + w.post;
+        const N = Math.min(400, Math.max(1, Math.ceil(total / 0.2)));
+        const L = `ra${k}`;
+        graph.push(`[${k}:a]asetpts=PTS-STARTPTS,aresample=48000,aformat=channel_layouts=stereo,asplit=${N}${Array.from({ length: N }, (_, i) => `[${L}s${i}]`).join('')}`);
+        for (let i = 0; i < N; i++) {
+          const ta = (total * i) / N;
+          const tb = (total * (i + 1)) / N;
+          const sa = Math.max(0, srcAt(c, c.start - pa + ta) - from);
+          const sb = Math.max(sa + 0.001, srcAt(c, c.start - pa + tb) - from);
+          graph.push(`[${L}s${i}]atrim=start=${sa.toFixed(4)}:end=${sb.toFixed(4)},asetpts=PTS-STARTPTS,${[...atempo((sb - sa) / (tb - ta)), 'anull'].join(',')}[${L}c${i}]`);
+        }
+        graph.push(`${Array.from({ length: N }, (_, i) => `[${L}c${i}]`).join('')}concat=n=${N}:v=0:a=1[${L}]`);
+        af = [`[${L}]anull`, vol];
+      } else af = [`[${k}:a]asetpts=PTS-STARTPTS`, 'aresample=48000', 'aformat=channel_layouts=stereo', ...atempo(spd(c)), vol];
       if (animated(c, 'volume')) af.push(`volume='pow(10,(${propExpr(c, 'volume', (v) => v, pa)})/20)':eval=frame`);
       if (c.fadeIn) af.push(`afade=t=in:st=${f3(pa)}:d=${f3(c.fadeIn)}`);
       if (c.fadeOut) af.push(`afade=t=out:st=${f3(pa + Math.max(0, c.duration - c.fadeOut))}:d=${f3(c.fadeOut)}`);

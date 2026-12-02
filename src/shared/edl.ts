@@ -105,6 +105,10 @@ export const ClipSchema = z.object({
   // transition from the previous clip (transitions.ts); type 'custom' carries its own definition (and the preset it came from)
   transIn: z.object({ type: z.string(), duration: Num.min(0.05).max(5), def: TransDefSchema.optional(), preset: z.string().optional() }).optional(),
   speed: Num.min(0.05).max(16).optional(), // playback speed (2 = twice as fast); duration is timeline time
+  // speed ramp: [seconds into the clip (timeline), speed] points, straight lines between, held at the ends (replaces `speed`)
+  ramp: z.array(z.tuple([Num, Num.min(0.05).max(16)])).max(32).optional(),
+  // smooth slow motion: an optical-flow proxy of the source (same timing, more frames) covering source [from, to]
+  flow: z.object({ src: z.string(), from: Num, to: Num, fps: Num }).optional(),
   fadeIn: Num.min(0).optional(), // seconds
   fadeOut: Num.min(0).optional(),
   textStyle: z
@@ -171,14 +175,130 @@ export function pictureFit(c: Pick<Clip, 'crop' | 'punchIn'>, sw: number, sh: nu
   const k = (isCropped(c) ? Math.min(W / cw, H / ch) : Math.max(W / cw, H / ch)) * (c.punchIn ?? 1);
   return { sx, sy, cw, ch, k, w: cw * k, h: ch * k };
 }
-/** Playback speed of a clip (1 = normal). */
-export const spd = (c: Pick<Clip, 'speed'>) => c.speed ?? 1;
+// ── Speed and speed ramps ─────────────────────────────────────────────────────
+export type Ramp = [number, number][];
+const rampOf = (c: Pick<Clip, 'ramp'>): Ramp | null => (c.ramp && c.ramp.length ? c.ramp : null);
+/** Speed of a ramp at clip time rel (held flat before the first and after the last point). */
+export function rampValue(r: Ramp, rel: number): number {
+  if (rel <= r[0][0]) return r[0][1];
+  for (let i = 1; i < r.length; i++) {
+    const [t1, v1] = r[i];
+    if (rel <= t1) {
+      const [t0, v0] = r[i - 1];
+      return t1 > t0 ? v0 + ((v1 - v0) * (rel - t0)) / (t1 - t0) : v1;
+    }
+  }
+  return r[r.length - 1][1];
+}
+/** Source seconds played from clip time 0 to rel (exact: speed is linear between points). */
+export function rampInt(r: Ramp, rel: number): number {
+  if (rel <= 0) return rel * r[0][1];
+  let acc = 0;
+  let pt = 0;
+  let pv = rampValue(r, 0);
+  for (const [t, v] of r) {
+    if (t <= 0) continue;
+    if (t >= rel) break;
+    acc += ((t - pt) * (pv + v)) / 2;
+    pt = t;
+    pv = v;
+  }
+  return acc + ((rel - pt) * (pv + rampValue(r, rel))) / 2;
+}
+/** Average playback speed of a clip (1 = normal). */
+export const spd = (c: Pick<Clip, 'speed' | 'ramp' | 'duration'>) => {
+  const r = rampOf(c);
+  return r ? rampInt(r, c.duration) / Math.max(1e-6, c.duration) : (c.speed ?? 1);
+};
+/** Speed at clip time rel. */
+export const spdAt = (c: Pick<Clip, 'speed' | 'ramp'>, rel: number) => {
+  const r = rampOf(c);
+  return r ? rampValue(r, rel) : (c.speed ?? 1);
+};
 /** Source time shown at timeline time t. */
-export const srcAt = (c: Clip, t: number) => (c.in ?? 0) + (t - c.start) * spd(c);
+export const srcAt = (c: Clip, t: number) => {
+  const r = rampOf(c);
+  return (c.in ?? 0) + (r ? rampInt(r, t - c.start) : (t - c.start) * (c.speed ?? 1));
+};
 /** How much source a clip plays. */
-export const srcSpan = (c: Clip) => c.duration * spd(c);
+export const srcSpan = (c: Clip) => {
+  const r = rampOf(c);
+  return r ? rampInt(r, c.duration) : c.duration * (c.speed ?? 1);
+};
+/** Clip time at which a ramp has played `s` source seconds (inverse of rampInt). */
+export function rampInverse(r: Ramp, s: number): number {
+  if (s <= 0) return s / r[0][1];
+  let lo = 0;
+  let hi = 1;
+  while (rampInt(r, hi) < s && hi < 1e6) hi *= 2;
+  for (let i = 0; i < 60; i++) {
+    const m = (lo + hi) / 2;
+    if (rampInt(r, m) < s) lo = m;
+    else hi = m;
+  }
+  return (lo + hi) / 2;
+}
 /** Timeline time at which source time s plays. */
-export const tlAt = (c: Clip, s: number) => c.start + (s - (c.in ?? 0)) / spd(c);
+export const tlAt = (c: Clip, s: number) => {
+  const r = rampOf(c);
+  return c.start + (r ? rampInverse(r, s - (c.in ?? 0)) : (s - (c.in ?? 0)) / (c.speed ?? 1));
+};
+/** ffmpeg expression: clip time at which a ramp has played source seconds `x` (exact inverse, piecewise quadratic). */
+export function rampInverseExpr(r: Ramp, x: string): string {
+  const n = (v: number) => (v < 0 ? `(${v.toFixed(6)})` : v.toFixed(6));
+  const S = r.map(([t]) => rampInt(r, t));
+  const [tn, vn] = r[r.length - 1];
+  let expr = `${n(tn)}+(${x}-${n(S[S.length - 1])})/${n(vn)}`;
+  for (let k = r.length - 2; k >= 0; k--) {
+    const [t0, v0] = r[k];
+    const [t1, v1] = r[k + 1];
+    const a = t1 > t0 ? (v1 - v0) / (t1 - t0) : 0;
+    const seg = Math.abs(a) < 1e-9 ? `${n(t0)}+(${x}-${n(S[k])})/${n(v0)}` : `${n(t0)}+(sqrt(max(0,${n(v0 * v0)}+${n(2 * a)}*(${x}-${n(S[k])})))-${n(v0)})/${n(a)}`;
+    expr = `if(lte(${x},${n(S[k + 1])}),${seg},${expr})`;
+  }
+  const [t0, v0] = r[0];
+  return `if(lte(${x},${n(S[0])}),${n(t0)}+(${x}-${n(S[0])})/${n(v0)},${expr})`;
+}
+/** Frame rate a smooth slow-mo proxy needs so a 30 fps export gets a real frame every frame at `minSpeed` (max 240). */
+export const flowFps = (minSpeed: number) => Math.min(240, Math.ceil(30 / Math.max(0.05, minSpeed) / 10) * 10);
+/** Slowest speed a clip plays at. */
+export const minSpeed = (c: Pick<Clip, 'speed' | 'ramp'>) => (c.ramp?.length ? Math.min(...c.ramp.map(([, v]) => v)) : (c.speed ?? 1));
+/** The clip as rendered: its smooth slow-mo proxy in place of the source when the proxy covers what it plays. */
+export function flowClip(c: Clip): Clip {
+  if (!c.flow || c.in == null) return c;
+  const a = srcAt(c, c.start);
+  const b = srcAt(c, clipEnd(c));
+  return a >= c.flow.from - 1e-3 && b <= c.flow.to + 1e-3 ? { ...c, src: c.flow.src, in: c.in - c.flow.from } : c;
+}
+/** Ready-made speed curves (over 0..1 of the clip), CapCut-style. */
+export const RAMP_PRESETS: { id: string; label: string; shape: Ramp }[] = [
+  { id: 'slow-up', label: 'Slow → speed up', shape: [[0, 0.3], [0.25, 0.3], [1, 1.6]] },
+  { id: 'fast-down', label: 'Fast → slow down', shape: [[0, 1.6], [0.75, 0.3], [1, 0.3]] },
+  { id: 'hero', label: 'Hero moment', shape: [[0, 1], [0.3, 1], [0.42, 0.25], [0.68, 0.25], [0.8, 1], [1, 1]] },
+  { id: 'montage', label: 'Montage', shape: [[0, 2.5], [0.35, 2.5], [0.5, 0.3], [0.65, 2.5], [1, 2.5]] },
+  { id: 'bullet', label: 'Bullet time', shape: [[0, 1.5], [0.35, 0.12], [0.65, 0.12], [1, 1.5]] },
+  { id: 'flash-in', label: 'Flash in', shape: [[0, 5], [0.3, 1], [1, 1]] },
+  { id: 'flash-out', label: 'Flash out', shape: [[0, 1], [0.7, 1], [1, 5]] },
+  { id: 'jump', label: 'Jump cut', shape: [[0, 1], [0.4, 1], [0.45, 5], [0.6, 5], [0.65, 1], [1, 1]] },
+];
+
+/** A ramp moved so clip time d becomes 0 (keeps its shape; pins the speed at the new start). */
+export function shiftRamp(r: Ramp, d: number): Ramp {
+  const pin: [number, number] = [0, r3(rampValue(r, d))];
+  return [pin, ...r.filter(([t]) => t > d + 1e-6).map(([t, v]) => [r3(t - d), v] as [number, number])];
+}
+/** The ramp as a shape over 0..1 of the clip (for editing and presets). */
+export const rampShape = (c: Clip): Ramp | null => {
+  const r = rampOf(c);
+  return r ? r.filter(([t]) => t <= c.duration + 1e-6).map(([t, v]) => [Math.round((t / c.duration) * 10000) / 10000, v]) : null;
+};
+/** A ramp shape (over 0..1) on a clip that plays `span` seconds of source → the ramp and the clip's new length. */
+export function rampFor(shape: Ramp, span: number): { ramp: Ramp; duration: number } {
+  const sorted = [...shape].sort((a, b) => a[0] - b[0]).map(([p, v]) => [Math.max(0, Math.min(1, p)), Math.max(0.05, Math.min(16, v))] as [number, number]);
+  const avg = rampInt(sorted, 1); // over 0..1
+  const D = span / Math.max(1e-6, avg);
+  return { ramp: sorted.map(([p, v]) => [r3(p * D), Math.round(v * 1000) / 1000]), duration: r3(D) };
+}
 export const edlDuration = (e: Edl) => e.clips.reduce((m, c) => Math.max(m, clipEnd(c)), 0);
 export const r3 = (n: number) => Math.round(n * 1000) / 1000;
 
@@ -231,13 +351,14 @@ export function trimClip(e: Edl, id: string, edge: 'left' | 'right', t: number, 
     if (edge === 'right') return { ...x, duration: r3(Math.max(minDur, t - x.start)) };
     const end = clipEnd(x);
     let ns = Math.min(end - minDur, Math.max(0, t));
-    if (x.in != null) ns = Math.max(ns, x.start - x.in / spd(x)); // can't trim before the source starts
+    if (x.in != null) ns = Math.max(ns, x.start - x.in / spdAt(x, 0)); // can't trim before the source starts
     const d = ns - x.start;
     return {
       ...shiftKeyframes(x, d),
       start: r3(ns),
       duration: r3(end - ns),
-      in: x.in != null ? r3(x.in + d * spd(x)) : undefined,
+      in: x.in != null ? r3(srcAt(x, ns)) : undefined,
+      ramp: x.ramp?.length ? shiftRamp(x.ramp, d) : x.ramp,
       words: x.words?.map((w) => ({ ...w, start: r3(w.start - d), end: r3(w.end - d) })),
     };
   };
@@ -282,7 +403,8 @@ export function splitAt(e: Edl, t: number, only?: LaneId | ((c: Clip) => boolean
       id: newId(),
       start: r3(t),
       duration: r3(c.duration - left),
-      in: c.in != null ? r3(c.in + left * spd(c)) : undefined,
+      in: c.in != null ? r3(srcAt(c, t)) : undefined,
+      ramp: c.ramp?.length ? shiftRamp(c.ramp, left) : c.ramp,
       linkId: link2,
       words: c.words?.filter((w) => w.end > left).map((w) => ({ ...w, start: r3(Math.max(0, w.start - left)), end: r3(w.end - left) })),
     });
@@ -313,7 +435,7 @@ export function setSpeed(e: Edl, id: string, speed: number): Edl {
   if (!c || locked(e, c.lane)) return e;
   const ns = Math.max(0.1, Math.min(16, speed));
   const group = e.clips.filter((x) => x.id === id || (c.linkId && x.linkId === c.linkId));
-  const k = spd(c) / ns; // new duration = old × k
+  const k = spd(c) / ns; // new duration = old × k (a ramp becomes this constant speed)
   const oldEnd = Math.max(...group.map(clipEnd));
   const newEnd = c.start + c.duration * k;
   const delta = newEnd - oldEnd;
@@ -324,6 +446,7 @@ export function setSpeed(e: Edl, id: string, speed: number): Edl {
     return {
       ...mapSnaps(x, (t) => t * k),
       speed: ns === 1 ? undefined : r3(ns),
+      ramp: undefined,
       duration: r3(x.duration * k),
       kf,
       words: x.words?.map((w) => ({ ...w, start: r3(w.start * k), end: r3(w.end * k) })),
@@ -331,6 +454,43 @@ export function setSpeed(e: Edl, id: string, speed: number): Edl {
       fadeOut: x.fadeOut ? Math.min(x.fadeOut, x.duration * k / 2) : x.fadeOut,
     };
   };
+  return {
+    ...e,
+    clips: e.clips.map((x) => {
+      if (ids.has(x.id)) return stretch(x);
+      if (lanes.has(x.lane) && x.start >= oldEnd - 1e-3 && !locked(e, x.lane)) return { ...x, start: r3(Math.max(0, x.start + delta)) };
+      return x;
+    }),
+  };
+}
+
+/**
+ * Speed ramp: the clip's speed follows `shape` (points over 0..1 of the clip); null = back to a steady speed.
+ * The same source plays, so the clip's length changes; keyframes stretch, linked sound follows, later clips ripple.
+ */
+export function setRamp(e: Edl, id: string, shape: Ramp | null): Edl {
+  const c = e.clips.find((x) => x.id === id);
+  if (!c || locked(e, c.lane)) return e;
+  if (!shape?.length) return c.ramp ? setSpeed(e, id, Math.round(spd(c) * 100) / 100) : e;
+  if (shape.every(([, v]) => Math.abs(v - shape[0][1]) < 1e-3)) return setSpeed(e, id, shape[0][1]);
+  const span = srcSpan(c);
+  const { ramp, duration } = rampFor(shape, span);
+  const group = e.clips.filter((x) => x.id === id || (c.linkId && x.linkId === c.linkId));
+  const k = duration / c.duration;
+  const oldEnd = Math.max(...group.map(clipEnd));
+  const delta = c.start + duration - oldEnd;
+  const lanes = new Set(group.map((x) => x.lane));
+  const ids = new Set(group.map((x) => x.id));
+  const stretch = (x: Clip): Clip => ({
+    ...mapSnaps(x, (t) => t * k),
+    speed: undefined,
+    ramp,
+    duration: r3(x.duration * k),
+    kf: x.kf ? Object.fromEntries(Object.entries(x.kf).map(([p, ks]) => [p, ks!.map((q) => ({ ...q, t: r3(q.t * k) }))])) : undefined,
+    words: x.words?.map((w) => ({ ...w, start: r3(w.start * k), end: r3(w.end * k) })),
+    fadeIn: x.fadeIn ? Math.min(x.fadeIn, (x.duration * k) / 2) : x.fadeIn,
+    fadeOut: x.fadeOut ? Math.min(x.fadeOut, (x.duration * k) / 2) : x.fadeOut,
+  });
   return {
     ...e,
     clips: e.clips.map((x) => {

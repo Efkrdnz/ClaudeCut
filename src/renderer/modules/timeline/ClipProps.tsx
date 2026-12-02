@@ -10,7 +10,8 @@ import { gradeOf, withGrade, type Grade } from '@shared/grade';
 import { api } from '../../lib/api';
 import { ChevronLeft, ChevronRight, Diamond, RotateCcw } from 'lucide-react';
 import { animated, curvesAt, hslAt, setSnap, snapAnimated, snapAt, snapsOf, toggleSnap, vignetteAnimated, type SnapKind, FONTS, keyframeAt, keyframes, keyTimes, LABELS, propAt, resetProps, setEase, setProp, TEXT_DEFAULT, textStyleOf, toggleKeyframe, WHEEL_KEYS, wheelKeys, wheelsAnimated, wheelsAt, type Ease, type Prop, type TextStyle, type WheelKey } from '@shared/anim';
-import { cropOf, isCropped, pictureFit, setSpeed, updateClip, type Clip, type Edl } from '@shared/edl';
+import { cropOf, isCropped, minSpeed, pictureFit, RAMP_PRESETS, rampShape, setRamp, setSpeed, updateClip, type Clip, type Edl, type Ramp } from '@shared/edl';
+import { flowState, makeSmooth, removeSmooth, useFlowJobs } from '../../lib/flow';
 import { startCrop, stopCrop, useCropUi } from '../../lib/fxUi';
 import { mediaSize } from './Preview';
 import { prevOnLane, TRANSITIONS } from '@shared/transitions';
@@ -359,39 +360,198 @@ function FontPicker({ value, onChange }: { value: string; onChange(f: string): v
 }
 
 const SPEEDS = [0.25, 0.5, 0.75, 1, 1.5, 2, 3, 5];
-/** Speed: same footage, faster or slower; the clip gets shorter/longer and later clips move with it. */
-export function SpeedSection({ c }: { c: Clip }) {
-  const v = c.speed ?? 1;
-  const set = (n: number) => n !== v && apply((e) => setSpeed(e, c.id, n), `Speed ${n}×`);
+// curve editor: speed on a log scale from 0.1× to 10×
+const LOG_LO = Math.log(0.1);
+const LOG_HI = Math.log(10);
+const yOf = (v: number, h: number) => h - ((Math.log(Math.max(0.1, Math.min(10, v))) - LOG_LO) / (LOG_HI - LOG_LO)) * h;
+const vOf = (y: number, h: number) => Math.round(Math.exp(LOG_LO + (1 - y / h) * (LOG_HI - LOG_LO)) * 100) / 100;
+
+/** A speed curve as a little graph (presets) or an editor (drag points; double-click to add or remove one). */
+function RampGraph({ shape, w, h, edit, onChange, onCommit }: { shape: Ramp; w: number; h: number; edit?: boolean; onChange?(s: Ramp): void; onCommit?(s: Ramp): void }) {
+  const ref = useRef<SVGSVGElement>(null);
+  const drag = useRef<{ i: number; cur: Ramp } | null>(null);
+  const pts = [...shape].sort((a, b) => a[0] - b[0]);
+  const path = pts.map(([p, v], i) => `${i ? 'L' : 'M'}${(p * w).toFixed(1)},${yOf(v, h).toFixed(1)}`).join(' ');
+  const local = (ev: React.PointerEvent | React.MouseEvent) => {
+    const r = ref.current!.getBoundingClientRect();
+    return { p: Math.max(0, Math.min(1, (ev.clientX - r.left) / r.width)), y: Math.max(0, Math.min(h, ((ev.clientY - r.top) / r.height) * h)) };
+  };
   return (
-    <Section title={`Speed · ${v}×`}>
-      <div className="flex flex-wrap gap-1">
-        {SPEEDS.map((n) => (
-          <button key={n} onClick={() => set(n)} className={cx('h-6 rounded-[6px] px-2 font-mono text-[11px]', n === v ? 'bg-gold font-semibold text-black' : 'bg-raised text-ink-2 hover:text-ink')}>
-            {n}×
+    <svg
+      ref={ref}
+      viewBox={`0 0 ${w} ${h}`}
+      className={cx('block w-full rounded-[5px] bg-black/40', edit && 'cursor-crosshair touch-none')}
+      style={{ height: edit ? h : undefined }}
+      onPointerMove={(ev) => {
+        if (!drag.current || !edit) return;
+        const { p, y } = local(ev);
+        const next = drag.current.cur.map((q, j) => (j === drag.current!.i ? ([j === 0 ? 0 : j === drag.current!.cur.length - 1 ? 1 : p, vOf(y, h)] as [number, number]) : q));
+        drag.current.cur = next;
+        onChange?.(next);
+      }}
+      onPointerUp={() => {
+        if (drag.current) onCommit?.(drag.current.cur);
+        drag.current = null;
+      }}
+      onDoubleClick={(ev) => {
+        if (!edit) return;
+        const { p, y } = local(ev);
+        const near = pts.findIndex(([q, v]) => Math.abs(q * w - p * w) < 8 && Math.abs(yOf(v, h) - y) < 8);
+        if (near > 0 && near < pts.length - 1) onCommit?.(pts.filter((_, j) => j !== near));
+        else if (near < 0) onCommit?.([...pts, [p, vOf(y, h)] as [number, number]].sort((a, b) => a[0] - b[0]));
+      }}
+    >
+      <line x1={0} x2={w} y1={yOf(1, h)} y2={yOf(1, h)} stroke="rgba(255,255,255,0.25)" strokeDasharray="3 3" />
+      {edit && (
+        <>
+          <text x={3} y={yOf(1, h) - 3} fontSize={9} fill="rgba(255,255,255,0.45)">1×</text>
+          <text x={3} y={10} fontSize={9} fill="rgba(255,255,255,0.45)">10×</text>
+          <text x={3} y={h - 3} fontSize={9} fill="rgba(255,255,255,0.45)">0.1×</text>
+        </>
+      )}
+      <path d={path} fill="none" stroke="var(--color-gold,#d4a72c)" strokeWidth={edit ? 2 : 1.6} />
+      {edit &&
+        pts.map(([p, v], i) => (
+          <circle
+            key={i}
+            cx={p * w}
+            cy={yOf(v, h)}
+            r={5}
+            className="cursor-grab fill-[var(--color-gold,#d4a72c)] stroke-black"
+            onPointerDown={(ev) => {
+              (ev.target as Element).setPointerCapture(ev.pointerId);
+              drag.current = { i, cur: pts };
+            }}
+          >
+            <title>{`${v}× — drag; double-click to remove`}</title>
+          </circle>
+        ))}
+    </svg>
+  );
+}
+
+/** Speed: steady (0.25×…5×) or a curve (ramps, CapCut-style); smooth slow-mo renders optical-flow frames. */
+export function SpeedSection({ c }: { c: Clip }) {
+  const shape = rampShape(c);
+  const [mode, setMode] = useState<'normal' | 'curve'>(shape ? 'curve' : 'normal');
+  const [msg, setMsg] = useState<string | null>(null);
+  const job = useFlowJobs((s) => s[c.id]);
+  const v = c.speed ?? 1;
+  const set = (n: number) => apply((e) => setSpeed(e, c.id, n), `Speed ${n}×`);
+  const setCurve = (sh: Ramp | null, label: string) => apply((e) => setRamp(e, c.id, sh), label);
+  const preset = shape ? RAMP_PRESETS.find((p) => JSON.stringify(p.shape) === JSON.stringify(shape.map(([p, v]) => [Math.round(p * 100) / 100, v]))) : null;
+  const slow = minSpeed(c) < 0.999;
+  const fs = flowState(c);
+  return (
+    <Section title={`Speed · ${shape ? (preset ? preset.label : 'curve') : `${v}×`}`} right={<span className="font-mono text-[10px] text-ink-3">{c.duration.toFixed(2)} s</span>}>
+      <div className="flex gap-1">
+        {(['normal', 'curve'] as const).map((m) => (
+          <button key={m} onClick={() => setMode(m)} className={cx('h-6 flex-1 rounded-[6px] text-[11px]', mode === m ? 'bg-raised font-semibold text-gold' : 'text-ink-3 hover:text-ink')}>
+            {m === 'normal' ? 'Normal' : 'Curve (ramp)'}
           </button>
         ))}
-        <input
-          type="number"
-          min={0.1}
-          max={16}
-          step={0.05}
-          key={`${c.id}-speed-${v}`}
-          defaultValue={v}
-          onKeyDown={(e) => {
-            e.stopPropagation();
-            if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
-          }}
-          onBlur={(e) => {
-            const n = Number(e.target.value);
-            if (Number.isFinite(n) && n > 0) set(Math.max(0.1, Math.min(16, n)));
-          }}
-          className="field h-6 w-16 px-1 text-right font-mono text-[11px]"
-          aria-label="Custom speed"
-          title="Custom speed (0.1–16×)"
-        />
       </div>
-      <p className="text-[10px] text-ink-3">Sound keeps its pitch. Clips after it on the same track move to close or open the gap.</p>
+      {mode === 'normal' ? (
+        <div className="flex flex-wrap gap-1">
+          {SPEEDS.map((n) => (
+            <button key={n} onClick={() => set(n)} className={cx('h-6 rounded-[6px] px-2 font-mono text-[11px]', !shape && n === v ? 'bg-gold font-semibold text-black' : 'bg-raised text-ink-2 hover:text-ink')}>
+              {n}×
+            </button>
+          ))}
+          <input
+            type="number"
+            min={0.1}
+            max={16}
+            step={0.05}
+            key={`${c.id}-speed-${v}`}
+            defaultValue={v}
+            onKeyDown={(e) => {
+              e.stopPropagation();
+              if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
+            }}
+            onBlur={(e) => {
+              const n = Number(e.target.value);
+              if (Number.isFinite(n) && n > 0 && n !== v) set(Math.max(0.1, Math.min(16, n)));
+            }}
+            className="field h-6 w-16 px-1 text-right font-mono text-[11px]"
+            aria-label="Custom speed"
+            title="Custom speed (0.1–16×)"
+          />
+        </div>
+      ) : (
+        <div className="space-y-1.5" data-testid="speed-curve">
+          <div className="grid grid-cols-4 gap-1">
+            {RAMP_PRESETS.map((p) => (
+              <button
+                key={p.id}
+                onClick={() => setCurve(p.shape, `Speed curve: ${p.label}`)}
+                className={cx('overflow-hidden rounded-[6px] border p-0.5 text-[9px]', preset?.id === p.id ? 'border-gold text-gold' : 'border-line text-ink-2 hover:text-ink')}
+                title={p.label}
+                data-testid={`ramp-${p.id}`}
+              >
+                <RampGraph shape={p.shape} w={60} h={26} />
+                <span className="block truncate">{p.label}</span>
+              </button>
+            ))}
+          </div>
+          <RampGraph
+            shape={shape ?? [[0, 1], [1, 1]]}
+            w={260}
+            h={90}
+            edit
+            onChange={(sh) => preview((e) => setRamp(e, c.id, sh))}
+            onCommit={(sh) => setCurve(sh, 'Edit speed curve')}
+          />
+          <div className="flex justify-between text-[10px] text-ink-3">
+            <span>Drag the points · double-click to add or remove one</span>
+            {shape && (
+              <button onClick={() => setCurve(null, 'Remove speed curve')} className="underline hover:text-ink">
+                Steady speed
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+      {slow && (
+        <div className="rounded-[6px] bg-raised/60 px-2 py-1.5 text-[11px]" data-testid="smooth-slowmo">
+          <div className="flex items-center gap-2">
+            <span className="flex-1 font-semibold text-ink-2">
+              Smooth slow-mo {fs === 'ok' ? <span className="text-payoff">· on ({c.flow!.fps} fps)</span> : fs === 'stale' ? <span className="text-gold">· needs updating</span> : <span className="font-normal text-ink-3">(optical flow)</span>}
+            </span>
+            {job ? (
+              <span className="font-mono text-gold">{Math.round(job.progress * 100)}%</span>
+            ) : fs === 'ok' ? (
+              <button onClick={() => removeSmooth(c.id)} className="text-ink-3 underline hover:text-ink">
+                Off
+              </button>
+            ) : (
+              <button
+                onClick={async () => {
+                  setMsg(null);
+                  try {
+                    setMsg(await makeSmooth(c.id));
+                  } catch (x) {
+                    setMsg((x as Error).message);
+                  }
+                }}
+                className="rounded-[5px] bg-gold px-2 py-0.5 font-semibold text-black"
+                data-testid="make-smooth"
+              >
+                {fs === 'stale' ? 'Update' : 'Make smooth'}
+              </button>
+            )}
+          </div>
+          {job && (
+            <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-black/40">
+              <div className="h-full bg-gold transition-[width]" style={{ width: `${Math.max(3, job.progress * 100)}%` }} />
+            </div>
+          )}
+          <p className="mt-0.5 text-[10px] leading-snug text-ink-3">
+            {job?.step ?? msg ?? 'Without it, slow parts repeat frames (choppy on 30/60 fps footage). With it, the in-between frames are invented from the motion (like Twixtor). Rendered once, used by the preview and the export.'}
+          </p>
+        </div>
+      )}
+      <p className="text-[10px] text-ink-3">Sound keeps its pitch and follows the curve. Clips after it on the same track move to close or open the gap.</p>
     </Section>
   );
 }

@@ -11,6 +11,8 @@ import { mediaPath } from '../media/paths';
 import { peaks } from '../media/peaks';
 import { mediaUrl } from '../swipe/repo';
 import type { Asset, AssetKind } from '../../shared/types';
+import { startJob } from '../jobs';
+import { makeFlowProxy } from '../media/flow';
 import { parseCube } from '../../shared/lut';
 
 const KINDS = ['broll', 'screen', 'music', 'sfx', 'image', 'take', 'lut'] as const;
@@ -105,6 +107,11 @@ export async function assetRoutes(app: FastifyInstance) {
   });
 
   // Waveform peaks for any media URL
+  // Smooth slow motion: optical-flow proxy of part of a source
+  app.post('/api/media/flow', (req) => {
+    const b = z.object({ src: z.string().startsWith('/media/'), from: z.number().min(0), to: z.number().positive(), minSpeed: z.number().min(0.02).max(1) }).parse(req.body);
+    return { job: startJob('optical-flow', (ctx) => makeFlowProxy(b.src, b.from, b.to, b.minSpeed, ctx)) };
+  });
   app.get<{ Querystring: { src: string } }>('/api/media/peaks', async (req, reply) => {
     const file = mediaPath(req.query.src);
     if (!fs.existsSync(file)) return reply.code(404).send({ error: 'Not found' });

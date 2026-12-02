@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Eye, EyeOff, Lock, Unlock, Volume2, VolumeX } from 'lucide-react';
-import { addClips, clipEnd, deleteClips, edlDuration, LANE_INFO, moveClip, moveMany, newId, setLane, slipClip, snapTime, splitAt, trimClip, type Clip, type Edl, type LaneId } from '@shared/edl';
+import { addClips, clipEnd, deleteClips, srcAt, srcSpan, edlDuration, LANE_INFO, moveClip, moveMany, newId, setLane, slipClip, snapTime, splitAt, trimClip, type Clip, type Edl, type LaneId } from '@shared/edl';
 import { keyTimes } from '@shared/anim';
 import { api } from '../../lib/api';
 import { FX_LABEL } from '@shared/fx';
@@ -354,7 +354,7 @@ function ClipView({ c, edl, zoom, h, top, timeAt, dim }: { c: Clip; edl: Edl; zo
         // Filmstrip: a frame every ~64 px (times rounded so frames are reused while trimming)
         <div className="pointer-events-none absolute inset-0 flex overflow-hidden opacity-80">
           {[...Array(/\.(png|jpe?g|webp|gif)$/i.test(c.src) ? 1 : Math.max(1, Math.min(16, Math.floor(w / 64)))).keys()].map((i, _, arr) => {
-            const tt = Math.round(((c.in ?? 0) + (i * c.duration * (c.speed ?? 1)) / arr.length) * 2) / 2;
+            const tt = Math.round(srcAt(c, c.start + (i * c.duration) / arr.length) * 2) / 2;
             return (
               <img
                 key={i}
@@ -395,11 +395,12 @@ function ClipView({ c, edl, zoom, h, top, timeAt, dim }: { c: Clip; edl: Edl; zo
           }}
         />
       ))}
-      {info.kind === 'audio' && c.src && <Waveform src={c.src} from={c.in ?? 0} dur={c.duration * (c.speed ?? 1)} width={w} height={h - 6} />}
+      {info.kind === 'audio' && c.src && <Waveform src={c.src} from={c.in ?? 0} dur={srcSpan(c)} width={w} height={h - 6} />}
       <span className={cx('pointer-events-none relative block truncate px-1.5 pt-0.5 font-medium text-white drop-shadow', info.kind === 'video' && c.src && w > 30 && 'rounded-sm bg-black/35 inline-block max-w-full')}>
         {c.punchIn ? '⤢ ' : ''}
         {c.textStyle ? 'T ' : ''}
-        {c.speed && c.speed !== 1 ? `${c.speed}× ` : ''}
+        {c.ramp?.length ? '〰 ' : c.speed && c.speed !== 1 ? `${c.speed}× ` : ''}
+        {c.flow ? '✦ ' : ''}
         {label}
       </span>
       {/* trim handles */}
