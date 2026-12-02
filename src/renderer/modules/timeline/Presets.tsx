@@ -7,7 +7,8 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Bookmark, Check, Pencil, Sparkles, Trash2, Wand2, X } from 'lucide-react';
 import type { Preset, PresetKind } from '@shared/presets';
 import type { TransDef } from '@shared/fx';
-import { curveAt, easeP, transLook, TRANS_STYLES, TRANS_BLUR } from '@shared/transitions';
+import { curveAt, easeP, RGB_MAX, transLook, TRANS_STYLES, TRANS_BLUR } from '@shared/transitions';
+import { applyGlitch } from '../../lib/glFx';
 import { gradeOf, withGrade, type Grade } from '@shared/grade';
 import { TEXT_DEFAULT, textStyleOf } from '@shared/anim';
 import { updateClip, type Clip, type Edl } from '@shared/edl';
@@ -44,6 +45,9 @@ function card(g: CanvasRenderingContext2D, W: number, H: number, which: 'A' | 'B
   g.fillText(which, W / 2, H / 2 + 1);
 }
 
+let thumbIn: HTMLCanvasElement | null = null;
+let thumbOut: HTMLCanvasElement | null = null;
+
 /** Draws clip A → clip B through a transition at progress p (same looks as the preview). */
 function drawTrans(g: CanvasRenderingContext2D, W: number, H: number, type: string, def: TransDef | null, p: number) {
   g.save();
@@ -69,7 +73,16 @@ function drawTrans(g: CanvasRenderingContext2D, W: number, H: number, type: stri
       else g.rect(0, 0, W, H * f);
       g.clip();
     }
-    card(g, W, H, which);
+    if (lk.rgb > 0.002 || lk.glitch > 0.002) {
+      // glitch / RGB split through the same shader as the preview
+      thumbIn ??= document.createElement('canvas');
+      if (thumbIn.width !== W || thumbIn.height !== H) Object.assign(thumbIn, { width: W, height: H });
+      const tg = thumbIn.getContext('2d')!;
+      tg.clearRect(0, 0, W, H);
+      card(tg, W, H, which);
+      thumbOut ??= document.createElement('canvas');
+      g.drawImage(applyGlitch(thumbIn, lk.rgb * RGB_MAX, lk.glitch, lk.tick, thumbOut) ?? thumbIn, 0, 0);
+    } else card(g, W, H, which);
     g.restore();
   };
   if (hard) {

@@ -12,7 +12,7 @@ export interface DesignedTransition {
 }
 
 export async function designTransition(description: string, base?: { def: TransDef; duration: number } | null): Promise<DesignedTransition> {
-  const examples = TRANS_STYLES.slice(0, 5)
+  const examples = TRANS_STYLES.filter((s) => ['whip-left', 'spin', 'zoom-punch', 'camera-flash', 'drop-in', 'glitch'].includes(s.id))
     .map((s) => `- ${s.def.name}: ${JSON.stringify(s.def)}`)
     .join('\n');
   const prompt = readResource('prompts/transition-designer.md')

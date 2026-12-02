@@ -14,7 +14,7 @@ import { correctionToFfmpeg, LOOKS, type LookPreset } from '../../shared/audio';
 import { blinkRanges, outlineBox, outlineWidth, POP_EXPR, type Fx, type Region } from '../../shared/fx';
 import { trackExpr, trackPresence, unionBox, type Track } from '../../shared/track';
 import { animated, baseValue, colorAnimated, colorAt, hasTransform, hslAt, propExpr, snapAnimated, toneAnimated, toneTableAt, vignetteAnimated } from '../../shared/anim';
-import { audioWindow, curveAt, curveExpr, customDef, dipColor, easeExpr, easeP, isDip, layerWindow, TRANS_BLUR, transOf, type Trans } from '../../shared/transitions';
+import { audioWindow, curveAt, curveExpr, customDef, dipColor, easeExpr, easeP, GLITCH_BANDS, GLITCH_HZ, glitchShiftExpr, isDip, layerWindow, RGB_MAX, TRANS_BLUR, transOf, type Trans } from '../../shared/transitions';
 import type { Curve, TransSide } from '../../shared/fx';
 import { bake3d, cube3d, HALD_LEVEL, HALD_N, haldBytes, parseCube, type CubeLut } from '../../shared/lut';
 import { gradeOf, needs3d } from '../../shared/grade';
@@ -261,6 +261,44 @@ export function buildRender(e: Edl, opts: { assName: string; fontsDir: string; e
         parts.push(d === 'left' ? `gte(X,W*(1-${fr}))` : d === 'right' ? `lte(X,W*${fr})` : d === 'up' ? `gte(Y,H*(1-${fr}))` : `lte(Y,H*${fr})`);
       }
       if (parts.length) f.push(`geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='alpha(X,Y)*${parts.join('*')}':enable='${win(sd)}'`);
+    }
+    // Glitch: the picture in GLITCH_BANDS strips, each overlaid with its own sideways shift (computed per frame,
+    // the same formula as the preview's shader), only inside the window.
+    for (const [si, sd] of sides.entries()) {
+      if (!sd.s.glitch) continue;
+      const A = `clip(${cv(sd, sd.s.glitch, 't')},0,1)`;
+      const K = `floor((t-${f3(sd.a)})*${GLITCH_HZ}+0.000001)`;
+      const L = `gl${k}_${si}`;
+      graph.push(`${f.join(',')}[${L}in]`);
+      graph.push(`[${L}in]split=${GLITCH_BANDS + 1}[${L}b0]${Array.from({ length: GLITCH_BANDS }, (_, b) => `[${L}s${b}]`).join('')}`);
+      let base = `${L}b0`;
+      for (let b = 0; b < GLITCH_BANDS; b++) {
+        const y0 = `floor(ih*${b}/${GLITCH_BANDS})`;
+        graph.push(`[${L}s${b}]crop=w=iw:h='floor(ih*${b + 1}/${GLITCH_BANDS})-${y0}':x=0:y='${y0}'[${L}c${b}]`);
+        const out = b === GLITCH_BANDS - 1 ? `${L}out` : `${L}b${b + 1}`;
+        graph.push(`[${base}][${L}c${b}]overlay=x='${glitchShiftExpr(A, K, 'main_w', String(b))}':y='floor(main_h*${b}/${GLITCH_BANDS})':eval=frame:format=rgb:enable='${win(sd)}'[${out}]`);
+        base = out;
+      }
+      f.length = 0;
+      f.push(`[${base}]format=rgba`);
+    }
+    // RGB split: red slides left, blue right, by the curve (frame by frame via timed commands)
+    const rgbSides = sides.filter((sd) => sd.s.rgb);
+    if (rgbSides.length) {
+      const lines: string[] = [];
+      for (const sd of rgbSides) {
+        const d = sd.tr.duration;
+        for (let q = 0; q <= Math.ceil(d * 30); q++) {
+          const ct = sd.a + q / 30;
+          if (ct < 0) continue;
+          const v = Math.round(Math.max(0, Math.min(1, curveAt(sd.s.rgb!, easeP(q / 30 / d, sd.tr.def!.ease)))) * RGB_MAX * W);
+          lines.push(`${f3(ct)} [enter] rgbashift@rg${k} rh ${-v}, [enter] rgbashift@rg${k} bh ${v};`);
+        }
+        lines.push(`${f3(sd.a + d + 0.02)} [enter] rgbashift@rg${k} rh 0, [enter] rgbashift@rg${k} bh 0;`);
+      }
+      const name = `trgb_${fileN++}.cmd`;
+      files[name] = lines.sort((x, y) => parseFloat(x) - parseFloat(y)).join('\n') + '\n';
+      f.push(`sendcmd=f=${name}`, `rgbashift@rg${k}=rh=0:bh=0:edge=smear:enable='${rgbSides.map(win).join('+')}'`);
     }
     const blurSides = sides.filter((sd) => sd.s.blur);
     if (blurSides.length) {

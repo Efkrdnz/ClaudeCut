@@ -337,13 +337,15 @@ Timelines can now be **9:16, 16:9, 1:1 or 4:5** (16:9 for gameplay). Add any vid
 Everything reusable lives in **Presets** (side panel tab), saved in the app (not in a project):
 - **Transitions.** Under Inspector → Transition in:
   - The basic transitions now show a little animated preview (hover to play).
-  - **Styles** are ready-made motion transitions: whip pan, spin in, zoom punch, camera flash, drop in (bounce), swing in, blur dissolve, wipe down.
+  - **Styles** are ready-made motion transitions: whip pan, spin in, zoom punch, camera flash, drop in (bounce), swing in, blur dissolve, **glitch cut**, **RGB split zoom**, wipe down.
   - **My transitions** holds the ones you saved.
 - **Create a transition with AI.** Describe it, e.g. *"the next clip slams down from the top with a screen shake and a red flash"*. Claude designs it, puts it on the cut and saves it in My transitions. **Change this one** edits the transition on the cut (*"faster, with a blue flash"*).
 - **From the command bar:**
   - *"put a transition on every cut where the next clip spins in with a white flash, and save it as Spin flash"* designs it, applies it and saves it.
   - *"use my Spin flash between all the clips"* reuses a saved one.
-- **How custom transitions work.** Each one is a set of curves over the transition, for each clip (outgoing and incoming): opacity, position, scale, rotation, blur and a moving wipe edge, plus an optional colour flash. They can overlap both clips, or cut hard behind a flash.
+- **How custom transitions work.** Each one is a set of curves over the transition, for each clip (outgoing and incoming): opacity, position, scale, rotation, blur, **RGB split**, **glitch** and a moving wipe edge, plus an optional colour flash. They can overlap both clips, or cut hard behind a flash.
+  - **Glitch** cuts the picture into 18 horizontal strips that jump sideways at random, 20 times a second. The "random" pattern comes from a fixed formula, so the preview (a WebGL shader) and the export (one overlay per strip) show the same strips on the same frames.
+  - **RGB split** slides red left and blue right (ffmpeg's rgbashift in the export, the same shader in the preview).
   - The preview and the export use the same maths.
   - The definition is stored in the clip, so a project still plays the same if you delete the preset.
   - Blur is a real Gaussian blur, set frame by frame, and only computed during the transition.

@@ -138,6 +138,26 @@ export const TRANS_STYLES: { id: string; def: TransDef }[] = [
     def: { name: 'Blur dissolve', ease: 'smooth', overlap: true, out: { blur: [[0, 0], [1, 1]] }, in: { alpha: [[0, 0], [1, 1]], blur: [[0, 1], [1, 0]] } },
   },
   {
+    id: 'glitch',
+    def: {
+      name: 'Glitch cut',
+      ease: 'linear',
+      overlap: false,
+      out: { glitch: [[0, 0], [0.3, 0.5], [0.5, 1]], rgb: [[0, 0], [0.5, 1]], x: [[0.35, 0], [0.4, 0.03], [0.45, -0.03], [0.5, 0]] },
+      in: { glitch: [[0.5, 1], [0.75, 0.4], [1, 0]], rgb: [[0.5, 1], [1, 0]], x: [[0.5, -0.03], [0.55, 0.03], [0.6, 0]] },
+    },
+  },
+  {
+    id: 'rgb-split',
+    def: {
+      name: 'RGB split zoom',
+      ease: 'smooth',
+      overlap: true,
+      out: { rgb: [[0, 0], [1, 1]], scale: [[0, 1], [1, 1.15]], alpha: [[0.4, 1], [0.6, 0]] },
+      in: { rgb: [[0, 1], [1, 0]], scale: [[0, 0.88], [1, 1]], alpha: [[0.4, 0], [0.6, 1]] },
+    },
+  },
+  {
     id: 'wipe-down',
     def: { name: 'Wipe down', ease: 'smooth', overlap: true, out: {}, in: { wipe: { dir: 'down', keys: [[0, 0], [1, 1]] } } },
   },
@@ -184,13 +204,37 @@ export interface Look {
   scale: number;
   rotation: number; // degrees
   blur: number; // 0..1
+  rgb: number; // RGB split 0..1
+  glitch: number; // strip glitch 0..1
+  tick: number; // which random glitch pattern (changes GLITCH_HZ times a second)
   wipe: null | { dir: 'left' | 'right' | 'up' | 'down'; frac: number }; // frac of the picture shown
 }
+
+// ── Glitch / RGB split (same maths in the preview shader and the export's geq) ──
+export const GLITCH_BANDS = 18;
+export const GLITCH_MAX = 0.08; // strip shift at glitch 1, fraction of the width
+export const RGB_MAX = 0.025; // channel offset at rgb 1, fraction of the width
+export const GLITCH_HZ = 20;
+const fract = (x: number) => x - Math.floor(x);
+/** Deterministic noise 0..1 (the classic shader hash; ffmpeg evaluates the same formula). */
+export const hash = (n: number) => fract(Math.sin(n) * 43758.5453);
+/** Sideways shift of strip `band` (fraction of the width) for glitch amount a and pattern `tick`. */
+export function glitchShift(a: number, tick: number, band: number): number {
+  if (a <= 0) return 0;
+  if (hash(band * 12.9898 + tick * 78.233) >= 0.15 + 0.6 * a) return 0;
+  return (hash(band * 39.346 + tick * 11.135 + 7.13) * 2 - 1) * a * GLITCH_MAX;
+}
+/** ffmpeg expression of glitchShift in pixels; A = amount expr, K = tick expr, B = strip index expr, W = width expr. */
+export function glitchShiftExpr(A: string, K: string, W: string, B: string): string {
+  const h = (x: string) => `(sin(${x})*43758.5453-floor(sin(${x})*43758.5453))`;
+  return `lt(${h(`${B}*12.9898+${K}*78.233`)},0.15+0.6*${A})*(${h(`${B}*39.346+${K}*11.135+7.13`)}*2-1)*${A}*${GLITCH_MAX}*${W}`;
+}
+
 /** Blur radius for blur 1, as a fraction of the frame width (same in the preview and the export). */
 export const TRANS_BLUR = 0.02;
 
 /** One side of a custom transition at progress p. */
-export function sideLook(def: TransDef, s: TransSide, p: number): Look {
+export function sideLook(def: TransDef, s: TransSide, p: number, dur = 1): Look {
   const q = easeP(p, def.ease);
   const at = (k: Curve | undefined, d: number) => (k ? curveAt(k, q) : d);
   return {
@@ -200,15 +244,18 @@ export function sideLook(def: TransDef, s: TransSide, p: number): Look {
     scale: Math.max(0.01, at(s.scale, 1)),
     rotation: at(s.rotation, 0),
     blur: Math.max(0, Math.min(1, at(s.blur, 0))),
+    rgb: Math.max(0, Math.min(1, at(s.rgb, 0))),
+    glitch: Math.max(0, Math.min(1, at(s.glitch, 0))),
+    tick: Math.floor(Math.max(0, p) * dur * GLITCH_HZ + 1e-6),
     wipe: s.wipe ? { dir: s.wipe.dir, frac: Math.max(0, Math.min(1, curveAt(s.wipe.keys, q))) } : null,
   };
 }
 
 /** What a layer looks like at progress p: as the incoming ('in') or outgoing ('out') side. */
-export function transLook(type: string, p: number, side: 'in' | 'out', def?: TransDef | null): Look {
-  if (type === 'custom' && def) return sideLook(def, side === 'in' ? def.in : def.out, p);
+export function transLook(type: string, p: number, side: 'in' | 'out', def?: TransDef | null, dur = 1): Look {
+  if (type === 'custom' && def) return sideLook(def, side === 'in' ? def.in : def.out, p, dur);
   const e = smooth(p);
-  const r: Look = { alpha: 1, dx: 0, dy: 0, scale: 1, rotation: 0, blur: 0, wipe: null };
+  const r: Look = { alpha: 1, dx: 0, dy: 0, scale: 1, rotation: 0, blur: 0, rgb: 0, glitch: 0, tick: 0, wipe: null };
   if (side === 'in') {
     if (type === 'dissolve') r.alpha = p;
     else if (type === 'zoom-in') {
@@ -259,8 +306,8 @@ export function laneLayersAt(e: Edl, lane: 'V1' | 'V2', t: number) {
     // custom transitions shape both sides even without overlap (e.g. a zoom settling after a flash cut)
     const inP = w.tin && (w.pre || customDef(w.tin)) ? transP(c.start, w.tin.duration, t) : null;
     const outP = w.tout && (w.post || customDef(w.tout)) ? transP(clipEnd(c), w.tout.duration, t) : null;
-    const look = w.tin && inP != null && inP < 1 ? transLook(w.tin.type, inP, 'in', w.tin.def) : null;
-    const lookOut = w.tout && outP != null && outP > 0 ? transLook(w.tout.type, outP, 'out', w.tout.def) : null;
+    const look = w.tin && inP != null && inP < 1 ? transLook(w.tin.type, inP, 'in', w.tin.def, w.tin.duration) : null;
+    const lookOut = w.tout && outP != null && outP > 0 ? transLook(w.tout.type, outP, 'out', w.tout.def, w.tout.duration) : null;
     layers.push({ c, slot: slots.get(c.id) ?? 0, look, lookOut });
   }
   // Coming up within a second: lets the preview get those videos ready (seeked) before they are needed.

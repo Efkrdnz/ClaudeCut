@@ -12,7 +12,8 @@ import { LOOKS, type LookPreset } from '@shared/audio';
 import { blinkOn, cameraAt, counterValue, floatAlpha, floatDy, maskIndex, outlineBox, outlineWidth, popScale } from '@shared/fx';
 import { trackAt, unionBox } from '@shared/track';
 import { colorAnimated, colorAt, hslAt, snapAnimated, toneAnimated, toneTableAt, vignetteAt, fadeAt, propAt, textStyleOf, transformAt, type TextStyle } from '@shared/anim';
-import { audioLayersAt, laneLayersAt, TRANS_BLUR, transLook } from '@shared/transitions';
+import { audioLayersAt, laneLayersAt, RGB_MAX, TRANS_BLUR, transLook } from '@shared/transitions';
+import { applyGlitch } from '../../lib/glFx';
 import { colorAffine, curvesLut, toneNeutral, isNeutral, svgMatrix, vignetteOn, vignetteRadii, type ColorAdjust, type Curves, type Vignette } from '@shared/color';
 import { bake3d, BAKE_N, HALD_N, parseCube, type CubeLut, type Wheels } from '@shared/lut';
 import { gradeOf, lut3dKey, needs3d, type Grade } from '@shared/grade';
@@ -400,6 +401,15 @@ let adjCanvas: HTMLCanvasElement | null = null;
 // Scratch canvas for tinting through outline masks.
 let tint: HTMLCanvasElement | null = null;
 
+// Scratch layer + output for glitch / RGB split transitions.
+let fxCanvas: HTMLCanvasElement | null = null;
+let fxOut: HTMLCanvasElement | null = null;
+function fxLayer() {
+  fxCanvas ??= document.createElement('canvas');
+  if (fxCanvas.width !== CW || fxCanvas.height !== CH) Object.assign(fxCanvas, { width: CW, height: CH });
+  return fxCanvas.getContext('2d')!;
+}
+
 // Offscreen picture layer, so punch zoom / shake can transform the video like the export does.
 let layerCanvas: HTMLCanvasElement | null = null;
 function layer() {
@@ -454,14 +464,34 @@ export function render(out: CanvasRenderingContext2D, e: Edl, t: number, playing
         g.clip();
       }
     }
+    // Glitch / RGB split: draw the picture untransformed into a scratch layer, run it through the shader,
+    // then place it with the transform above (the export applies them in the layer's own space too).
+    const rgb = Math.max(look?.rgb ?? 0, lookOut?.rgb ?? 0);
+    const gl = Math.max(look?.glitch ?? 0, lookOut?.glitch ?? 0);
+    const gfx = !box && (rgb > 0.002 || gl > 0.002);
+    const target = gfx ? fxLayer() : g;
+    if (gfx) {
+      target.clearRect(0, 0, CW, CH);
+      target.filter = filterFor(c, t);
+    }
     if (IMAGE.test(c.src)) {
       const im = imageFor(c.src);
-      if (im.complete) box ? drawCover(g, im, im.naturalWidth, im.naturalHeight, c.punchIn ?? 1, box) : drawPicture(g, c, im, im.naturalWidth, im.naturalHeight, e, t);
+      if (im.complete) box ? drawCover(g, im, im.naturalWidth, im.naturalHeight, c.punchIn ?? 1, box) : drawPicture(target, c, im, im.naturalWidth, im.naturalHeight, e, t);
     } else {
       const v = videoFor(c.src, slot);
       usedVideos.add(slot ? `${c.src}#${slot}` : c.src);
       sync(v, c, t, playing);
-      if (v.readyState >= 2) box ? drawCover(g, v, v.videoWidth, v.videoHeight, c.punchIn ?? 1, box) : drawPicture(g, c, v, v.videoWidth, v.videoHeight, e, t);
+      if (v.readyState >= 2) box ? drawCover(g, v, v.videoWidth, v.videoHeight, c.punchIn ?? 1, box) : drawPicture(target, c, v, v.videoWidth, v.videoHeight, e, t);
+    }
+    if (gfx) {
+      target.filter = 'none';
+      const tick = (look?.glitch ?? 0) >= (lookOut?.glitch ?? 0) ? look?.tick ?? 0 : lookOut?.tick ?? 0;
+      fxOut ??= document.createElement('canvas');
+      const res = applyGlitch(target.canvas, rgb * RGB_MAX, gl, tick, fxOut);
+      // colour is already in the scratch layer: keep only the transition blur here
+      const blur = Math.max(look?.blur ?? 0, lookOut?.blur ?? 0);
+      g.filter = blur > 0.002 ? `blur(${(blur * TRANS_BLUR * CW).toFixed(2)}px)` : 'none';
+      g.drawImage(res ?? target.canvas, 0, 0);
     }
     g.restore();
   };

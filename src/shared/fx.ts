@@ -161,6 +161,8 @@ export const TransSideSchema = z
     scale: CurveSchema, // 1 = normal
     rotation: CurveSchema, // degrees
     blur: CurveSchema, // 0..1 (1 = strongly blurred)
+    rgb: CurveSchema, // RGB split 0..1: red slides left, blue right (1 = 2.5 % of the width)
+    glitch: CurveSchema, // 0..1: horizontal strips jump sideways at random, 20 times a second
     // reveal with a moving edge: dir is where the edge travels; keys = how much is shown (0..1)
     wipe: z.object({ dir: z.enum(['left', 'right', 'up', 'down']), keys: CurveSchema }),
   })

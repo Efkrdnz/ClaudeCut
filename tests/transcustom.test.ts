@@ -80,3 +80,29 @@ describe('custom transitions on the timeline', () => {
     expect(sideLook(def, def.in, 1).alpha).toBe(1);
   });
 });
+
+describe('glitch / RGB split', () => {
+  it('the export formula shifts the same strips by the same amount as the preview', async () => {
+    const { glitchShift, glitchShiftExpr, GLITCH_BANDS } = await import('../src/shared/transitions');
+    const W = 1280;
+    const H = 720;
+    const expr = glitchShiftExpr('A', 'K', 'W', 'B');
+    const fn = new Function('A', 'K', 'W', 'H', 'B', 'sin', 'floor', 'lt', `return ${expr};`);
+    let moved = 0;
+    for (const a of [0.2, 0.6, 1])
+      for (let k = 0; k < 16; k++)
+        for (let b = 0; b < GLITCH_BANDS; b++) {
+          const want = glitchShift(a, k, b) * W;
+          const got = fn(a, k, W, H, b, Math.sin, Math.floor, (x: number, z: number) => (x < z ? 1 : 0));
+          expect(got).toBeCloseTo(want, 6);
+          if (want) moved++;
+        }
+    expect(moved).toBeGreaterThan(100); // it does glitch
+  });
+  it('more glitch moves more strips', async () => {
+    const { glitchShift, GLITCH_BANDS } = await import('../src/shared/transitions');
+    const count = (a: number) => Array.from({ length: 50 }, (_, k) => Array.from({ length: GLITCH_BANDS }, (_, b) => (glitchShift(a, k, b) ? 1 : 0) as number).reduce((x, y) => x + y, 0)).reduce((x, y) => x + y, 0);
+    expect(count(0)).toBe(0);
+    expect(count(1)).toBeGreaterThan(count(0.2) * 1.8);
+  });
+});

@@ -27,8 +27,8 @@ export interface Preset<K extends PresetKind = PresetKind> {
   created_at: string;
 }
 
-const IDENTITY: Record<keyof Omit<TransSide, 'wipe'>, number> = { alpha: 1, x: 0, y: 0, scale: 1, rotation: 0, blur: 0 };
-const LIMITS: Record<keyof Omit<TransSide, 'wipe'>, [number, number]> = { alpha: [0, 1], x: [-3, 3], y: [-3, 3], scale: [0.02, 8], rotation: [-1440, 1440], blur: [0, 1] };
+const IDENTITY: Record<keyof Omit<TransSide, 'wipe'>, number> = { alpha: 1, x: 0, y: 0, scale: 1, rotation: 0, blur: 0, rgb: 0, glitch: 0 };
+const LIMITS: Record<keyof Omit<TransSide, 'wipe'>, [number, number]> = { alpha: [0, 1], x: [-3, 3], y: [-3, 3], scale: [0.02, 8], rotation: [-1440, 1440], blur: [0, 1], rgb: [0, 1], glitch: [0, 1] };
 
 /**
  * Make a transition safe and seamless: values in range, points in order, and each side ending (incoming) or

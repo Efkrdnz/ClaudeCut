@@ -19,18 +19,20 @@ Each side can animate any of these with a **curve**: a list of `[progress, value
 - `scale`: 1 = normal, 2 = twice as big, 0.5 = half.
 - `rotation`: degrees (positive = clockwise).
 - `blur`: 0..1 (1 = heavy motion-style blur).
+- `rgb`: RGB split / chromatic aberration 0..1 (red slides left, blue right; 1 = strong).
+- `glitch`: digital glitch 0..1: horizontal strips of the picture jump sideways at random, 20 times a second (1 = wild). Pair it with `rgb` and a few quick small `x` jolts for a classic glitch; ramp it up to the cut on `out` and down after the cut on `in`, often with `overlap: false`.
 - `wipe`: `{dir: "left" | "right" | "up" | "down", keys}` reveals the clip with a hard moving edge travelling in `dir`; keys = how much of it is shown, 0..1.
 
 `flash`: optional colour over everything, `{color: "#rrggbb", keys}` with keys = its opacity 0..1 (e.g. a white camera flash peaking at the cut).
 
 ## Rules
-- The incoming clip must END at its normal look (alpha 1, x 0, y 0, scale 1, rotation 0 or a multiple of 360, blur 0, wipe 1). The outgoing clip must START at its normal look. Anything in between is up to you.
+- The incoming clip must END at its normal look (alpha 1, x 0, y 0, scale 1, rotation 0 or a multiple of 360, blur 0, rgb 0, glitch 0, wipe 1). The outgoing clip must START at its normal look. Anything in between is up to you.
 - Keep it watchable: for overlap transitions, make sure the incoming clip covers the frame by the end (and that the outgoing one doesn't leave a black hole in the middle unless that's the idea).
 - Movement should feel physical: whip pans pair a fast x move with blur; zooms pair scale with blur; impacts get a short flash or a little overshoot.
 - `name`: 2–4 words, like a preset name ("Whip pan left", "Glitch punch").
 - `duration`: seconds, usually 0.3–1.2 (fast/snappy 0.3–0.5, smooth 0.6–1).
 - `explanation`: one sentence on what the viewer sees.
-- Only use what's listed. If something can't be done exactly (e.g. RGB split, 3D page curl), get as close as you can and say so in `explanation`.
+- Only use what's listed. If something can't be done exactly (e.g. a 3D page curl, film burn, pixel sorting), get as close as you can and say so in `explanation`.
 
 ## Examples
 {{EXAMPLES}}
