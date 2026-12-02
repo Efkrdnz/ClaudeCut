@@ -126,8 +126,8 @@ export function VisionPackCard() {
       {job?.status === 'error' && <p className="mt-1.5 whitespace-pre-line rounded-[6px] bg-rec/10 px-2 py-1 text-rec">{job.error}</p>}
       {msg && !running && <p className="mt-1.5 rounded-[6px] bg-payoff/10 px-2 py-1 text-payoff">{msg}</p>}
       <div className="mt-2 flex flex-wrap items-center gap-1.5">
-        <Button size="sm" disabled={running} onClick={() => install('lite')}>
-          <Cpu size={12} /> {p?.installed === 'lite' ? 'Reinstall Lite' : 'Install Lite (CPU, ~250 MB)'}
+        <Button size="sm" disabled={running || p?.backend === 'sam2'} onClick={() => install('lite')} title={p?.backend === 'sam2' ? 'The GPU pack already includes Lite' : undefined}>
+          <Cpu size={12} /> {p?.backend === 'sam2' ? 'Lite included' : p?.installed === 'lite' ? 'Reinstall Lite' : 'Install Lite (CPU, ~250 MB)'}
         </Button>
         <Button size="sm" variant="gold" disabled={running} onClick={() => install('full')}>
           {p?.installed === 'full' ? 'Reinstall GPU pack' : unfinished && parts?.torch ? 'Finish GPU pack install' : 'Install GPU pack (NVIDIA, ~3 GB download)'}

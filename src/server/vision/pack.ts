@@ -240,7 +240,9 @@ async function installSteps(
       fs.renameSync(ckpt + '.part', ckpt);
     }
   }
-  fs.writeFileSync(path.join(packDir, 'tier.txt'), tier);
+  // Lite on top of the GPU pack changes nothing (the GPU pack includes it): keep it marked as the GPU pack
+  const prevTier = fs.existsSync(path.join(packDir, 'tier.txt')) ? fs.readFileSync(path.join(packDir, 'tier.txt'), 'utf8').trim() : '';
+  fs.writeFileSync(path.join(packDir, 'tier.txt'), tier === 'lite' && prevTier === 'full' ? 'full' : tier);
   ctx.step('Checking that it works', 0.97);
   const info = await packInfo(true);
   if (!info.opencv) throw new Error(`Installed, but the pack doesn’t start: ${info.errors.join('; ')}`);
