@@ -56,6 +56,23 @@ export async function packInfo(force = false): Promise<PackInfo> {
 }
 
 export const packReady = async () => !!(await packInfo()).backend;
+
+/** What's actually in the pack folder (to explain a half-finished install). Cheap file checks only. */
+export function packParts() {
+  const venv = path.join(packDir, 'venv');
+  let site: string | null = null;
+  for (const cand of [path.join(venv, 'Lib', 'site-packages'), ...(fs.existsSync(path.join(venv, 'lib')) ? fs.readdirSync(path.join(venv, 'lib')).map((d) => path.join(venv, 'lib', d, 'site-packages')) : [])])
+    if (fs.existsSync(cand)) site = cand;
+  const has = (pkg: string) => !!site && fs.existsSync(path.join(site, pkg));
+  return {
+    python: fs.existsSync(venvPython()),
+    opencv: has('cv2'),
+    torch: has('torch'),
+    sam2: has('sam2'),
+    model: fs.existsSync(path.join(packDir, 'models', 'sam2.1_hiera_small.pt')),
+    finished: fs.existsSync(path.join(packDir, 'tier.txt')),
+  };
+}
 export const forgetPackInfo = () => {
   infoCache = null;
 };

@@ -170,7 +170,7 @@ export const api = {
   timelineFromAsset: (project_id: string, asset_id: string, name?: string) => req<{ id: string; width: number; height: number }>('POST', '/api/timelines/from-asset', { project_id, asset_id, name }),
   deleteTimeline: (id: string) => req('DELETE', `/api/timelines/${id}`),
   vision: (refresh = false) =>
-    req<{ gemini: boolean; bytes: number; dir: string; drive: string; free: number | null; pack: { installed: 'none' | 'lite' | 'full'; opencv: boolean; sam2: boolean; cuda: boolean; device: string; errors: string[]; backend: 'sam2' | 'opencv' | null } }>(
+    req<{ gemini: boolean; bytes: number; parts?: { python: boolean; opencv: boolean; torch: boolean; sam2: boolean; model: boolean; finished: boolean }; dir: string; drive: string; free: number | null; pack: { installed: 'none' | 'lite' | 'full'; opencv: boolean; sam2: boolean; cuda: boolean; device: string; errors: string[]; backend: 'sam2' | 'opencv' | null } }>(
       'GET',
       `/api/vision${refresh ? '?refresh=1' : ''}`,
     ),

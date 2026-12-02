@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { startJob } from '../jobs';
-import { driveOf, forgetPackInfo, freeSpace, installPack, packDir, packInfo } from '../vision/pack';
+import { driveOf, forgetPackInfo, freeSpace, installPack, packDir, packInfo, packParts } from '../vision/pack';
 import { cleanStorage, dirSize, storageReport, type StorageId } from '../storage';
 
 let sizeCache: { at: number; bytes: number } | null = null;
@@ -16,6 +16,7 @@ export async function visionRoutes(app: FastifyInstance) {
     gemini: !!visionProvider(),
     pack: await packInfo(req.query.refresh === '1'),
     bytes: await packBytes(req.query.refresh === '1'),
+    parts: packParts(),
     dir: packDir,
     drive: driveOf(packDir),
     free: await freeSpace(packDir),

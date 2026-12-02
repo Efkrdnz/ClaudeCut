@@ -42,7 +42,7 @@ export function VisionPackCard() {
     }
   }, [job?.status]); // eslint-disable-line react-hooks/exhaustive-deps
   const install = async (tier: 'lite' | 'full') => {
-    if (tier === 'full' && !confirm('Install the GPU vision pack?\n\nIt downloads about 3 GB (PyTorch with CUDA + SAM 2) and takes about 4–5 GB on disk. It needs an NVIDIA GPU. You can remove it again here.')) return;
+    if (tier === 'full' && !(unfinished && parts?.torch) && !confirm('Install the GPU vision pack?\n\nIt downloads about 3 GB (PyTorch with CUDA + SAM 2) and takes about 4–5 GB on disk. It needs an NVIDIA GPU. You can remove it again here.')) return;
     setMsg(null);
     setStarted((await api.installVision(tier)).job);
   };
@@ -54,7 +54,10 @@ export function VisionPackCard() {
     qc.invalidateQueries({ queryKey: ['storage'] });
   };
   const p = v?.pack;
+  const parts = v?.parts;
   const installed = !!p && p.installed !== 'none';
+  // files on disk but the install never got to the end (e.g. it failed or was closed half-way)
+  const unfinished = !!parts && !parts.finished && (v?.bytes ?? 0) > 20e6;
   return (
     <div className="rounded-[8px] border border-line bg-panel-2 p-3 text-[12px]" data-testid="vision-card">
       <div className="flex items-center gap-2">
@@ -75,9 +78,17 @@ export function VisionPackCard() {
           <b>Follow + outline (vision pack)</b>
           <div className="flex items-center gap-1">
             {p?.backend && <CheckCircle2 size={12} />}
-            {p?.backend === 'sam2' ? `Installed: GPU (SAM 2 on ${p.device})` : p?.backend === 'opencv' ? `Installed: Lite (CPU)${p.installed === 'full' ? ' · GPU part not working' : ''}` : installed ? 'Installed, but not working' : 'Not installed'}
+            {p?.backend === 'sam2'
+              ? `Installed: GPU (SAM 2 on ${p.device})`
+              : p?.backend === 'opencv'
+                ? `Installed: Lite (CPU)${p.installed === 'full' ? ' · GPU part not working' : unfinished ? ' · GPU part not finished' : ''}`
+                : installed
+                  ? 'Installed, but not working'
+                  : unfinished
+                    ? 'Not finished installing'
+                    : 'Not installed'}
           </div>
-          {installed && (
+          {(installed || unfinished) && (
             <div className="mt-0.5 flex items-center gap-1 text-[11px] text-ink-2">
               <HardDrive size={11} /> {fmtBytes(v?.bytes ?? 0)} on disk
             </div>
@@ -85,6 +96,25 @@ export function VisionPackCard() {
         </div>
       </div>
       {p?.errors?.length && installed && (p.installed === 'full' || !p.backend) ? <p className="mt-1.5 text-[11px] text-ink-3">{p.errors.join(' · ')}</p> : null}
+      {unfinished && parts && (
+        <div className="mt-1.5 rounded-[6px] bg-gold/10 px-2 py-1.5 text-[11px] text-gold" data-testid="pack-unfinished">
+          {p?.backend
+            ? `An earlier GPU-pack install stopped before the end (Lite works meanwhile). Already there:`
+            : `An earlier install stopped before the end, so ${fmtBytes(v?.bytes ?? 0)} is downloaded but the pack isn’t ready. Already there:`}{' '}
+          {(
+            [
+              ['Python', parts.python],
+              ['OpenCV', parts.opencv],
+              ['PyTorch', parts.torch],
+              ['SAM 2', parts.sam2],
+              ['SAM 2 model', parts.model],
+            ] as const
+          )
+            .map(([n, ok]) => `${n} ${ok ? '✓' : '✗'}`)
+            .join(' · ')}
+          . Press <b>{parts.torch ? 'Finish GPU pack install' : 'Install'}</b> to finish: it reuses what’s downloaded{parts.torch ? ' (PyTorch isn’t downloaded again)' : ''}. Or Remove to free the space.
+        </div>
+      )}
       {v && (
         <p className={cx('mt-1.5 flex items-center gap-1 text-[11px]', v.free != null && v.free < 7e9 ? 'text-rec' : 'text-ink-3')} data-testid="pack-target">
           <HardDrive size={11} /> Installs to <span className="font-mono">{v.dir}</span>
@@ -100,9 +130,9 @@ export function VisionPackCard() {
           <Cpu size={12} /> {p?.installed === 'lite' ? 'Reinstall Lite' : 'Install Lite (CPU, ~250 MB)'}
         </Button>
         <Button size="sm" variant="gold" disabled={running} onClick={() => install('full')}>
-          {p?.installed === 'full' ? 'Reinstall GPU pack' : 'Install GPU pack (NVIDIA, ~3 GB download)'}
+          {p?.installed === 'full' ? 'Reinstall GPU pack' : unfinished && parts?.torch ? 'Finish GPU pack install' : 'Install GPU pack (NVIDIA, ~3 GB download)'}
         </Button>
-        {installed && (
+        {(installed || unfinished) && (
           <Button size="sm" variant="ghost" className="text-rec" disabled={running} onClick={remove}>
             <Trash2 size={12} /> Remove
           </Button>
