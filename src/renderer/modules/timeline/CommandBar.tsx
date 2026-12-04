@@ -68,6 +68,7 @@ const needsMoments = (plan: EditPlan) =>
       !(
         a.type === 'crop' ||
         a.type === 'adjust' ||
+        a.type === 'key' ||
         ((a.type === 'animate' || a.type === 'speed') && a.scope && a.scope !== 'at_moments') ||
         (a.type === 'speed' && ['playhead', 'selection'].includes(plan.trigger.kind)) ||
         (a.type === 'transition' && a.all_cuts)
@@ -383,6 +384,7 @@ export function CommandBar({ timelineId }: { timelineId: string }) {
                 prop.patches.some((p) => p.set.crop) && 'crop',
                 prop.patches.some((p) => p.set.tf?.scale) && `scale to fill (${prop.patches.find((p) => p.set.tf?.scale)?.set.tf?.scale}×)`,
                 prop.patches.some((p) => p.set.color) && 'colour',
+                prop.patches.some((p) => p.set.key) && 'green screen removed',
               ]
                 .filter(Boolean)
                 .join(' + ')}

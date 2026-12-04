@@ -9,7 +9,7 @@ import { mediaPath } from '../media/paths';
 import { mediaUrl } from '../swipe/repo';
 import type { JobCtx } from '../jobs';
 import { buildAss, buildSrt } from '../../shared/captions';
-import { BLEND_IMPL, clipEnd, cropOf, edlDuration, flowClip, isCropped, normaliseEdl, pictureFit, rampInverseExpr, spd, spdAt, srcAt, type Clip, type Edl } from '../../shared/edl';
+import { BLEND_IMPL, OVERLAY_LANES, spillType, clipEnd, cropOf, edlDuration, flowClip, isCropped, normaliseEdl, pictureFit, rampInverseExpr, spd, spdAt, srcAt, type Clip, type Edl } from '../../shared/edl';
 import { correctionToFfmpeg, LOOKS, type LookPreset } from '../../shared/audio';
 import { blinkRanges, outlineBox, outlineWidth, POP_EXPR, type Fx, type Region } from '../../shared/fx';
 import { burnChannelExpr, LEAK_H, LEAK_W, leakChannelExpr, pixelBlock, STROBE_HZ, VFX_BLUR, VFX_MIXED, vfxEnv, vfxEnvExpr, VHS_LINES, type VfxKind } from '../../shared/vfx';
@@ -211,7 +211,7 @@ export function buildRender(e: Edl, opts: { assName: string; fontsDir: string; e
     const cIn = customDef(w.tin) ? w.tin : null;
     const cOut = customDef(w.tout) ? w.tout : null;
     const cropped = isCropped(c);
-    const moved = hasTransform(c) || !!tin || !!tout || !!cIn || !!cOut || cropped;
+    const moved = hasTransform(c) || !!tin || !!tout || !!cIn || !!cOut || cropped || !!c.key;
     const o = w.pre; // chain time 0 = c.start - pre
     // Source runs out before the in point (transition pre-roll at the very start): hold the first frame.
     const hold = IMAGE.test(c.src!) ? 0 : Math.max(0, w.pre - (c.in ?? 0) / spdAt(c, 0));
@@ -259,6 +259,12 @@ export function buildRender(e: Edl, opts: { assName: string; fontsDir: string; e
     }
     // Transform: opacity → fades → transition alpha/wipe → rotation → scale (chain time), then position in the overlay (timeline time).
     f.push('format=rgba');
+    // Green / blue screen: the key colour becomes see-through (same maths as the preview's shader), spill pulled down
+    if (c.key) {
+      f.push(`colorkey=${c.key.color.replace('#', '0x')}:${c.key.similarity.toFixed(4)}:${c.key.smooth.toFixed(4)}`);
+      const st = spillType(c.key.color);
+      if (st && c.key.spill > 0.001) f.push(`despill=type=${st}:mix=0.5:expand=0:${st}=${(-c.key.spill).toFixed(4)}`);
+    }
     if (animated(c, 'opacity')) f.push(`geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='alpha(X,Y)*max(0,min(1,${propExpr(c, 'opacity', (v) => v, o, 'T')}))'`);
     else if (baseValue(c, 'opacity') < 1) f.push(`colorchannelmixer=aa=${baseValue(c, 'opacity').toFixed(3)}`);
     if (c.fadeIn) f.push(`fade=t=in:st=${f3(o)}:d=${f3(c.fadeIn)}:alpha=1`);
@@ -446,6 +452,18 @@ export function buildRender(e: Edl, opts: { assName: string; fontsDir: string; e
     graphOverlay(c, `v${k}`, pos, k);
   }
   dips(v2);
+  // Overlay tracks (O1 below O2 below O3), the same way as b-roll
+  for (const lane of OVERLAY_LANES) {
+    if (hidden.has(lane)) continue;
+    const list = e.clips.filter((c) => c.lane === lane && c.src).sort((a, b) => a.start - b.start);
+    for (const c0 of list) {
+      const c = flowClip(c0);
+      const k = addInput(c, 'v', layerWindow(e, c));
+      const pos = videoChain(c, k, `v${k}`);
+      graphOverlay(c, `v${k}`, pos, k);
+    }
+    dips(list);
+  }
   // Adjustment layers (X1): recolour the picture underneath while they're on the timeline
   if (!hidden.has('X1')) {
     for (const [i, c] of e.clips.filter((x) => x.lane === 'X1' && x.fx?.type === 'adjust').entries()) {

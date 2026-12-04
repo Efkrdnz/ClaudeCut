@@ -334,7 +334,15 @@ Timelines can now be **9:16, 16:9, 1:1 or 4:5** (16:9 for gameplay). Add any vid
 
 ## Overlays and blend modes
 
-- **Importing:** import any video or image as **Overlay** (Media → Import as → Overlay), e.g. stock light leaks, film burns, flares, dust, scratches, bokeh or paper textures. **+** puts it on V2 at the playhead, full length, mixed in with **Screen** (black disappears). A transparent PNG is added with Normal blend.
+- **Importing:** import any video or image as **Overlay** (Media → Import as → Overlay), e.g. stock light leaks, film burns, flares, dust, scratches, bokeh or paper textures. **+** puts it at the playhead, full length, mixed in with **Screen** (black disappears). A transparent PNG is added with Normal blend.
+- **Overlay tracks:** **O1–O3** sit above the b-roll, bottom to top, so overlays stack cleanly. An overlay goes on the first track that's free at that time.
+  - Empty tracks stay slim. Clips drag between any video tracks.
+  - The AI puts each overlay you ask for on its own track.
+- **Green screen** (Inspector → Green screen, on any video clip): **Remove green**, **Remove blue** or **Auto**. Auto reads the screen colour from the edges of the frame.
+  - **Similarity** sets how much disappears; raise it if bits of screen remain, lower it if the subject gets holes.
+  - **Smoothness** gives soft edges; **Spill** removes the green or blue glow on hair and edges.
+  - The export uses ffmpeg colorkey and despill. The preview runs the same maths in a WebGL shader; measured against ffmpeg, it's within 1/255.
+  - Put the keyed clip on V2 or an overlay track, with the background underneath. *"Remove the green screen from this clip"* also works through the AI.
 - **Blend modes:** every picture clip has **Blend** (Inspector → Transform):
   - **Screen:** light leaks, burns, flares, dust on black.
   - **Add:** brighter (fire, sparks, glow).

@@ -13,6 +13,7 @@ import { mediaUrl } from '../swipe/repo';
 import type { Asset, AssetKind } from '../../shared/types';
 import { startJob } from '../jobs';
 import { makeFlowProxy } from '../media/flow';
+import { detectKeyColor } from '../media/keycolor';
 import { parseCube } from '../../shared/lut';
 
 const KINDS = ['broll', 'screen', 'music', 'sfx', 'image', 'take', 'lut', 'overlay'] as const;
@@ -107,6 +108,11 @@ export async function assetRoutes(app: FastifyInstance) {
   });
 
   // Waveform peaks for any media URL
+  // Green / blue screen colour at a moment of a source
+  app.get<{ Querystring: { src: string; t?: string } }>('/api/media/keycolor', async (req) => {
+    const file = mediaPath(req.query.src);
+    return { color: await detectKeyColor(file, Number(req.query.t ?? 0)) };
+  });
   // Smooth slow motion: optical-flow proxy of part of a source
   app.post('/api/media/flow', (req) => {
     const b = z.object({ src: z.string().startsWith('/media/'), from: z.number().min(0), to: z.number().positive(), minSpeed: z.number().min(0.02).max(1) }).parse(req.body);

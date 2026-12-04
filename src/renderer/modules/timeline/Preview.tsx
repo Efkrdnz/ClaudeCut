@@ -6,7 +6,7 @@
  */
 import { useEffect, useRef, useState } from 'react';
 import { setRegion, stopDrawing, stopCrop, useCropUi, useFxUi } from '../../lib/fxUi';
-import { BLEND_IMPL, clipEnd, cropOf, edlDuration, flowClip, pictureFit, spdAt, srcAt, type Clip, type Edl } from '@shared/edl';
+import { BLEND_IMPL, PICTURE_LANES, isPicture, clipEnd, cropOf, edlDuration, flowClip, pictureFit, spdAt, srcAt, type Clip, type Edl } from '@shared/edl';
 import { captionStyle, clipWords, GRAPHIC, TITLE } from '@shared/captions';
 import { LOOKS, type LookPreset } from '@shared/audio';
 import { blinkOn, cameraAt, counterValue, floatAlpha, floatDy, maskIndex, outlineBox, outlineWidth, popScale } from '@shared/fx';
@@ -14,6 +14,7 @@ import { trackAt, unionBox } from '@shared/track';
 import { colorAnimated, colorAt, hslAt, snapAnimated, toneAnimated, toneTableAt, vignetteAt, fadeAt, propAt, textStyleOf, transformAt, type TextStyle } from '@shared/anim';
 import { audioLayersAt, laneLayersAt, RGB_MAX, TRANS_BLUR, transLook } from '@shared/transitions';
 import { applyGlitch } from '../../lib/glFx';
+import { applyKey } from '../../lib/glKey';
 import { burnFrame, leakFrame, LEAK_H, LEAK_W, pixelBlock, STROBE_HZ, VFX_BLUR, VFX_MIXED, vfxEnv, VHS_LINES, vfxTick, type LeakPalette, type VfxKind } from '@shared/vfx';
 import { colorAffine, curvesLut, toneNeutral, isNeutral, svgMatrix, vignetteOn, vignetteRadii, type ColorAdjust, type Curves, type Vignette } from '@shared/color';
 import { bake3d, BAKE_N, HALD_N, parseCube, type CubeLut, type Wheels } from '@shared/lut';
@@ -549,6 +550,7 @@ function applyVfx(g: CanvasRenderingContext2D, kind: VfxKind, a: number, rel: nu
 // Scratch layer + output for glitch / RGB split transitions.
 let fxCanvas: HTMLCanvasElement | null = null;
 let fxOut: HTMLCanvasElement | null = null;
+let keyOut: HTMLCanvasElement | null = null;
 function fxLayer() {
   fxCanvas ??= document.createElement('canvas');
   if (fxCanvas.width !== CW || fxCanvas.height !== CH) Object.assign(fxCanvas, { width: CW, height: CH });
@@ -622,7 +624,9 @@ export function render(out: CanvasRenderingContext2D, e: Edl, t: number, playing
     // then place it with the transform above (the export applies them in the layer's own space too).
     const rgb = Math.max(look?.rgb ?? 0, lookOut?.rgb ?? 0);
     const gl = Math.max(look?.glitch ?? 0, lookOut?.glitch ?? 0);
-    const gfx = !box && (rgb > 0.002 || gl > 0.002);
+    const fxOn = !box && (rgb > 0.002 || gl > 0.002);
+    const keyed = !box && !!c.key;
+    const gfx = fxOn || keyed;
     const target = gfx ? fxLayer() : g;
     if (gfx) {
       target.clearRect(0, 0, CW, CH);
@@ -641,7 +645,13 @@ export function render(out: CanvasRenderingContext2D, e: Edl, t: number, playing
       target.filter = 'none';
       const tick = (look?.glitch ?? 0) >= (lookOut?.glitch ?? 0) ? look?.tick ?? 0 : lookOut?.tick ?? 0;
       fxOut ??= document.createElement('canvas');
-      const res = applyGlitch(target.canvas, rgb * RGB_MAX, gl, tick, fxOut);
+      // green screen first (on the picture as drawn), then glitch / RGB split
+      let src: HTMLCanvasElement = target.canvas;
+      if (keyed) {
+        keyOut ??= document.createElement('canvas');
+        src = applyKey(src, c.key!, keyOut) ?? src;
+      }
+      const res = fxOn ? applyGlitch(src, rgb * RGB_MAX, gl, tick, fxOut) : src;
       // colour is already in the scratch layer: keep only the transition blur here
       const blur = Math.max(look?.blur ?? 0, lookOut?.blur ?? 0);
       g.filter = blur > 0.002 ? `blur(${(blur * TRANS_BLUR * CW).toFixed(2)}px)` : 'none';
@@ -650,7 +660,7 @@ export function render(out: CanvasRenderingContext2D, e: Edl, t: number, playing
     g.restore();
   };
 
-  const drawLane = (lane: 'V1' | 'V2') => {
+  const drawLane = (lane: (typeof PICTURE_LANES)[number]) => {
     if (hidden.has(lane)) return;
     const { layers, dips, upcoming } = laneLayersAt(e, lane, t);
     // smooth slow-mo: the optical-flow proxy (same timing, more frames) instead of the source
@@ -672,8 +682,8 @@ export function render(out: CanvasRenderingContext2D, e: Edl, t: number, playing
       g.restore();
     }
   };
-  drawLane('V1');
-  drawLane('V2');
+  // bottom to top: main video, b-roll, overlay tracks
+  for (const l of PICTURE_LANES) drawLane(l);
   // Adjustment layers: recolour the picture underneath while they're on the timeline
   if (!hidden.has('X1')) {
     for (const c of e.clips) {
@@ -1055,7 +1065,7 @@ let measureCtx: CanvasRenderingContext2D | null = null;
 /** Box of a visual clip at clip-relative time, in frame fractions: centre, size (before rotation), rotation. */
 function layerBox(c: Clip, rel: number, e: Edl) {
   const tr = transformAt(c, rel);
-  if (c.lane === 'V1' || c.lane === 'V2') {
+  if (isPicture(c.lane)) {
     // The picture covers the frame (it can overflow it): use the media's own shape.
     let sw = 0;
     let sh = 0;
@@ -1097,7 +1107,7 @@ function TransformOverlay() {
   const drawing = useFxUi((s) => s.drawing);
   const cropping = useCropUi((s) => s.id);
   const ref = useRef<HTMLDivElement>(null);
-  const c = live?.clips.find((x) => x.id === sel[0] && ['V1', 'V2', 'T2', 'G1'].includes(x.lane) && t >= x.start && t < x.start + x.duration);
+  const c = live?.clips.find((x) => x.id === sel[0] && [...PICTURE_LANES, 'T2', 'G1'].includes(x.lane) && t >= x.start && t < x.start + x.duration);
   if (!live || !c || playing || drawing || cropping) return null;
   const rel = t - c.start;
   const b = layerBox(c, rel, live);

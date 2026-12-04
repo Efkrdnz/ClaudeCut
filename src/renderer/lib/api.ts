@@ -184,6 +184,7 @@ export const api = {
   cleanStorage: (id: 'cache' | 'vision' | 'uv-cache') => req<{ freed: number }>('POST', '/api/storage/clean', { id }),
   editCommand: (id: string, b: { command: string; edl: unknown; playhead: number; selection: { start: number; end: number } | null; selectedIds?: string[]; plan?: unknown }) =>
     req<{ job: Job }>('POST', `/api/timelines/${id}/command`, b),
+  keyColor: (src: string, t: number) => req<{ color: string | null }>('GET', `/api/media/keycolor?src=${encodeURIComponent(src)}&t=${t.toFixed(2)}`),
   flowProxy: (b: { src: string; from: number; to: number; minSpeed: number }) => req<{ job: Job }>('POST', '/api/media/flow', b),
   presets: (kind?: PresetKind) => req<Preset[]>('GET', `/api/presets${kind ? `?kind=${kind}` : ''}`),
   savePreset: (b: { kind: PresetKind; name: string; data: unknown; source?: 'user' | 'ai' }) => req<Preset>('POST', '/api/presets', b),

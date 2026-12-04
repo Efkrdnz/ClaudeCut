@@ -77,12 +77,39 @@ describe('overlays', () => {
     const plan = { understood: '', trigger: { kind: 'playhead' as const }, target_object: '', needs_region: false, region_prompt: '', notes: [], actions: [{ type: 'overlay' as const, asset: 'Flare', src: '/media/f.mp4', src_duration: 3, scope: 'all' as const, opacity: 0.5 }] };
     const b = buildFxClips(plan, [0], { region: null, duration: 10, icon: () => null, sfxUrl: () => '', sfxNames: [] });
     expect(b.clips.map((c) => [c.lane, c.start, c.duration])).toEqual([
-      ['V2', 0, 3],
-      ['V2', 3, 3],
-      ['V2', 6, 3],
-      ['V2', 9, 1],
+      ['O1', 0, 3],
+      ['O1', 3, 3],
+      ['O1', 6, 3],
+      ['O1', 9, 1],
     ]);
     expect(b.clips[0].blend).toBe('screen');
     expect(b.clips[0].tf?.opacity).toBe(0.5);
+  });
+});
+
+describe('overlay tracks', () => {
+  it('puts each overlay on the first free track', async () => {
+    const { emptyEdl, freeOverlayLane } = await import('../src/shared/edl');
+    const e = { ...emptyEdl(), clips: [{ id: 'a', lane: 'O1', start: 0, duration: 5, src: '/media/a.mp4' }, { id: 'b', lane: 'O2', start: 2, duration: 2, src: '/media/b.mp4' }] } as any;
+    expect(freeOverlayLane(e, 1, 3)).toBe('O3');
+    expect(freeOverlayLane(e, 4.5, 2)).toBe('O2');
+    expect(freeOverlayLane(e, 6, 1)).toBe('O1');
+  });
+  it('a second overlay action goes on the next track', async () => {
+    const { buildFxClips } = await import('../src/shared/fxbuild');
+    const ov = (src: string) => ({ type: 'overlay' as const, src, src_duration: 0, scope: 'all' as const });
+    const plan = { understood: '', trigger: { kind: 'playhead' as const }, target_object: '', needs_region: false, region_prompt: '', notes: [], actions: [ov('/media/a.png'), ov('/media/b.png')] };
+    const b = buildFxClips(plan, [0], { region: null, duration: 5, icon: () => null, sfxUrl: () => '', sfxNames: [] });
+    expect(b.clips.map((c) => c.lane)).toEqual(['O1', 'O2']);
+  });
+});
+
+describe('green screen', () => {
+  it('detects which spill to remove from the key colour', async () => {
+    const { spillType } = await import('../src/shared/edl');
+    expect(spillType('#00ff00')).toBe('green');
+    expect(spillType('#2a9a3c')).toBe('green');
+    expect(spillType('#0047bb')).toBe('blue');
+    expect(spillType('#ff00ff')).toBe(null);
   });
 });

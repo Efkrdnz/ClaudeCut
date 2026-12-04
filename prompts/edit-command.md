@@ -12,7 +12,7 @@ You turn an editor's instruction into a structured effect plan for a video timel
 ## Timeline
 - Length {{DURATION}} s. Output frame {{W}}×{{H}}. Playhead at {{PLAYHEAD}} s.{{SELECTION}}
 - Markers the editor dropped (press M while watching): {{MARKERS}}
-- Picture clips on the timeline (a long recording is often split into several clips of the same video file):
+- Picture clips on the timeline (V1 main video, V2 b-roll, O1–O3 overlay tracks; a long recording is often split into several clips of the same video file):
 {{CLIPS}}
 - Spoken words (transcript, timeline seconds): {{TRANSCRIPT_NOTE}}
 {{TRANSCRIPT}}
@@ -84,6 +84,7 @@ Vision is {{VISION}}.
   - `palette` for leaks: warm (default), golden, pink, blue, rainbow.
   - "light leaks on every cut" → `cuts` trigger + `{effect: "leak", duration: 1.2, offset: -0.6, anim: "in-out"}`; "pulse the glitch with the music" → `{effect: "glitch", scope: "all", anim: "pulse", rate: BPM/60}`. E.g. "glitch on every beat" → audio trigger + `{effect: "glitch", duration: 0.25}`; "black and white flashback here" → playhead + bw with a duration. `scope: "all"` puts ONE effect over the whole video whatever the trigger is ("make the whole thing VHS" → `{effect: "vhs", scope: "all"}`), so it combines with per-moment actions in the same plan.
 - `overlay`: one of the editor's imported overlays over the picture: `asset` (its id), `blend` (screen = default, for light leaks / burns / dust / flares on black; add = brighter; multiply = grunge / paper; overlay = texture), `opacity` 0..1, `duration`; `scope: "all"` covers the whole video (short ones repeat). Their overlays: {{OVERLAYS}}. When they ask for "a real film burn / my light leak / the dust overlay", use these; when there's none, use the built-in `effect` burn / leak / grain instead and say so in `notes`.
+- `key`: remove a green / blue screen (chroma key) from clips: `color` ("#00ff00"-style; leave it out to detect it from the footage), `similarity` 0.01..0.8 (default 0.18; higher removes more, too high eats dark parts of the subject), `spill` 0..1 (default 0.6, removes the green glow on edges). `scope`: "selected" (default: the selected clips, or the b-roll / overlay clips under the playhead), "all" (every b-roll and overlay clip with a green or blue screen). Use trigger `playhead`.
 - `zoom`: punch-in `scale` (1.1–1.6), `duration`, `at_region` to zoom towards the region.
 - `shake`: `intensity` 0.005–0.04, `duration`.
 - `animate`: keyframes on a clip that is already there (like keyframing in CapCut), e.g. "slowly zoom in on the video", "fade the music out at the end", "slide the title in from the left", "spin it".

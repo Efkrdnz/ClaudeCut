@@ -121,7 +121,8 @@
               "marker",
               "speed",
               "effect",
-              "overlay"
+              "overlay",
+              "key"
             ]
           },
           "offset": {
@@ -421,6 +422,12 @@
               "lighten",
               "darken"
             ]
+          },
+          "similarity": {
+            "type": "number"
+          },
+          "spill": {
+            "type": "number"
           }
         },
         "required": [

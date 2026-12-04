@@ -12,7 +12,8 @@ import { transcribe, whisperAvailable } from '../transcribe';
 import { mediaPath } from '../media/paths';
 import { SFX_NAMES } from '../media/sfx';
 import { rowToAsset } from '../routes/assets';
-import { clipEnd, edlDuration, spd, srcAt, srcSpan, tlAt, type Edl } from '../../shared/edl';
+import { clipEnd, edlDuration, isPicture, KEY_DEFAULT, OVERLAY_LANES, spd, srcAt, srcSpan, tlAt, type Edl } from '../../shared/edl';
+import { detectKeyColor } from '../media/keycolor';
 import { detectBorders } from '../media/borders';
 import { cutTimes, resolveTrigger, scopeTargets, type EditPlan, type Moment } from '../../shared/fxbuild';
 import type { TWord } from '../../shared/align';
@@ -100,7 +101,7 @@ const srcDims = (src: string) => {
 
 /** The picture clips, for Claude: which are there, what they show, what's selected. */
 async function clipsContext(inp: CommandInput): Promise<string> {
-  const pics = inp.edl.clips.filter((c) => (c.lane === 'V1' || c.lane === 'V2') && c.src).sort((a, b) => a.start - b.start);
+  const pics = inp.edl.clips.filter((c) => isPicture(c.lane) && c.src).sort((a, b) => a.start - b.start);
   const files = [...new Set(pics.map((c) => c.src!))];
   const lines: string[] = [];
   for (const c of pics.slice(0, 40)) {
@@ -114,6 +115,8 @@ async function clipsContext(inp: CommandInput): Promise<string> {
       c.tf?.scale && c.tf.scale !== 1 ? `scale ${c.tf.scale}` : '',
       c.kf?.scale?.length ? 'zoom keyframes' : '',
       c.color ? 'colour graded' : '',
+      c.key ? 'green screen removed' : '',
+      c.blend && c.blend !== 'normal' ? `blend ${c.blend}` : '',
       c.ramp?.length ? 'speed curve' : c.speed && c.speed !== 1 ? `${c.speed}×` : '',
       inp.selectedIds?.includes(c.id) ? 'SELECTED' : '',
       inp.playhead >= c.start && inp.playhead < clipEnd(c) ? 'under the playhead' : '',
@@ -134,6 +137,22 @@ async function resolvePatches(plan: EditPlan, inp: CommandInput, moments: Moment
     null;
   const patches = new Map<string, Partial<Clip>>();
   const patch = (id: string, p: Partial<Clip>) => patches.set(id, { ...(patches.get(id) ?? {}), ...p });
+  // Green / blue screen: the colour detected per clip (or the one asked for)
+  for (const a of plan.actions.filter((x) => x.type === 'key')) {
+    const pics = e.clips.filter((c) => (c.lane === 'V2' || OVERLAY_LANES.includes(c.lane as (typeof OVERLAY_LANES)[number]) || c.lane === 'V1') && c.src && !/\.(png|jpe?g|webp|gif)$/i.test(c.src));
+    const sel = pics.filter((c) => inp.selectedIds?.includes(c.id));
+    const under = pics.filter((c) => c.lane !== 'V1' && inp.playhead >= c.start && inp.playhead < clipEnd(c));
+    const targets = a.scope === 'all' ? pics : sel.length ? sel : under.length ? under : [];
+    let n = 0;
+    for (const c of targets) {
+      ctx.step(`Looking for the screen colour in ${path.basename(c.src!)}`, 0.6);
+      const color = a.color && /^#[0-9a-f]{6}$/i.test(a.color) ? a.color : await detectKeyColor(mediaPath(c.src!), srcAt(c, c.start + c.duration / 2)).catch(() => null);
+      if (!color) continue;
+      patch(c.id, { key: { ...KEY_DEFAULT, color, similarity: a.similarity ?? KEY_DEFAULT.similarity, spill: a.spill ?? KEY_DEFAULT.spill } });
+      n++;
+    }
+    plan.notes.push(n ? `Green screen removed on ${n} clip${n === 1 ? '' : 's'}. Tune it in Inspector → Green screen (Similarity if bits remain, Spill for green edges).` : 'Didn’t find a green or blue screen on the clips to change (select the clip, or put the playhead on it).');
+  }
   for (const a of plan.actions.filter((x) => x.type === 'crop' || x.type === 'adjust')) {
     let targets = scopeTargets(e, a.scope ?? 'same_source', inp.selectedIds ?? [], anchor);
     if ((a.scope ?? 'same_source') === 'at_moments') {
@@ -416,7 +435,7 @@ export async function runCommand(inp: CommandInput, ctx: JobCtx): Promise<Comman
   if (plan.trigger.kind === 'phrase' && !words.length) plan.notes.push('There is no transcript for this timeline, so the phrase can’t be found. Set up whisper.cpp or Gemini, or drop markers (M) and say “at the markers”.');
   else if (plan.trigger.kind === 'phrase' && !moments.length) plan.notes.push(`“${plan.trigger.phrase}” wasn’t found in what’s said. Try different wording, or drop markers (M).`);
   if (plan.trigger.kind === 'markers' && !moments.length) plan.notes.push('No markers yet: play the video and press M at each moment, then press “Find again”.');
-  const patches = plan.actions.some((a) => a.type === 'crop' || a.type === 'adjust') ? await resolvePatches(plan, inp, moments, ctx) : [];
+  const patches = plan.actions.some((a) => a.type === 'crop' || a.type === 'adjust' || a.type === 'key') ? await resolvePatches(plan, inp, moments, ctx) : [];
   return { plan, moments, wordsSource: source, patches, beatGrid };
 }
 

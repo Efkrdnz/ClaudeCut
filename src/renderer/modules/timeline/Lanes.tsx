@@ -204,7 +204,8 @@ function LaneRow({ edl, lane, width, zoom, timeAt, onBand }: { edl: Edl; lane: L
   // Overlapping clips (counter + stickers, stacked SFX) get their own sub-rows, up to 4.
   const rows = stackRows(clips);
   const nRows = Math.min(4, (rows.size ? Math.max(...rows.values()) : 0) + 1);
-  const rowH = laneH(lane);
+  // empty overlay tracks stay slim until something is put on them
+  const rowH = lane.startsWith('O') && !clips.length ? 22 : laneH(lane);
   const h = rowH + (nRows - 1) * Math.round(rowH * 0.72);
   const tool = useEdl((s) => s.tool);
 

@@ -8,7 +8,8 @@ import { apply, useEdl } from '../../lib/edlStore';
 import { Button, cx } from '../../ui';
 import { PresetsPanel } from './Presets';
 import { LEAK_IDS, LEAK_PALETTES, VFX, VFX_ANIMS, type VfxKind } from '@shared/vfx';
-import { AudioSection, ColorSection, CropSection, CurvesSection, HslSection, LutSection, VignetteSection, WheelsSection, SpeedSection, TextSection, TransformSection, TransitionSection } from './ClipProps';
+import { freeOverlayLane, isPicture } from '@shared/edl';
+import { AudioSection, ColorSection, CropSection, KeySection, CurvesSection, HslSection, LutSection, VignetteSection, WheelsSection, SpeedSection, TextSection, TransformSection, TransitionSection } from './ClipProps';
 
 type PanelTab = 'decisions' | 'media' | 'inspector' | 'presets';
 
@@ -121,11 +122,13 @@ function MediaBin({ sessionId }: { sessionId: string | null }) {
 
   const addAsset = (a: Asset) => {
     const t = useEdl.getState().playhead;
-    const lane = a.kind === 'music' ? 'A2' : a.kind === 'sfx' ? 'A3' : 'V2';
     const still = /\.(png|jpe?g|webp|gif)$/i.test(a.url);
     const dur = still ? 3 : Math.max(0.1, a.duration ?? 3);
+    // overlays go on the first overlay track that's free there
+    const live = useEdl.getState().live!;
+    const lane = a.kind === 'music' ? 'A2' : a.kind === 'sfx' ? 'A3' : a.kind === 'overlay' ? freeOverlayLane(live, t, dur) : 'V2';
     // overlays play whole, full frame, mixed in with screen (black disappears)
-    const clip: Clip = { id: newId(), lane, start: t, duration: lane === 'V2' && a.kind !== 'overlay' ? Math.min(dur, 5) : dur, src: a.url, in: 0, name: a.name, muted: lane === 'V2' ? true : undefined };
+    const clip: Clip = { id: newId(), lane, start: t, duration: lane === 'V2' ? Math.min(dur, 5) : dur, src: a.url, in: 0, name: a.name, muted: isPicture(lane) ? true : undefined };
     if (a.kind === 'overlay') clip.blend = still && a.url.toLowerCase().endsWith('.png') ? 'normal' : 'screen';
     if (lane === 'A2') Object.assign(clip, { gain: -16, duck: true });
     if (lane === 'A3') Object.assign(clip, { gain: -10 });
@@ -398,7 +401,7 @@ function Inspector() {
   if (!c) return <p className="p-2 text-[12px] text-ink-3">Select a clip. Drag a box on the timeline, or Ctrl/Shift-click, to select several.</p>;
   if (sel.length > 1) {
     const many = live.clips.filter((x) => sel.includes(x.id));
-    const pics = many.filter((x) => (x.lane === 'V1' || x.lane === 'V2') && x.src);
+    const pics = many.filter((x) => isPicture(x.lane) && x.src);
     return (
       <div className="space-y-2" data-testid="multi-inspector">
         <div className="text-[13px] font-semibold">{many.length} clips selected</div>
@@ -450,7 +453,7 @@ function Inspector() {
       {((info.kind === 'video' && (c.src || c.lane === 'V1')) || c.lane === 'T2' || c.lane === 'G1') && (
         <TransformSection c={c} partner={c.linkId ? live.clips.find((x) => x.linkId === c.linkId && x.lane === 'A1') : undefined} />
       )}
-      {(((c.lane === 'V1' || c.lane === 'V2') && c.src) || c.fx?.type === 'adjust') && (
+      {((isPicture(c.lane) && c.src) || c.fx?.type === 'adjust') && (
         <>
           <ColorSection ids={[c.id]} />
           <WheelsSection ids={[c.id]} />
@@ -460,8 +463,9 @@ function Inspector() {
           <VignetteSection ids={[c.id]} />
         </>
       )}
-      {(c.lane === 'V1' || c.lane === 'V2') && c.src && <CropSection c={c} />}
-      {(c.lane === 'V1' || c.lane === 'V2') && c.src && <TransitionSection c={c} />}
+      {isPicture(c.lane) && c.src && <CropSection c={c} />}
+      {isPicture(c.lane) && c.src && !/\.(png|jpe?g|webp|gif)$/i.test(c.src) && <KeySection c={c} />}
+      {isPicture(c.lane) && c.src && <TransitionSection c={c} />}
       {info.kind === 'audio' && <AudioSection c={c} />}
       {c.src && (info.kind === 'audio' || (info.kind === 'video' && !/\.(png|jpe?g|webp|gif)$/i.test(c.src))) && <SpeedSection c={c} />}
       {num('Start (s)', c.start, (n) => upd({ start: Math.max(0, n) }, 'Move clip'))}

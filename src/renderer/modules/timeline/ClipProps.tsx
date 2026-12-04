@@ -10,7 +10,7 @@ import { gradeOf, withGrade, type Grade } from '@shared/grade';
 import { api } from '../../lib/api';
 import { ChevronLeft, ChevronRight, Diamond, RotateCcw } from 'lucide-react';
 import { animated, curvesAt, hslAt, setSnap, snapAnimated, snapAt, snapsOf, toggleSnap, vignetteAnimated, type SnapKind, FONTS, keyframeAt, keyframes, keyTimes, LABELS, propAt, resetProps, setEase, setProp, TEXT_DEFAULT, textStyleOf, toggleKeyframe, WHEEL_KEYS, wheelKeys, wheelsAnimated, wheelsAt, type Ease, type Prop, type TextStyle, type WheelKey } from '@shared/anim';
-import { BLEND_MODES, cropOf, isCropped, minSpeed, type BlendMode, pictureFit, RAMP_PRESETS, rampShape, setRamp, setSpeed, updateClip, type Clip, type Edl, type Ramp } from '@shared/edl';
+import { BLEND_MODES, cropOf, isCropped, isPicture, KEY_DEFAULT, minSpeed, srcAt, type BlendMode, type ChromaKey, pictureFit, RAMP_PRESETS, rampShape, setRamp, setSpeed, updateClip, type Clip, type Edl, type Ramp } from '@shared/edl';
 import { flowState, makeSmooth, removeSmooth, useFlowJobs } from '../../lib/flow';
 import { startCrop, stopCrop, useCropUi } from '../../lib/fxUi';
 import { mediaSize } from './Preview';
@@ -220,7 +220,7 @@ export function TransformSection({ c, partner }: { c: Clip; partner?: Clip }) {
       {partner && <PropRow c={c} p="volume" target={partner} />}
       <FadeRow c={c} partner={partner} />
       <EaseRow c={c} />
-      {(c.lane === 'V1' || c.lane === 'V2') && c.src && (
+      {isPicture(c.lane) && c.src && (
         <label className="flex items-center justify-between gap-2 text-[12px] text-ink-2" title={BLEND_MODES.find((b) => b.id === (c.blend ?? 'normal'))?.hint}>
           Blend
           <select
@@ -630,6 +630,87 @@ export function TransitionSection({ c }: { c: Clip }) {
           Remove all
         </button>
       </div>
+    </Section>
+  );
+}
+
+/** Green / blue screen removal (chroma key). */
+export function KeySection({ c }: { c: Clip }) {
+  const k = c.key;
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<string | null>(null);
+  const set = (p: Partial<ChromaKey> | null, label = 'Green screen') => apply(edit(c.id, (x) => ({ ...x, key: p === null ? undefined : { ...(x.key ?? KEY_DEFAULT), ...p } })), label);
+  const detect = async () => {
+    if (!c.src) return;
+    setBusy(true);
+    setMsg(null);
+    try {
+      const t = useEdl.getState().playhead;
+      const rel = t >= c.start && t < c.start + c.duration ? t : c.start + c.duration / 2;
+      const { color } = await api.keyColor(c.src, srcAt(c, rel));
+      if (color) set({ color }, 'Green screen: detect colour');
+      else setMsg('No green or blue screen found at the edges of this frame: pick the colour yourself.');
+    } finally {
+      setBusy(false);
+    }
+  };
+  const slider = (label: string, key: 'similarity' | 'smooth' | 'spill', min: number, max: number, hint: string) => (
+    <label className="grid grid-cols-[70px_1fr_36px] items-center gap-1.5 text-[12px] text-ink-2" title={hint}>
+      {label}
+      <input
+        type="range"
+        min={min}
+        max={max}
+        step={0.01}
+        defaultValue={k![key]}
+        key={`${c.id}-${key}-${k![key]}`}
+        onChange={(e) => preview(edit(c.id, (x) => ({ ...x, key: { ...x.key!, [key]: Number(e.target.value) } })))}
+        onPointerUp={(e) => set({ [key]: Number((e.target as HTMLInputElement).value) })}
+        className="w-full accent-[var(--color-gold,#d4a72c)]"
+        aria-label={label}
+      />
+      <span className="text-right font-mono text-[11px]">{Math.round(k![key] * 100)}</span>
+    </label>
+  );
+  return (
+    <Section
+      title={`Green screen${k ? ' · on' : ''}`}
+      right={
+        k ? (
+          <button onClick={() => set(null, 'Green screen off')} className="text-[11px] text-ink-3 hover:text-ink">
+            Off
+          </button>
+        ) : undefined
+      }
+    >
+      {!k ? (
+        <div className="flex gap-1">
+          <button onClick={() => set({ color: '#00ff00' }, 'Green screen')} className="h-7 flex-1 rounded-[6px] bg-raised text-[11px] text-ink-2 hover:text-ink" data-testid="key-green">
+            Remove green
+          </button>
+          <button onClick={() => set({ color: '#0047bb' }, 'Blue screen')} className="h-7 flex-1 rounded-[6px] bg-raised text-[11px] text-ink-2 hover:text-ink">
+            Remove blue
+          </button>
+          <button onClick={detect} disabled={busy} className="h-7 flex-1 rounded-[6px] bg-gold text-[11px] font-semibold text-black disabled:opacity-50" data-testid="key-auto">
+            {busy ? 'Looking…' : 'Auto'}
+          </button>
+        </div>
+      ) : (
+        <>
+          <div className="flex items-center gap-2 text-[12px] text-ink-2">
+            Colour
+            <input type="color" value={k.color} onChange={(e) => set({ color: e.target.value })} className="h-7 w-10 bg-transparent" aria-label="Key colour" />
+            <span className="font-mono text-[11px] text-ink-3">{k.color}</span>
+            <button onClick={detect} disabled={busy} className="ml-auto text-[11px] text-ink-3 underline hover:text-ink" title="Find the screen colour in this frame">
+              {busy ? 'Looking…' : 'Detect'}
+            </button>
+          </div>
+          {slider('Similarity', 'similarity', 0.01, 0.8, 'How close to the key colour a pixel has to be to disappear. Raise it until the screen is gone, lower it if the subject gets holes.')}
+          {slider('Smoothness', 'smooth', 0, 0.5, 'Soft edges: how gradually pixels fade out near the threshold')}
+          {slider('Spill', 'spill', 0, 1, 'Removes the green (or blue) glow the screen casts on hair and edges')}
+        </>
+      )}
+      {msg && <p className="text-[10px] text-gold">{msg}</p>}
     </Section>
   );
 }

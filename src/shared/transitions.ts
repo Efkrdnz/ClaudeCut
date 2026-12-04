@@ -224,7 +224,7 @@ export const TRANS_STYLES: { id: string; def: TransDef }[] = [
     def: { name: 'Wipe down', ease: 'smooth', overlap: true, out: {}, in: { wipe: { dir: 'down', keys: [[0, 0], [1, 1]] } } },
   },
 ];
-const PICTURE = new Set(['V1', 'V2']);
+const PICTURE = new Set(['V1', 'V2', 'O1', 'O2', 'O3']);
 const EPS = 0.05;
 
 /** The clip that ends where `c` starts, on the same lane (the outgoing side of c's transition). */
@@ -342,7 +342,7 @@ export function transLook(type: string, p: number, side: 'in' | 'out', def?: Tra
 export const dipAlpha = (p: number) => 1 - Math.abs(2 * p - 1);
 
 /** Picture layers of a lane visible at t (with their transition looks), in drawing order, plus any dip overlays. */
-export function laneLayersAt(e: Edl, lane: 'V1' | 'V2', t: number) {
+export function laneLayersAt(e: Edl, lane: string, t: number) {
   const clips = e.clips.filter((c) => c.lane === lane).sort((a, b) => a.start - b.start);
   // Alternate media slots across overlap transitions so both sides can play the same file at once.
   const slots = new Map<string, number>();

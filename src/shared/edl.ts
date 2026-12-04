@@ -8,7 +8,7 @@ import { ColorAdjustSchema, CurvesSchema, FxSchema, HslSchema, LutRefSchema, Tra
 const SnapEase = z.enum(['linear', 'ease', 'hold']).optional();
 import { keyframes, mapSnaps, pinSnaps, PROPS, propAt, shiftKeyframes, type Prop } from './anim';
 
-export const LANES = ['X1', 'G1', 'T2', 'T1', 'V2', 'V1', 'A1', 'A2', 'A3'] as const;
+export const LANES = ['X1', 'G1', 'T2', 'T1', 'O3', 'O2', 'O1', 'V2', 'V1', 'A1', 'A2', 'A3'] as const;
 export type LaneId = (typeof LANES)[number];
 
 export const LANE_INFO: Record<LaneId, { name: string; kind: 'effect' | 'graphic' | 'title' | 'caption' | 'video' | 'audio'; color: string }> = {
@@ -16,6 +16,9 @@ export const LANE_INFO: Record<LaneId, { name: string; kind: 'effect' | 'graphic
   G1: { name: 'Graphics', kind: 'graphic', color: '#e8743b' },
   T2: { name: 'Titles', kind: 'title', color: '#d6a531' },
   T1: { name: 'Captions', kind: 'caption', color: '#9b6cf0' },
+  O3: { name: 'Overlay 3', kind: 'video', color: '#c9a227' },
+  O2: { name: 'Overlay 2', kind: 'video', color: '#d9a03f' },
+  O1: { name: 'Overlay 1', kind: 'video', color: '#e0904a' },
   V2: { name: 'B-roll', kind: 'video', color: '#4f8fd9' },
   V1: { name: 'Camera', kind: 'video', color: '#5b6b7f' },
   A1: { name: 'Voice', kind: 'audio', color: '#3fbf6a' },
@@ -105,6 +108,8 @@ export const ClipSchema = z.object({
   // transition from the previous clip (transitions.ts); type 'custom' carries its own definition (and the preset it came from)
   transIn: z.object({ type: z.string(), duration: Num.min(0.05).max(5), def: TransDefSchema.optional(), preset: z.string().optional() }).optional(),
   speed: Num.min(0.05).max(16).optional(), // playback speed (2 = twice as fast); duration is timeline time
+  // green / blue screen removal: pixels near `color` become see-through (ffmpeg colorkey maths), green/blue spill reduced
+  key: z.object({ color: z.string(), similarity: Num.min(0.01).max(1), smooth: Num.min(0).max(1), spill: Num.min(0).max(1) }).optional(),
   // how a picture clip mixes with what's under it (overlays: light leaks / film burns / dust on black → screen)
   blend: z.enum(['normal', 'screen', 'add', 'multiply', 'overlay', 'lighten', 'darken']).optional(),
   // speed ramp: [seconds into the clip (timeline), speed] points, straight lines between, held at the ends (replaces `speed`)
@@ -554,3 +559,20 @@ export const BLEND_IMPL: Record<BlendMode, { canvas: GlobalCompositeOperation; f
   lighten: { canvas: 'lighten', ffmpeg: 'lighten', neutral: '0x000000' },
   darken: { canvas: 'darken', ffmpeg: 'darken', neutral: '0xffffff' },
 };
+
+/** Picture lanes, bottom to top: the main video, b-roll, then the overlay tracks. */
+export const PICTURE_LANES = ['V1', 'V2', 'O1', 'O2', 'O3'] as const;
+export const OVERLAY_LANES = ['O1', 'O2', 'O3'] as const;
+export const isPicture = (lane: string) => (PICTURE_LANES as readonly string[]).includes(lane);
+/** The first overlay track that's free over [start, start + dur) (O1 when all are busy). */
+export function freeOverlayLane(e: Edl, start: number, dur: number): LaneId {
+  for (const l of OVERLAY_LANES) if (!e.clips.some((c) => c.lane === l && c.start < start + dur - 1e-3 && clipEnd(c) > start + 1e-3)) return l;
+  return 'O1';
+}
+export type ChromaKey = NonNullable<Clip['key']>;
+export const KEY_DEFAULT: ChromaKey = { color: '#00ff00', similarity: 0.18, smooth: 0.08, spill: 0.6 };
+/** Spill is reduced for green or blue keys (the colour's strongest channel). */
+export function spillType(hex: string): 'green' | 'blue' | null {
+  const [r, g, b] = [1, 3, 5].map((o) => parseInt(hex.slice(o, o + 2), 16));
+  return g > r && g >= b ? 'green' : b > r && b > g ? 'blue' : null;
+}
