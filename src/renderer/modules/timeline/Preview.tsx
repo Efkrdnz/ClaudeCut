@@ -6,7 +6,7 @@
  */
 import { useEffect, useRef, useState } from 'react';
 import { setRegion, stopDrawing, stopCrop, useCropUi, useFxUi } from '../../lib/fxUi';
-import { clipEnd, cropOf, edlDuration, flowClip, pictureFit, spdAt, srcAt, type Clip, type Edl } from '@shared/edl';
+import { BLEND_IMPL, clipEnd, cropOf, edlDuration, flowClip, pictureFit, spdAt, srcAt, type Clip, type Edl } from '@shared/edl';
 import { captionStyle, clipWords, GRAPHIC, TITLE } from '@shared/captions';
 import { LOOKS, type LookPreset } from '@shared/audio';
 import { blinkOn, cameraAt, counterValue, floatAlpha, floatDy, maskIndex, outlineBox, outlineWidth, popScale } from '@shared/fx';
@@ -14,7 +14,7 @@ import { trackAt, unionBox } from '@shared/track';
 import { colorAnimated, colorAt, hslAt, snapAnimated, toneAnimated, toneTableAt, vignetteAt, fadeAt, propAt, textStyleOf, transformAt, type TextStyle } from '@shared/anim';
 import { audioLayersAt, laneLayersAt, RGB_MAX, TRANS_BLUR, transLook } from '@shared/transitions';
 import { applyGlitch } from '../../lib/glFx';
-import { leakFrame, LEAK_H, LEAK_W, pixelBlock, STROBE_HZ, VFX_BLUR, VFX_MIXED, vfxEnv, VHS_LINES, vfxTick, type LeakPalette, type VfxKind } from '@shared/vfx';
+import { burnFrame, leakFrame, LEAK_H, LEAK_W, pixelBlock, STROBE_HZ, VFX_BLUR, VFX_MIXED, vfxEnv, VHS_LINES, vfxTick, type LeakPalette, type VfxKind } from '@shared/vfx';
 import { colorAffine, curvesLut, toneNeutral, isNeutral, svgMatrix, vignetteOn, vignetteRadii, type ColorAdjust, type Curves, type Vignette } from '@shared/color';
 import { bake3d, BAKE_N, HALD_N, parseCube, type CubeLut, type Wheels } from '@shared/lut';
 import { gradeOf, lut3dKey, needs3d, type Grade } from '@shared/grade';
@@ -453,10 +453,25 @@ function drawLeak(g: CanvasRenderingContext2D, pal: LeakPalette, rel: number, k:
   g.drawImage(leakC, 0, 0, CW, CH);
   g.restore();
 }
+/** A film burn: hot blooms (vfx.ts formula, small and scaled up) added on top. */
+function drawBurn(g: CanvasRenderingContext2D, rel: number, dur: number, k: number) {
+  leakC = scratch(leakC, LEAK_W, LEAK_H);
+  const lc = leakC.getContext('2d')!;
+  const im = lc.createImageData(LEAK_W, LEAK_H);
+  burnFrame(rel, dur, k, im.data);
+  lc.putImageData(im, 0, 0);
+  g.save();
+  g.globalCompositeOperation = 'lighter';
+  g.imageSmoothingEnabled = true;
+  g.imageSmoothingQuality = 'high';
+  g.drawImage(leakC, 0, 0, CW, CH);
+  g.restore();
+}
 /** An effect clip at clip time rel: its strength follows the animation (mixed kinds fade the full effect in and out). */
 function animatedVfx(g: CanvasRenderingContext2D, fx: Extract<NonNullable<Clip['fx']>, { type: 'vfx' }>, rel: number, dur: number) {
   const env = vfxEnv(fx.anim, rel, dur, fx.rate, fx.phase);
   if (fx.kind === 'leak') return drawLeak(g, fx.palette ?? 'warm', rel, fx.amount * env);
+  if (fx.kind === 'burn') return drawBurn(g, rel, dur, fx.amount * env);
   if (!VFX_MIXED.has(fx.kind) || !fx.anim || fx.anim === 'steady') return applyVfx(g, fx.kind, fx.amount * env, rel);
   if (env <= 0.001) return;
   vfxO = scratch(vfxO, CW, CH);
@@ -579,6 +594,8 @@ export function render(out: CanvasRenderingContext2D, e: Edl, t: number, playing
       const blur = Math.max(look?.blur ?? 0, lookOut?.blur ?? 0);
       if (blur > 0.002) g.filter = `${g.filter === 'none' ? '' : g.filter} blur(${(blur * TRANS_BLUR * CW).toFixed(2)}px)`.trim();
       g.globalAlpha = alpha;
+      // overlays: how the clip mixes with what's underneath (screen makes black disappear, …)
+      if (c.blend && c.blend !== 'normal') g.globalCompositeOperation = BLEND_IMPL[c.blend].canvas;
       g.translate(CW / 2 + (tr.x + dx) * CW, CH / 2 + (tr.y + dy) * CH);
       if (rot) g.rotate((rot * Math.PI) / 180);
       if (sc !== 1) g.scale(sc, sc);

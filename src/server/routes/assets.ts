@@ -15,7 +15,7 @@ import { startJob } from '../jobs';
 import { makeFlowProxy } from '../media/flow';
 import { parseCube } from '../../shared/lut';
 
-const KINDS = ['broll', 'screen', 'music', 'sfx', 'image', 'take', 'lut'] as const;
+const KINDS = ['broll', 'screen', 'music', 'sfx', 'image', 'take', 'lut', 'overlay'] as const;
 
 export function rowToAsset(r: any): Asset {
   const m = JSON.parse(r.meta_json || '{}');

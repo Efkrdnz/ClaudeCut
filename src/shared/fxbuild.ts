@@ -13,7 +13,7 @@ import { clipEnd, type Edl } from './edl';
 import { prevOnLane, TRANS_IDS } from './transitions';
 
 export type TriggerKind = 'phrase' | 'visual' | 'visible' | 'audio' | 'markers' | 'times' | 'playhead' | 'selection' | 'every' | 'cuts';
-export type ActionType = 'sticker' | 'text' | 'counter' | 'sfx' | 'flash' | 'highlight' | 'zoom' | 'shake' | 'animate' | 'transition' | 'crop' | 'adjust' | 'cut' | 'marker' | 'speed' | 'effect';
+export type ActionType = 'sticker' | 'text' | 'counter' | 'sfx' | 'flash' | 'highlight' | 'zoom' | 'shake' | 'animate' | 'transition' | 'crop' | 'adjust' | 'cut' | 'marker' | 'speed' | 'effect' | 'overlay';
 /** Which clips an action changes: the clip at each moment (default), every picture clip, the selected ones, or every clip cut from the same video. */
 export type Scope = 'at_moments' | 'all' | 'selected' | 'same_source';
 
@@ -44,6 +44,11 @@ export interface EditAction {
   count?: number;
   opacity?: number;
   style?: 'outline' | 'fill'; // highlight: an outline around the object (default) or a see-through tint over it
+  // overlay: one of the editor's imported overlays (light leak / burn / dust video or image) over the picture
+  asset?: string; // its id (or name)
+  blend?: 'normal' | 'screen' | 'add' | 'multiply' | 'overlay' | 'lighten' | 'darken';
+  src?: string; // filled in by the server from the asset
+  src_duration?: number; // seconds (0 for a still image)
   // effect: a picture effect (vfx.ts) while it lasts, optionally animated
   effect?: VfxKind;
   // (anim above also takes an effect animation: steady / build / fade / in-out / pulse / flicker)
@@ -170,7 +175,7 @@ export function resolveTrigger(trig: EditPlan['trigger'], ctx: TriggerContext): 
   }
 }
 
-const DEFAULT_DUR: Record<ActionType, number> = { sticker: 1.2, text: 1.5, counter: 0, sfx: 0, flash: 0.8, highlight: 1.5, zoom: 0.8, shake: 0.5, animate: 1, transition: 0.5, crop: 0, adjust: 0, cut: 0, marker: 0, speed: 0, effect: 0.8 };
+const DEFAULT_DUR: Record<ActionType, number> = { sticker: 1.2, text: 1.5, counter: 0, sfx: 0, flash: 0.8, highlight: 1.5, zoom: 0.8, shake: 0.5, animate: 1, transition: 0.5, crop: 0, adjust: 0, cut: 0, marker: 0, speed: 0, effect: 0.8, overlay: 2 };
 const SFX_LEN: Record<string, number> = { whoosh: 0.6, pop: 0.09, hit: 0.5, riser: 1.2, bing: 0.6, ding: 0.9, coin: 0.43, boom: 0.9 };
 
 export interface BuildContext {
@@ -221,6 +226,32 @@ export function buildFxClips(plan: EditPlan, input: (number | { t: number; dur?:
 
   for (const a of plan.actions) {
     const off = a.offset ?? 0;
+    // an imported overlay: over the whole video (scope all) or at each moment; short videos repeat to fill
+    if (a.type === 'overlay') {
+      if (!a.src) {
+        warnings.push(`Overlay “${a.asset ?? '?'}” not found in your media.`);
+        continue;
+      }
+      const spans = a.scope === 'all' ? [[0, b.duration]] : moments.map((m) => [m.t + off, a.duration ?? m.dur ?? (a.src_duration || DEFAULT_DUR.overlay)]);
+      for (const [s0, len] of spans) {
+        const piece = a.src_duration && a.src_duration > 0.1 ? a.src_duration : len;
+        for (let t0 = Math.max(0, s0); t0 < s0 + len - 0.05; t0 += piece)
+          clips.push({
+            id: newId(),
+            lane: 'V2',
+            start: r3(t0),
+            duration: r3(Math.min(piece, s0 + len - t0)),
+            src: a.src,
+            in: 0,
+            muted: true,
+            blend: a.blend ?? 'screen',
+            tf: a.opacity != null && a.opacity < 1 ? { opacity: Math.max(0.05, a.opacity) } : undefined,
+            name: `Overlay ${a.asset ?? ''}`.trim(),
+            group,
+          } as Clip);
+      }
+      continue;
+    }
     // an effect over the whole video: one clip, whatever the moments are
     if (a.type === 'effect' && a.scope === 'all') {
       const kind = VFX_IDS.includes(a.effect as VfxKind) ? (a.effect as VfxKind) : 'glitch';

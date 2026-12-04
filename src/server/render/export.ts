@@ -9,10 +9,10 @@ import { mediaPath } from '../media/paths';
 import { mediaUrl } from '../swipe/repo';
 import type { JobCtx } from '../jobs';
 import { buildAss, buildSrt } from '../../shared/captions';
-import { clipEnd, cropOf, edlDuration, flowClip, isCropped, normaliseEdl, pictureFit, rampInverseExpr, spd, spdAt, srcAt, type Clip, type Edl } from '../../shared/edl';
+import { BLEND_IMPL, clipEnd, cropOf, edlDuration, flowClip, isCropped, normaliseEdl, pictureFit, rampInverseExpr, spd, spdAt, srcAt, type Clip, type Edl } from '../../shared/edl';
 import { correctionToFfmpeg, LOOKS, type LookPreset } from '../../shared/audio';
 import { blinkRanges, outlineBox, outlineWidth, POP_EXPR, type Fx, type Region } from '../../shared/fx';
-import { LEAK_H, LEAK_W, leakChannelExpr, pixelBlock, STROBE_HZ, VFX_BLUR, VFX_MIXED, vfxEnv, vfxEnvExpr, VHS_LINES, type VfxKind } from '../../shared/vfx';
+import { burnChannelExpr, LEAK_H, LEAK_W, leakChannelExpr, pixelBlock, STROBE_HZ, VFX_BLUR, VFX_MIXED, vfxEnv, vfxEnvExpr, VHS_LINES, type VfxKind } from '../../shared/vfx';
 import { trackExpr, trackPresence, unionBox, type Track } from '../../shared/track';
 import { animated, baseValue, colorAnimated, colorAt, hasTransform, hslAt, propExpr, snapAnimated, toneAnimated, toneTableAt, vignetteAnimated } from '../../shared/anim';
 import { audioWindow, curveAt, curveExpr, customDef, dipColor, easeExpr, easeP, GLITCH_BANDS, GLITCH_HZ, glitchShiftExpr, isDip, layerWindow, RGB_MAX, TRANS_BLUR, transOf, type Trans } from '../../shared/transitions';
@@ -412,6 +412,19 @@ export function buildRender(e: Edl, opts: { assName: string; fontsDir: string; e
     return `between(t,${f3(w.from)},${f3(w.to)})`;
   };
 
+  /** Put a picture layer over the picture so far: a plain overlay, or a blend mode (overlays: screen, multiply, …). */
+  const graphOverlay = (c: Clip, lbl: string, pos: string, k: number) => {
+    const mode = c.blend && c.blend !== 'normal' ? BLEND_IMPL[c.blend] : null;
+    if (!mode) graph.push(`[${last}][${lbl}]overlay=eof_action=pass${pos}:enable='${enableOf(c)}'[o${k}]`);
+    else {
+      // the layer on a background that does nothing in this mode, then blended over the picture
+      graph.push(`color=c=${mode.neutral}:s=${W}x${H}:r=30:d=${f3(D)},format=rgba[nb${k}]`);
+      graph.push(`[nb${k}][${lbl}]overlay=eof_action=pass${pos}:enable='${enableOf(c)}',format=gbrp[bl${k}]`);
+      graph.push(`[${last}]format=gbrp[bm${k}]`);
+      graph.push(`[bm${k}][bl${k}]blend=all_mode=${mode.ffmpeg}:enable='${enableOf(c)}',format=yuv420p[o${k}]`);
+    }
+    last = `o${k}`;
+  };
   const v1 = e.clips.filter((c) => c.lane === 'V1' && c.src && !hidden.has('V1')).sort((a, b) => a.start - b.start);
   const pipJobs: { label: string; c: Clip }[] = [];
   for (const c0 of v1) {
@@ -423,16 +436,14 @@ export function buildRender(e: Edl, opts: { assName: string; fontsDir: string; e
       graph.push(`[${lbl}pre]split[${lbl}][${lbl}p]`);
       pipJobs.push({ label: `${lbl}p`, c });
     }
-    graph.push(`[${last}][${lbl}]overlay=eof_action=pass${pos}:enable='${enableOf(c)}'[o${k}]`);
-    last = `o${k}`;
+    graphOverlay(c, lbl, pos, k);
   }
   dips(v1);
   for (const c0 of v2) {
     const c = flowClip(c0);
     const k = addInput(c, 'v', layerWindow(e, c));
     const pos = videoChain(c, k, `v${k}`);
-    graph.push(`[${last}][v${k}]overlay=eof_action=pass${pos}:enable='${enableOf(c)}'[o${k}]`);
-    last = `o${k}`;
+    graphOverlay(c, `v${k}`, pos, k);
   }
   dips(v2);
   // Adjustment layers (X1): recolour the picture underneath while they're on the timeline
@@ -520,16 +531,15 @@ export function buildRender(e: Edl, opts: { assName: string; fontsDir: string; e
       const animated = !!fx.anim && fx.anim !== 'steady';
       const envAt = (t: number) => vfxEnv(fx.anim, t - s0, c.duration, fx.rate, fx.phase);
       const E = (v: string) => vfxEnvExpr(fx.anim, `${v}-${f3(s0)}`, c.duration, fx.rate, fx.phase);
-      if (fx.kind === 'leak') {
-        // glows rendered small with the shared formula, scaled up (they're soft), screen-blended
+      if (fx.kind === 'leak' || fx.kind === 'burn') {
+        // glows / blooms rendered small with the shared formula, scaled up (they're soft), screen- or add-blended
         const k = `${a.toFixed(4)}*${E('T')}`;
         const tt = `(T-${f3(s0)})`;
         const pal = fx.palette ?? 'warm';
-        graph.push(
-          `color=c=black:s=${LEAK_W}x${LEAK_H}:r=30:d=${f3(D)},format=rgb24,geq=r='${leakChannelExpr(pal, 0, k, tt)}':g='${leakChannelExpr(pal, 1, k, tt)}':b='${leakChannelExpr(pal, 2, k, tt)}',scale=${W}:${H}:flags=bicubic,format=gbrp[${L}lk]`,
-        );
+        const ch = (i: 0 | 1 | 2) => (fx.kind === 'leak' ? leakChannelExpr(pal, i, k, tt) : burnChannelExpr(i, k, tt, c.duration));
+        graph.push(`color=c=black:s=${LEAK_W}x${LEAK_H}:r=30:d=${f3(D)},format=rgb24,geq=r='${ch(0)}':g='${ch(1)}':b='${ch(2)}',scale=${W}:${H}:flags=bicubic,format=gbrp[${L}lk]`);
         graph.push(`[${last}]format=gbrp[${L}m]`);
-        graph.push(`[${L}m][${L}lk]blend=all_mode=screen:enable='${en}',format=yuv420p[${L}]`);
+        graph.push(`[${L}m][${L}lk]blend=all_mode=${fx.kind === 'leak' ? 'screen' : 'addition'}:enable='${en}',format=yuv420p[${L}]`);
       } else if (!animated) vfxStatic(fx.kind, a, s0, last, L, en);
       else if (VFX_MIXED.has(fx.kind)) {
         // the full effect on a copy, faded in and out over the picture by the animation

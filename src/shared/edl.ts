@@ -105,6 +105,8 @@ export const ClipSchema = z.object({
   // transition from the previous clip (transitions.ts); type 'custom' carries its own definition (and the preset it came from)
   transIn: z.object({ type: z.string(), duration: Num.min(0.05).max(5), def: TransDefSchema.optional(), preset: z.string().optional() }).optional(),
   speed: Num.min(0.05).max(16).optional(), // playback speed (2 = twice as fast); duration is timeline time
+  // how a picture clip mixes with what's under it (overlays: light leaks / film burns / dust on black → screen)
+  blend: z.enum(['normal', 'screen', 'add', 'multiply', 'overlay', 'lighten', 'darken']).optional(),
   // speed ramp: [seconds into the clip (timeline), speed] points, straight lines between, held at the ends (replaces `speed`)
   ramp: z.array(z.tuple([Num, Num.min(0.05).max(16)])).max(32).optional(),
   // smooth slow motion: an optical-flow proxy of the source (same timing, more frames) covering source [from, to]
@@ -531,3 +533,24 @@ export function snapTime(e: Edl, t: number, tol: number, ignoreId?: string, extr
   }
   return best;
 }
+
+export type BlendMode = NonNullable<Clip['blend']>;
+export const BLEND_MODES: { id: BlendMode; label: string; hint: string }[] = [
+  { id: 'normal', label: 'Normal', hint: 'Covers what’s underneath' },
+  { id: 'screen', label: 'Screen', hint: 'Black disappears, light adds up: light leaks, burns, flares, dust on black' },
+  { id: 'add', label: 'Add', hint: 'Like screen, brighter: fire, sparks, glow' },
+  { id: 'multiply', label: 'Multiply', hint: 'White disappears, dark adds up: grunge, paper, shadows' },
+  { id: 'overlay', label: 'Overlay', hint: 'Mid-grey disappears: texture, contrast' },
+  { id: 'lighten', label: 'Lighten', hint: 'Keeps the lighter of the two' },
+  { id: 'darken', label: 'Darken', hint: 'Keeps the darker of the two' },
+];
+/** Canvas composite operation and ffmpeg blend mode (and the colour that does nothing in that mode). */
+export const BLEND_IMPL: Record<BlendMode, { canvas: GlobalCompositeOperation; ffmpeg: string; neutral: string }> = {
+  normal: { canvas: 'source-over', ffmpeg: 'normal', neutral: '0x000000' },
+  screen: { canvas: 'screen', ffmpeg: 'screen', neutral: '0x000000' },
+  add: { canvas: 'lighter', ffmpeg: 'addition', neutral: '0x000000' },
+  multiply: { canvas: 'multiply', ffmpeg: 'multiply', neutral: '0xffffff' },
+  overlay: { canvas: 'overlay', ffmpeg: 'overlay', neutral: '0x808080' },
+  lighten: { canvas: 'lighten', ffmpeg: 'lighten', neutral: '0x000000' },
+  darken: { canvas: 'darken', ffmpeg: 'darken', neutral: '0xffffff' },
+};

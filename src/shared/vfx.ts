@@ -14,6 +14,7 @@ export const VFX = [
   { id: 'strobe', label: 'Strobe', hint: 'White flashes, 8 a second' },
   { id: 'mirror', label: 'Mirror', hint: 'Left half mirrored onto the right' },
   { id: 'leak', label: 'Light leak', hint: 'Soft drifting glows of colour, like film light leaks' },
+  { id: 'burn', label: 'Film burn', hint: 'Hot white-orange blooms that flare up and burn out (great on cuts)' },
 ] as const;
 export type VfxKind = (typeof VFX)[number]['id'];
 export const VFX_IDS = VFX.map((v) => v.id) as [VfxKind, ...VfxKind[]];
@@ -139,6 +140,56 @@ export function leakFrame(pal: LeakPalette, t: number, k: number, out: Uint8Clam
       out[j] = Math.min(255, r * k);
       out[j + 1] = Math.min(255, g * k);
       out[j + 2] = Math.min(255, b * k);
+      out[j + 3] = 255;
+    }
+}
+
+// ── Film burn: hot blooms that grow in from the edges, added on top (blows out to white) ──
+/** Halo and core colours. */
+const BURN_HALO = [255, 110, 18];
+const BURN_CORE = [255, 236, 190];
+/** The three blooms at clip time rel of a clip `dur` long: centre, radius (grow over the clip). */
+export function burnBlobs(rel: number, dur: number): { x: number; y: number; r: number }[] {
+  const p = Math.max(0, Math.min(1, rel / Math.max(1e-6, dur)));
+  const r = 0.18 + 0.55 * p;
+  return [
+    { x: -0.1 + 0.5 * p, y: 0.3 + 0.1 * Math.sin(rel * 3), r },
+    { x: 1.08 - 0.45 * p, y: 0.78 + 0.06 * Math.sin(rel * 2.3 + 1), r: r * 0.85 },
+    { x: 0.5 + 0.3 * Math.sin(rel * 1.3), y: -0.12 + 0.45 * p, r: r * 0.7 },
+  ];
+}
+/** Flicker of a burn: a fast uneven shimmer. */
+export const burnFlicker = (rel: number) => 0.85 + 0.15 * Math.sin(rel * 37) * Math.sin(rel * 11.3 + 0.7);
+/** ffmpeg (geq) expression of one colour channel of the burn layer at LEAK_W×LEAK_H. */
+export function burnChannelExpr(ch: 0 | 1 | 2, k: string, tt: string, dur: number): string {
+  const p = `clip(${tt}/${dur.toFixed(4)},0,1)`;
+  const r = `(0.18+0.55*${p})`;
+  const blobs = [
+    [`(-0.1+0.5*${p})`, `(0.3+0.1*sin(${tt}*3))`, r],
+    [`(1.08-0.45*${p})`, `(0.78+0.06*sin(${tt}*2.3+1))`, `(${r}*0.85)`],
+    [`(0.5+0.3*sin(${tt}*1.3))`, `(-0.12+0.45*${p})`, `(${r}*0.7)`],
+  ] as const;
+  const d2 = (x: string, y: string) => `(pow(X/W-${x},2)+pow((Y/H-${y})*H/W,2))`;
+  const terms = blobs.map(([x, y, rr]) => `${BURN_HALO[ch]}*exp(-${d2(x, y)}/(${rr}*${rr}*0.5))+${BURN_CORE[ch]}*exp(-${d2(x, y)}/(${rr}*${rr}*0.1))`);
+  return `min(255,(${terms.join('+')})*${k}*(0.85+0.15*sin(${tt}*37)*sin(${tt}*11.3+0.7)))`;
+}
+/** The same burn frame in JS (RGBA bytes, LEAK_W×LEAK_H) for the preview. */
+export function burnFrame(rel: number, dur: number, k: number, out: Uint8ClampedArray) {
+  const blobs = burnBlobs(rel, dur);
+  const fl = burnFlicker(rel);
+  const W = LEAK_W;
+  const H = LEAK_H;
+  for (let y = 0; y < H; y++)
+    for (let x = 0; x < W; x++) {
+      const c = [0, 0, 0];
+      for (const bl of blobs) {
+        const d2 = (x / W - bl.x) ** 2 + ((y / H - bl.y) * (H / W)) ** 2;
+        const halo = Math.exp(-d2 / (bl.r * bl.r * 0.5));
+        const core = Math.exp(-d2 / (bl.r * bl.r * 0.1));
+        for (let i = 0; i < 3; i++) c[i] += BURN_HALO[i] * halo + BURN_CORE[i] * core;
+      }
+      const j = (y * W + x) * 4;
+      for (let i = 0; i < 3; i++) out[j + i] = Math.min(255, c[i] * k * fl);
       out[j + 3] = 255;
     }
 }

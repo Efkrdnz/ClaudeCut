@@ -286,7 +286,7 @@ export interface Preflight {
 
 // ── Slice 5: assets, autocut, export ─────────────────────────────────────────
 
-export type AssetKind = 'broll' | 'screen' | 'music' | 'sfx' | 'image' | 'take' | 'lut';
+export type AssetKind = 'broll' | 'screen' | 'music' | 'sfx' | 'image' | 'take' | 'lut' | 'overlay';
 export interface Asset {
   id: string;
   kind: AssetKind;

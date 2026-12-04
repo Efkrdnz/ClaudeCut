@@ -48,3 +48,41 @@ describe('light leaks', () => {
     }
   });
 });
+
+describe('film burn', () => {
+  it('the export draws the same blooms as the preview', async () => {
+    const { burnChannelExpr, burnFrame } = await import('../src/shared/vfx');
+    const px = new Uint8ClampedArray(LEAK_W * LEAK_H * 4);
+    for (const t of [0.1, 0.45, 0.8]) {
+      burnFrame(t, 0.9, 0.9, px);
+      for (const [x, y] of [
+        [10, 30],
+        [80, 45],
+        [150, 70],
+        [60, 5],
+      ]) {
+        const j = (y * LEAK_W + x) * 4;
+        for (const ch of [0, 1, 2] as const) {
+          const v = run(burnChannelExpr(ch, '0.9', 'T', 0.9), { T: t, X: x, Y: y, W: LEAK_W, H: LEAK_H });
+          expect(Math.abs(Math.min(255, v) - px[j + ch])).toBeLessThanOrEqual(1);
+        }
+      }
+    }
+  });
+});
+
+describe('overlays', () => {
+  it('a short overlay repeats to cover the whole video, with its blend mode', async () => {
+    const { buildFxClips } = await import('../src/shared/fxbuild');
+    const plan = { understood: '', trigger: { kind: 'playhead' as const }, target_object: '', needs_region: false, region_prompt: '', notes: [], actions: [{ type: 'overlay' as const, asset: 'Flare', src: '/media/f.mp4', src_duration: 3, scope: 'all' as const, opacity: 0.5 }] };
+    const b = buildFxClips(plan, [0], { region: null, duration: 10, icon: () => null, sfxUrl: () => '', sfxNames: [] });
+    expect(b.clips.map((c) => [c.lane, c.start, c.duration])).toEqual([
+      ['V2', 0, 3],
+      ['V2', 3, 3],
+      ['V2', 6, 3],
+      ['V2', 9, 1],
+    ]);
+    expect(b.clips[0].blend).toBe('screen');
+    expect(b.clips[0].tf?.opacity).toBe(0.5);
+  });
+});

@@ -332,6 +332,19 @@ Timelines can now be **9:16, 16:9, 1:1 or 4:5** (16:9 for gameplay). Add any vid
 - New actions: **cut** (razor the music / the picture / everything / the selected clips at every moment) and **marker**.
 - The review card has **every bar / every 2 beats / every beat / every ½ beat** in case the beat feels twice too fast or slow.
 
+## Overlays and blend modes
+
+- **Importing:** import any video or image as **Overlay** (Media → Import as → Overlay), e.g. stock light leaks, film burns, flares, dust, scratches, bokeh or paper textures. **+** puts it on V2 at the playhead, full length, mixed in with **Screen** (black disappears). A transparent PNG is added with Normal blend.
+- **Blend modes:** every picture clip has **Blend** (Inspector → Transform):
+  - **Screen:** light leaks, burns, flares, dust on black.
+  - **Add:** brighter (fire, sparks, glow).
+  - **Multiply:** white disappears (grunge, paper).
+  - **Overlay:** texture.
+  - **Lighten** and **Darken.**
+- **Opacity** works as usual.
+- **How the export does it:** the layer is placed on a background that does nothing in that mode, then ffmpeg's blend filter mixes it with the picture. The preview uses the same canvas composite mode.
+- **AI:** *"put my orange flare overlay over the whole video and the dust on top at half strength"* finds your overlays by name, and short ones repeat to cover the stretch. When you ask for a film burn or light leak you haven't imported, it uses the built-in effect and says so.
+
 ## Speed: ramps and smooth slow motion
 
 Inspector → **Speed** has two modes.
@@ -371,6 +384,7 @@ Everything reusable lives in **Presets** (side panel tab), saved in the app (not
     - Glitch, RGB split, blur and black & white change their actual strength.
     - Invert, grain, VHS, mirror, strobe and pixelate fade between the clean and the full effect.
     - The preview and the export use the same curves; per-frame commands drive the export.
+  - **Film burn** is a generated effect: hot white-orange blooms grow in from the edges and blow out. It's added on top, and it's great short over a cut.
   - **Light leaks** are soft drifting glows of colour, screen-blended onto the picture: warm, golden, pink, blue or rainbow. They're generated (no image files) from one formula, rendered small and scaled up, the same in the preview and the export.
   - **AI:** *"light leaks on every cut"* uses the new `cuts` trigger (every cut on the main video), and each leak swells in and out over its cut. *"Pulse a glitch to the beat"* takes the tempo and the beat positions from the music, so every hit lands on a beat.
   - Each is a clip on the Effects lane (X1). While it's on the timeline it changes the picture underneath; text and stickers stay clean.

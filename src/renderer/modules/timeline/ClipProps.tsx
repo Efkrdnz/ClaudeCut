@@ -10,7 +10,7 @@ import { gradeOf, withGrade, type Grade } from '@shared/grade';
 import { api } from '../../lib/api';
 import { ChevronLeft, ChevronRight, Diamond, RotateCcw } from 'lucide-react';
 import { animated, curvesAt, hslAt, setSnap, snapAnimated, snapAt, snapsOf, toggleSnap, vignetteAnimated, type SnapKind, FONTS, keyframeAt, keyframes, keyTimes, LABELS, propAt, resetProps, setEase, setProp, TEXT_DEFAULT, textStyleOf, toggleKeyframe, WHEEL_KEYS, wheelKeys, wheelsAnimated, wheelsAt, type Ease, type Prop, type TextStyle, type WheelKey } from '@shared/anim';
-import { cropOf, isCropped, minSpeed, pictureFit, RAMP_PRESETS, rampShape, setRamp, setSpeed, updateClip, type Clip, type Edl, type Ramp } from '@shared/edl';
+import { BLEND_MODES, cropOf, isCropped, minSpeed, type BlendMode, pictureFit, RAMP_PRESETS, rampShape, setRamp, setSpeed, updateClip, type Clip, type Edl, type Ramp } from '@shared/edl';
 import { flowState, makeSmooth, removeSmooth, useFlowJobs } from '../../lib/flow';
 import { startCrop, stopCrop, useCropUi } from '../../lib/fxUi';
 import { mediaSize } from './Preview';
@@ -220,6 +220,24 @@ export function TransformSection({ c, partner }: { c: Clip; partner?: Clip }) {
       {partner && <PropRow c={c} p="volume" target={partner} />}
       <FadeRow c={c} partner={partner} />
       <EaseRow c={c} />
+      {(c.lane === 'V1' || c.lane === 'V2') && c.src && (
+        <label className="flex items-center justify-between gap-2 text-[12px] text-ink-2" title={BLEND_MODES.find((b) => b.id === (c.blend ?? 'normal'))?.hint}>
+          Blend
+          <select
+            value={c.blend ?? 'normal'}
+            onChange={(e) => apply(edit(c.id, (x) => ({ ...x, blend: e.target.value === 'normal' ? undefined : (e.target.value as BlendMode) })), 'Blend mode')}
+            className="field h-7 w-32 px-2 text-[12px]"
+            aria-label="Blend mode"
+          >
+            {BLEND_MODES.map((b) => (
+              <option key={b.id} value={b.id}>
+                {b.label}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+      {c.blend && c.blend !== 'normal' && <p className="text-[10px] text-ink-3">{BLEND_MODES.find((b) => b.id === c.blend)?.hint}.</p>}
       <p className="text-[10px] leading-snug text-ink-3">Drag the box on the video to move, a corner to scale, the dot to rotate. ◆ adds a keyframe at the playhead; change the value somewhere else to animate.</p>
     </Section>
   );

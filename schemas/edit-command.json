@@ -120,7 +120,8 @@
               "cut",
               "marker",
               "speed",
-              "effect"
+              "effect",
+              "overlay"
             ]
           },
           "offset": {
@@ -389,7 +390,8 @@
               "invert",
               "strobe",
               "mirror",
-              "leak"
+              "leak",
+              "burn"
             ]
           },
           "rate": {
@@ -403,6 +405,21 @@
               "pink",
               "blue",
               "rainbow"
+            ]
+          },
+          "asset": {
+            "type": "string"
+          },
+          "blend": {
+            "type": "string",
+            "enum": [
+              "normal",
+              "screen",
+              "add",
+              "multiply",
+              "overlay",
+              "lighten",
+              "darken"
             ]
           }
         },

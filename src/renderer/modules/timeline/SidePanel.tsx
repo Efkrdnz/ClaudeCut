@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Bot, Film, Image as ImageIcon, Music, Plus, Trash2, Upload, Wand2 } from 'lucide-react';
+import { Bot, Film, Image as ImageIcon, Layers, Music, Plus, Trash2, Upload, Wand2 } from 'lucide-react';
 import { addClips, deleteClips, LANE_INFO, newId, updateClip, type Clip } from '@shared/edl';
 import type { Asset, AssetKind } from '@shared/types';
 import { api } from '../../lib/api';
@@ -98,11 +98,11 @@ function Decisions() {
   );
 }
 
-const KIND_ICON: Record<string, React.ReactNode> = { screen: <Film size={13} />, broll: <Film size={13} />, image: <ImageIcon size={13} />, music: <Music size={13} />, sfx: <Music size={13} />, take: <Film size={13} /> };
+const KIND_ICON: Record<string, React.ReactNode> = { overlay: <Layers size={13} />, screen: <Film size={13} />, broll: <Film size={13} />, image: <ImageIcon size={13} />, music: <Music size={13} />, sfx: <Music size={13} />, take: <Film size={13} /> };
 
 function MediaBin({ sessionId }: { sessionId: string | null }) {
   const qc = useQueryClient();
-  const assets = useQuery({ queryKey: ['assets'], queryFn: () => api.assets('broll,screen,music,sfx,image') });
+  const assets = useQuery({ queryKey: ['assets'], queryFn: () => api.assets('broll,screen,music,sfx,image,overlay') });
   const takes = useQuery({ queryKey: ['takes', sessionId], queryFn: () => api.takes(sessionId!), enabled: !!sessionId });
   const file = useRef<HTMLInputElement>(null);
   const [kind, setKind] = useState<AssetKind>('screen');
@@ -112,7 +112,7 @@ function MediaBin({ sessionId }: { sessionId: string | null }) {
   const upload = async (files: FileList | File[]) => {
     setBusy(true);
     try {
-      for (const f of Array.from(files)) await api.uploadAsset(f, f.type.startsWith('audio') ? 'music' : f.type.startsWith('image') ? 'image' : kind);
+      for (const f of Array.from(files)) await api.uploadAsset(f, kind === 'overlay' ? 'overlay' : f.type.startsWith('audio') ? 'music' : f.type.startsWith('image') ? 'image' : kind);
       qc.invalidateQueries({ queryKey: ['assets'] });
     } finally {
       setBusy(false);
@@ -122,8 +122,11 @@ function MediaBin({ sessionId }: { sessionId: string | null }) {
   const addAsset = (a: Asset) => {
     const t = useEdl.getState().playhead;
     const lane = a.kind === 'music' ? 'A2' : a.kind === 'sfx' ? 'A3' : 'V2';
-    const dur = a.kind === 'image' ? 3 : Math.max(0.1, a.duration ?? 3);
-    const clip: Clip = { id: newId(), lane, start: t, duration: lane === 'V2' ? Math.min(dur, 5) : dur, src: a.url, in: 0, name: a.name, muted: lane === 'V2' ? true : undefined };
+    const still = /\.(png|jpe?g|webp|gif)$/i.test(a.url);
+    const dur = still ? 3 : Math.max(0.1, a.duration ?? 3);
+    // overlays play whole, full frame, mixed in with screen (black disappears)
+    const clip: Clip = { id: newId(), lane, start: t, duration: lane === 'V2' && a.kind !== 'overlay' ? Math.min(dur, 5) : dur, src: a.url, in: 0, name: a.name, muted: lane === 'V2' ? true : undefined };
+    if (a.kind === 'overlay') clip.blend = still && a.url.toLowerCase().endsWith('.png') ? 'normal' : 'screen';
     if (lane === 'A2') Object.assign(clip, { gain: -16, duck: true });
     if (lane === 'A3') Object.assign(clip, { gain: -10 });
     apply((e) => addClips(e, [clip]), `Add ${a.name}`);
@@ -178,6 +181,7 @@ function MediaBin({ sessionId }: { sessionId: string | null }) {
           <option value="music">Music</option>
           <option value="sfx">SFX</option>
           <option value="image">Image</option>
+          <option value="overlay">Overlay (light leak, burn, dust…)</option>
         </select>
         <Button size="sm" className="h-8" onClick={() => file.current?.click()} disabled={busy}>
           <Upload size={13} /> {busy ? 'Importing…' : 'Import'}
@@ -194,12 +198,12 @@ function MediaBin({ sessionId }: { sessionId: string | null }) {
           <Row key={`${t.id}-${f.cam}`} icon={KIND_ICON.take} name={`Take ${t.idx} · cam ${f.cam}`} sub={`${t.duration.toFixed(1)} s`} onAdd={() => addTake(f.mp4!, t.duration, `Take ${t.idx}`)} />
         ))}
 
-      {(['screen', 'broll', 'image', 'music', 'sfx'] as const).map((k) => {
+      {(['screen', 'broll', 'overlay', 'image', 'music', 'sfx'] as const).map((k) => {
         const items = list.filter((a) => a.kind === k);
         if (!items.length) return null;
         return (
           <div key={k} className="space-y-1">
-            <div className="pt-1 text-[11px] font-bold uppercase tracking-wide text-ink-3">{{ screen: 'Screen recordings', broll: 'B-roll', image: 'Images', music: 'Music', sfx: 'SFX' }[k]}</div>
+            <div className="pt-1 text-[11px] font-bold uppercase tracking-wide text-ink-3">{{ screen: 'Screen recordings', broll: 'B-roll', overlay: 'Overlays', image: 'Images', music: 'Music', sfx: 'SFX' }[k]}</div>
             {items.map((a) => (
               <Row
                 key={a.id}

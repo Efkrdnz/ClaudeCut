@@ -235,6 +235,7 @@ export async function runCommand(inp: CommandInput, ctx: JobCtx): Promise<Comman
   let transcript = lines.join('\n');
   if (transcript.length > 9000) transcript = transcript.slice(0, 9000) + '\n… (truncated)';
   const images = (db.prepare("SELECT * FROM assets WHERE kind='image' ORDER BY rowid DESC LIMIT 60").all() as any[]).map(rowToAsset);
+  const overlays = (db.prepare("SELECT * FROM assets WHERE kind='overlay' ORDER BY rowid DESC LIMIT 40").all() as any[]).map(rowToAsset);
 
   const prompt = readResource('prompts/edit-command.md')
     .replace('{{COMMAND}}', inp.command.replace(/"/g, '“'))
@@ -251,6 +252,7 @@ export async function runCommand(inp: CommandInput, ctx: JobCtx): Promise<Comman
     .replace('{{CLIPS}}', await clipsContext(inp))
     .replace('{{WHERE}}', where)
     .replace('{{AUDIO}}', audioSummary(tracks, duration))
+    .replace('{{OVERLAYS}}', overlays.length ? overlays.map((a) => `${a.id} = "${a.name}"${a.note ? ` (${a.note})` : ''}${a.duration ? `, ${a.duration.toFixed(1)} s` : ', image'}`).join('; ') : 'none imported')
     .replace('{{TRANS_PRESETS}}', [...transPresets.map((p) => `"${p.name}" (saved)`), ...TRANS_STYLES.map((t) => `"${t.def.name}"`)].join(', '))
     .replace('{{VISION}}', visionProvider() ? 'ON: you can use `visual` triggers and `target_object`' : 'OFF (no Gemini key): use markers for visual moments and needs_region for on-screen targets');
 
@@ -312,6 +314,16 @@ export async function runCommand(inp: CommandInput, ctx: JobCtx): Promise<Comman
     return { plan, moments: [], wordsSource: r.wordsSource, cleanup: { sources: r.sources } };
   }
 
+  // Overlays: the asset's file and length (by id, or by name)
+  for (const a of plan.actions.filter((x) => x.type === 'overlay')) {
+    const want = (a.asset ?? '').toLowerCase();
+    const o = overlays.find((x) => x.id === a.asset) ?? overlays.find((x) => x.name.toLowerCase() === want) ?? overlays.find((x) => want && x.name.toLowerCase().includes(want));
+    if (o) {
+      a.src = o.url;
+      a.src_duration = /\.(png|jpe?g|webp|gif)$/i.test(o.url) ? 0 : (o.duration ?? 0);
+      a.asset = o.name;
+    } else plan.notes.push(`There's no overlay called “${a.asset}” in your media (import one as “Overlay”).`);
+  }
   // Pulsing effects: lock the pulses to the music's beat (tempo and where the beats fall)
   const music = tracks.find((t) => t.kind === 'music' && t.a.bpm) ?? tracks.find((t) => t.a.bpm && t.a.beatConfidence >= 0.35);
   if (music?.a.bpm) {
