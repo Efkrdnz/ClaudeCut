@@ -7,7 +7,7 @@ import { api } from '../../lib/api';
 import { apply, useEdl } from '../../lib/edlStore';
 import { Button, cx } from '../../ui';
 import { PresetsPanel } from './Presets';
-import { VFX, type VfxKind } from '@shared/vfx';
+import { LEAK_IDS, LEAK_PALETTES, VFX, VFX_ANIMS, type VfxKind } from '@shared/vfx';
 import { AudioSection, ColorSection, CropSection, CurvesSection, HslSection, LutSection, VignetteSection, WheelsSection, SpeedSection, TextSection, TransformSection, TransitionSection } from './ClipProps';
 
 type PanelTab = 'decisions' | 'media' | 'inspector' | 'presets';
@@ -329,6 +329,31 @@ function FxInspector({ c, upd }: { c: Clip; upd(p: Partial<Clip>, label?: string
             />
             <span className="w-9 text-right font-mono">{Math.round(fx.amount * 100)}%</span>
           </label>
+          <label className="flex items-center justify-between gap-2 text-[12px] text-ink-2">
+            Animation
+            <select value={fx.anim ?? 'steady'} onChange={(e) => set({ anim: e.target.value === 'steady' ? undefined : e.target.value })} className="field h-7 w-36 px-2 text-[12px]" aria-label="Effect animation">
+              {VFX_ANIMS.map((v) => (
+                <option key={v.id} value={v.id}>
+                  {v.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          {fx.anim === 'pulse' && n('Pulses per second', fx.rate ?? 2, 'rate', 0.25, 0.1, 16)}
+          {fx.kind === 'leak' && (
+            <div className="flex flex-wrap items-center gap-1 text-[12px] text-ink-2">
+              <span className="mr-1">Colours</span>
+              {LEAK_IDS.map((pid) => (
+                <button
+                  key={pid}
+                  onClick={() => set({ palette: pid })}
+                  title={pid}
+                  className={cx('h-6 w-9 rounded-[5px] border', (fx.palette ?? 'warm') === pid ? 'border-gold' : 'border-line')}
+                  style={{ background: `linear-gradient(90deg, ${LEAK_PALETTES[pid].join(',')})` }}
+                />
+              ))}
+            </div>
+          )}
           <p className="text-[10px] text-ink-3">{VFX.find((v) => v.id === fx.kind)?.hint}. Works on everything underneath while it’s on the timeline; trim it on X1 to choose when.</p>
         </>
       )}

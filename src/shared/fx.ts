@@ -4,7 +4,7 @@
  * the ffmpeg export and the AI command builder.
  */
 import { z } from 'zod';
-import { VFX_IDS } from './vfx';
+import { LEAK_IDS, VFX_ANIM_IDS, VFX_IDS } from './vfx';
 
 const N = z.number().finite();
 export const RegionSchema = z.object({ x: N, y: N, w: N, h: N }); // top-left + size, 0..1
@@ -75,7 +75,15 @@ export const FxSchema = z.discriminatedUnion('type', [
   }),
   z.object({ type: z.literal('zoom'), scale: N.min(1.02).max(3).default(1.25), x: N.default(0.5), y: N.default(0.5) }),
   // A picture effect (glitch, VHS, grain, …) on everything underneath while it's on the timeline (vfx.ts)
-  z.object({ type: z.literal('vfx'), kind: z.enum(VFX_IDS), amount: N.min(0).max(1).default(0.6) }),
+  z.object({
+    type: z.literal('vfx'),
+    kind: z.enum(VFX_IDS),
+    amount: N.min(0).max(1).default(0.6),
+    anim: z.enum(VFX_ANIM_IDS).optional(), // how the strength moves over the clip (steady when unset)
+    rate: N.min(0.1).max(16).optional(), // pulses per second (anim 'pulse')
+    phase: N.optional(), // seconds into the clip of the first pulse (lines pulses up with the beat)
+    palette: z.enum(LEAK_IDS).optional(), // light leak colours
+  }),
   z.object({ type: z.literal('shake'), intensity: N.min(0.002).max(0.08).default(0.015) }),
 ]);
 export type Fx = z.infer<typeof FxSchema>;

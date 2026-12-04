@@ -6,13 +6,13 @@ import { findOccurrences, type TWord } from './align';
 import { newId, r3, RAMP_PRESETS, setRamp, setSpeed, splitAt, type Clip, type Ramp } from './edl';
 export type { Clip };
 import type { Fx, Region, TransDef } from './fx';
-import { VFX, VFX_IDS, type VfxKind } from './vfx';
+import { LEAK_IDS, VFX, VFX_ANIM_IDS, VFX_IDS, type LeakPalette, type VfxAnim, type VfxKind } from './vfx';
 import { trackAt, unionBox, type Track } from './track';
 import { keyframes, propAt, type Keyframe, type Prop } from './anim';
 import { clipEnd, type Edl } from './edl';
 import { prevOnLane, TRANS_IDS } from './transitions';
 
-export type TriggerKind = 'phrase' | 'visual' | 'visible' | 'audio' | 'markers' | 'times' | 'playhead' | 'selection' | 'every';
+export type TriggerKind = 'phrase' | 'visual' | 'visible' | 'audio' | 'markers' | 'times' | 'playhead' | 'selection' | 'every' | 'cuts';
 export type ActionType = 'sticker' | 'text' | 'counter' | 'sfx' | 'flash' | 'highlight' | 'zoom' | 'shake' | 'animate' | 'transition' | 'crop' | 'adjust' | 'cut' | 'marker' | 'speed' | 'effect';
 /** Which clips an action changes: the clip at each moment (default), every picture clip, the selected ones, or every clip cut from the same video. */
 export type Scope = 'at_moments' | 'all' | 'selected' | 'same_source';
@@ -30,7 +30,7 @@ export interface EditAction {
   size?: number; // sticker/counter: fraction of width; text: px at 1080 wide
   x?: number;
   y?: number;
-  anim?: 'pop' | 'float' | 'none';
+  anim?: 'pop' | 'float' | 'none' | VfxAnim;
   at_region?: boolean; // place on / around the drawn region
   // counter
   prefix?: string;
@@ -44,8 +44,12 @@ export interface EditAction {
   count?: number;
   opacity?: number;
   style?: 'outline' | 'fill'; // highlight: an outline around the object (default) or a see-through tint over it
-  // effect: a picture effect (vfx.ts) while it lasts
+  // effect: a picture effect (vfx.ts) while it lasts, optionally animated
   effect?: VfxKind;
+  // (anim above also takes an effect animation: steady / build / fade / in-out / pulse / flicker)
+  rate?: number;
+  beat_at?: number; // timeline time of a beat (pulses line up with it; filled in from the music)
+  palette?: LeakPalette;
   // speed: steady `speed`, or a curve (`ramp` points over 0..1 of the stretch, or a `ramp_preset` id); smooth = optical flow
   speed?: number;
   ramp?: [number, number][];
@@ -127,6 +131,7 @@ export interface TriggerContext {
   playhead: number;
   selection: { start: number; end: number } | null;
   duration: number;
+  cuts?: number[]; // where one clip cuts to the next on the main video
 }
 
 /** Turn a trigger into concrete moments on the timeline. */
@@ -146,6 +151,8 @@ export function resolveTrigger(trig: EditPlan['trigger'], ctx: TriggerContext): 
           return { t: r3(trig.at === 'end' ? said[said.length - 1].end : said[0].start), label: `“${said.map((w) => w.w).join(' ')}”` };
         });
     }
+    case 'cuts':
+      return (ctx.cuts ?? []).filter((t) => t >= (trig.from ?? 0) - 1e-3 && t <= (trig.to ?? Infinity) + 1e-3).map((t) => ({ t: r3(t), label: 'cut' }));
     case 'markers':
       return [...ctx.markers].sort((a, b) => a.t - b.t).map((m) => ({ t: r3(m.t), label: m.label || 'marker' }));
     case 'times':
@@ -174,6 +181,29 @@ export interface BuildContext {
   sfxNames: string[];
 }
 
+/** Sticker / text animation (an effect animation name falls back to the default). */
+const popAnim = (x: EditAction['anim'], d: 'pop' | 'float'): 'pop' | 'float' | 'none' => (x === 'pop' || x === 'float' || x === 'none' ? x : d);
+
+/** An effect action → the effect (strength, animation, pulse rate, leak colours). */
+function vfxOf(a: EditAction, kind: VfxKind, start = 0): Fx {
+  return {
+    type: 'vfx',
+    kind,
+    amount: Math.max(0.05, Math.min(1, a.intensity ?? (kind === 'leak' ? 0.8 : 0.6))),
+    anim: a.anim && (VFX_ANIM_IDS as readonly string[]).includes(a.anim) && a.anim !== 'steady' ? (a.anim as VfxAnim) : undefined,
+    rate: a.anim === 'pulse' ? Math.max(0.1, Math.min(16, a.rate ?? 2)) : undefined,
+    phase: a.anim === 'pulse' && a.beat_at != null ? +(a.beat_at - start).toFixed(4) : undefined,
+    palette: kind === 'leak' && a.palette && LEAK_IDS.includes(a.palette) ? a.palette : undefined,
+  };
+}
+
+/** Where one clip cuts to the next on the main video (V1). */
+export const cutTimes = (e: Edl) =>
+  e.clips
+    .filter((c) => c.lane === 'V1' && c.src && e.clips.some((x) => x.id !== c.id && x.lane === 'V1' && Math.abs(clipEnd(x) - c.start) < 0.05))
+    .map((c) => c.start)
+    .sort((x, y) => x - y);
+
 /** Plan + approved moments → clips (all sharing one group id). */
 export function buildFxClips(plan: EditPlan, input: (number | { t: number; dur?: number; track?: Track; mask?: Moment['mask'] })[], b: BuildContext): { clips: Clip[]; group: string; warnings: string[] } {
   const group = newId();
@@ -194,7 +224,7 @@ export function buildFxClips(plan: EditPlan, input: (number | { t: number; dur?:
     // an effect over the whole video: one clip, whatever the moments are
     if (a.type === 'effect' && a.scope === 'all') {
       const kind = VFX_IDS.includes(a.effect as VfxKind) ? (a.effect as VfxKind) : 'glitch';
-      clips.push(fx(0, b.duration, { type: 'vfx', kind, amount: Math.max(0.05, Math.min(1, a.intensity ?? 0.6)) }, VFX.find((v) => v.id === kind)!.label));
+      clips.push(fx(0, b.duration, vfxOf(a, kind), VFX.find((v) => v.id === kind)!.label));
       continue;
     }
     if (a.type === 'counter') {
@@ -244,13 +274,13 @@ export function buildFxClips(plan: EditPlan, input: (number | { t: number; dur?:
           fx(
             at,
             dur,
-            { type: 'sticker', image: img, x: p.x, y: p.y, size: a.size ?? 0.09, anim: a.anim ?? 'float', label: a.label || undefined, track: tr?.length ? shift(tr, off) : undefined },
+            { type: 'sticker', image: img, x: p.x, y: p.y, size: a.size ?? 0.09, anim: popAnim(a.anim, 'float'), label: a.label || undefined, track: tr?.length ? shift(tr, off) : undefined },
             `Sticker${a.label ? ` ${a.label}` : ''}`,
           ),
         );
       } else if (a.type === 'text') {
         const p = place(a, 0.5, 0.3);
-        clips.push(fx(at, dur, { type: 'text', text: a.text ?? '', x: p.x, y: p.y, size: a.size ?? 90, color: a.color ?? '#ffffff', anim: a.anim ?? 'pop' }, `Text ${a.text ?? ''}`));
+        clips.push(fx(at, dur, { type: 'text', text: a.text ?? '', x: p.x, y: p.y, size: a.size ?? 90, color: a.color ?? '#ffffff', anim: popAnim(a.anim, 'pop') }, `Text ${a.text ?? ''}`));
       } else if (a.type === 'flash') {
         const tr = a.at_region ? trackOf(t) : undefined;
         if (a.at_region && !b.region && !tr?.length) warnings.push('Nothing located and no region drawn, so the flash covers the whole frame.');
@@ -300,7 +330,7 @@ export function buildFxClips(plan: EditPlan, input: (number | { t: number; dur?:
       } else if (a.type === 'effect') {
         const kind = VFX_IDS.includes(a.effect as VfxKind) ? (a.effect as VfxKind) : 'glitch';
         if (a.effect && kind !== a.effect) warnings.push(`No “${a.effect}” effect; used glitch.`);
-        clips.push(fx(at, dur, { type: 'vfx', kind, amount: Math.max(0.05, Math.min(1, a.intensity ?? 0.6)) }, VFX.find((v) => v.id === kind)!.label));
+        clips.push(fx(at, dur, vfxOf(a, kind, at), VFX.find((v) => v.id === kind)!.label));
       } else if (a.type === 'zoom') {
         const tr = a.at_region ? trackOf(t) : undefined;
         const u = tr?.length ? unionBox(trackAt(tr, off)) : null;

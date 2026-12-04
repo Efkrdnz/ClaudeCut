@@ -44,6 +44,7 @@ Vision is {{VISION}}.
   - `every`: 1 = each one (default), 2 = every other, 4 = every 4th; 0.5 = also halfway between beats (double time).
   - `from` / `to` (seconds) to limit it, e.g. from the playhead on.
   - Use the beat info above: if there's no steady beat, say so in `notes`.
+- `cuts`: every cut between clips on the main video ("on every cut", "between the clips"); `from` / `to` to limit it.
 - `markers`: the editor's dropped markers ("at the markers", "at each M").
 - `times`: explicit times ("at 0:12 and 0:40", in seconds).
 - `playhead`: "here" or "now".
@@ -77,7 +78,10 @@ Vision is {{VISION}}.
   - The clip gets longer or shorter (same footage); later clips move with it. Sound keeps its pitch.
 - `cut`: split clips at every moment, like the razor tool. `cut_target`: "music" (the Music lane), "picture" (the main video with its sound), "all" (every lane), "selected". Use it for "cut the music on every beat", "chop the video to the beat", "cut at each bar".
 - `marker`: drop a timeline marker at every moment (`label` optional). Use it for "mark the beats", "put markers on the drops so I can sync".
-- `effect`: a picture effect on everything for `duration` seconds (default 0.8): `effect` glitch / rgb (RGB split) / vhs / grain (film grain) / blur / pixelate / bw (black & white) / invert / strobe (white flashes) / mirror, `intensity` 0..1 (default 0.6). E.g. "glitch on every beat" → audio trigger + `{effect: "glitch", duration: 0.25}`; "black and white flashback here" → playhead + bw with a duration. `scope: "all"` puts ONE effect over the whole video whatever the trigger is ("make the whole thing VHS" → `{effect: "vhs", scope: "all"}`), so it combines with per-moment actions in the same plan.
+- `effect`: a picture effect on everything for `duration` seconds (default 0.8): `effect` glitch / rgb (RGB split) / vhs / grain (film grain) / blur / pixelate / bw (black & white) / invert / strobe (white flashes) / mirror / leak (light leak: soft drifting glows of colour), `intensity` 0..1 (default 0.6; leaks 0.8).
+  - `anim`: how the strength moves over the effect: steady (default), build (grows), fade (dies out), in-out, pulse (a hit `rate` times a second, e.g. the beat: BPM / 60), flicker.
+  - `palette` for leaks: warm (default), golden, pink, blue, rainbow.
+  - "light leaks on every cut" → `cuts` trigger + `{effect: "leak", duration: 1.2, offset: -0.6, anim: "in-out"}`; "pulse the glitch with the music" → `{effect: "glitch", scope: "all", anim: "pulse", rate: BPM/60}`. E.g. "glitch on every beat" → audio trigger + `{effect: "glitch", duration: 0.25}`; "black and white flashback here" → playhead + bw with a duration. `scope: "all"` puts ONE effect over the whole video whatever the trigger is ("make the whole thing VHS" → `{effect: "vhs", scope: "all"}`), so it combines with per-moment actions in the same plan.
 - `zoom`: punch-in `scale` (1.1–1.6), `duration`, `at_region` to zoom towards the region.
 - `shake`: `intensity` 0.005–0.04, `duration`.
 - `animate`: keyframes on a clip that is already there (like keyframing in CapCut), e.g. "slowly zoom in on the video", "fade the music out at the end", "slide the title in from the left", "spin it".

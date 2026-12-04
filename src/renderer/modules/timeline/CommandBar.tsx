@@ -3,7 +3,7 @@ import { Bot, Crosshair, RotateCcw, Scissors, Sparkles, Wand2, X } from 'lucide-
 import { DEFAULT_CLEANUP, type CleanupOptions, type SourceInfo } from '@shared/cleanup';
 import { CleanupCard } from './CleanupCard';
 import { addClips, edlDuration, newId, type Clip } from '@shared/edl';
-import { applyAnimations, applyCuts, applyMarkers, applySpeed, applyTransitions, buildFxClips, resolveTrigger, type EditPlan, type Moment } from '@shared/fxbuild';
+import { applyAnimations, applyCuts, applyMarkers, applySpeed, applyTransitions, buildFxClips, cutTimes, resolveTrigger, type EditPlan, type Moment } from '@shared/fxbuild';
 import { makeSmooth } from '../../lib/flow';
 import type { Job } from '@shared/types';
 import { api } from '../../lib/api';
@@ -59,7 +59,7 @@ interface Proposal {
 }
 
 /** Moments the app can work out again by itself (the rest come from the server: vision, audio). */
-const refindable = (plan: EditPlan) => ['phrase', 'markers', 'times', 'playhead', 'selection', 'every'].includes(plan.trigger.kind);
+const refindable = (plan: EditPlan) => ['phrase', 'markers', 'times', 'playhead', 'selection', 'every', 'cuts'].includes(plan.trigger.kind);
 
 /** Actions that don't need moments: crop / colour, scoped animation, transitions on every cut. */
 const needsMoments = (plan: EditPlan) =>
@@ -194,7 +194,7 @@ export function CommandBar({ timelineId }: { timelineId: string }) {
     if (!prop || !refindable(prop.plan)) return;
     const e = useEdl.getState().live!;
     const words = prop.plan.trigger.kind === 'phrase' ? (await api.timelineWords(e)).words : [];
-    const moments = resolveTrigger(prop.plan.trigger, { words, markers: e.markers, playhead: useEdl.getState().playhead, selection: null, duration: edlDuration(e) });
+    const moments = resolveTrigger(prop.plan.trigger, { words, markers: e.markers, playhead: useEdl.getState().playhead, selection: null, duration: edlDuration(e), cuts: cutTimes(e) });
     setProp({ ...prop, moments, picked: Object.fromEntries(moments.map((_, i) => [i, true])) });
   };
 

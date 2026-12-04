@@ -12,7 +12,7 @@ import { buildAss, buildSrt } from '../../shared/captions';
 import { clipEnd, cropOf, edlDuration, flowClip, isCropped, normaliseEdl, pictureFit, rampInverseExpr, spd, spdAt, srcAt, type Clip, type Edl } from '../../shared/edl';
 import { correctionToFfmpeg, LOOKS, type LookPreset } from '../../shared/audio';
 import { blinkRanges, outlineBox, outlineWidth, POP_EXPR, type Fx, type Region } from '../../shared/fx';
-import { pixelBlock, STROBE_HZ, VFX_BLUR, VHS_LINES, type VfxKind } from '../../shared/vfx';
+import { LEAK_H, LEAK_W, leakChannelExpr, pixelBlock, STROBE_HZ, VFX_BLUR, VFX_MIXED, vfxEnv, vfxEnvExpr, VHS_LINES, type VfxKind } from '../../shared/vfx';
 import { trackExpr, trackPresence, unionBox, type Track } from '../../shared/track';
 import { animated, baseValue, colorAnimated, colorAt, hasTransform, hslAt, propExpr, snapAnimated, toneAnimated, toneTableAt, vignetteAnimated } from '../../shared/anim';
 import { audioWindow, curveAt, curveExpr, customDef, dipColor, easeExpr, easeP, GLITCH_BANDS, GLITCH_HZ, glitchShiftExpr, isDip, layerWindow, RGB_MAX, TRANS_BLUR, transOf, type Trans } from '../../shared/transitions';
@@ -453,52 +453,108 @@ export function buildRender(e: Edl, opts: { assName: string; fontsDir: string; e
       }
     }
   }
-  // Picture effects (X1): glitch, VHS, grain, … on the picture underneath while they're on the timeline (vfx.ts)
+  // Picture effects (X1): glitch, VHS, grain, light leaks, … on the picture underneath while they're on the timeline
+  // (vfx.ts). Animated ones change their strength frame by frame, or fade the full effect in and out.
+  /** Timed commands for a filter over [a, b): one line per output frame. */
+  const cmdFile = (a: number, b: number, line: (t: number) => string) => {
+    const lines: string[] = [];
+    for (let q = 0; a + q / 30 < b; q++) lines.push(`${f3(a + q / 30)} [enter] ${line(a + q / 30)};`);
+    const name = `vfx_${fileN++}.cmd`;
+    files[name] = lines.join('\n') + '\n';
+    return name;
+  };
+  /** One effect at a fixed strength `a` from stream `inL` to `outL` (enable = when it's on). */
+  const vfxStatic = (kind: VfxKind, a: number, start: number, inL: string, outL: string, en: string) => {
+    const rgb = (frac: number) => {
+      const v = Math.round(frac * a * RGB_MAX * W);
+      return v ? `rgbashift=rh=${-v}:bh=${v}:edge=smear:enable='${en}'` : 'null';
+    };
+    if (kind === 'glitch') glitchStrips(a.toFixed(4), start, inL, `${outL}g`, en, () => `${rgb(0.6)},format=yuv420p[${outL}]`);
+    else if (kind === 'rgb') graph.push(`[${inL}]${rgb(1)},format=yuv420p[${outL}]`);
+    else if (kind === 'blur') graph.push(`[${inL}]gblur=sigma=${(a * VFX_BLUR * W).toFixed(2)}:enable='${en}'[${outL}]`);
+    else if (kind === 'bw') graph.push(`[${inL}]hue=s=${(1 - a).toFixed(3)}:enable='${en}'[${outL}]`);
+    else if (kind === 'invert') {
+      const ch = `'val+(maxval-2*val)*${a.toFixed(4)}'`;
+      graph.push(`[${inL}]format=rgb24,lutrgb=r=${ch}:g=${ch}:b=${ch}:enable='${en}',format=yuv420p[${outL}]`);
+    } else if (kind === 'pixelate') {
+      const bs = pixelBlock(a, W);
+      graph.push(`[${inL}]split[${outL}a][${outL}b]`);
+      graph.push(`[${outL}b]scale=${Math.max(1, Math.round(W / bs))}:${Math.max(1, Math.round(H / bs))}:flags=area,scale=${W}:${H}:flags=neighbor[${outL}p]`);
+      graph.push(`[${outL}a][${outL}p]overlay=0:0:enable='${en}'[${outL}]`);
+    } else if (kind === 'mirror') {
+      graph.push(`[${inL}]split[${outL}a][${outL}b]`);
+      graph.push(`[${outL}b]crop=iw/2:ih:0:0,hflip[${outL}m]`);
+      graph.push(`[${outL}a][${outL}m]overlay=x=W/2:y=0:enable='${en}'[${outL}]`);
+    } else if (kind === 'strobe')
+      graph.push(`[${inL}]drawbox=x=0:y=0:w=iw:h=ih:color=white@${(0.7 * a).toFixed(3)}:t=fill:enable='(${en})*lt(mod((t-${f3(start)})*${STROBE_HZ},1),0.5)'[${outL}]`);
+    else if (kind === 'grain') graph.push(`[${inL}]noise=alls=${Math.max(1, Math.round(a * 35))}:allf=t+u:enable='${en}'[${outL}]`);
+    else if (kind === 'vhs')
+      graph.push(
+        `[${inL}]${rgb(0.35)},eq=saturation=${(1 - 0.25 * a).toFixed(3)}:contrast=${(1 + 0.1 * a).toFixed(3)}:enable='${en}',gblur=sigma=${((0.6 * W) / 1080).toFixed(2)}:enable='${en}',` +
+          `drawgrid=w=iw:h=ih/${VHS_LINES}:t=${Math.max(1, Math.round(H / 1080))}:color=black@${(0.18 * a).toFixed(3)}:enable='${en}',noise=alls=${Math.max(1, Math.round(a * 20))}:allf=t:enable='${en}',format=yuv420p[${outL}]`,
+      );
+    else graph.push(`[${inL}]null[${outL}]`);
+  };
+  /** Glitch strips on stream inL with strength expression A; `tail` finishes the chain from the stripped stream. */
+  const glitchStrips = (A: string, start: number, inL: string, L: string, en: string, tail: () => string) => {
+    const K = `floor((t-${f3(start)})*20+0.000001)`;
+    graph.push(`[${inL}]split=${GLITCH_BANDS + 1}[${L}b0]${Array.from({ length: GLITCH_BANDS }, (_, b) => `[${L}s${b}]`).join('')}`);
+    let base = `${L}b0`;
+    for (let b = 0; b < GLITCH_BANDS; b++) {
+      const y0 = `floor(ih*${b}/${GLITCH_BANDS})`;
+      graph.push(`[${L}s${b}]crop=w=iw:h='floor(ih*${b + 1}/${GLITCH_BANDS})-${y0}':x=0:y='${y0}'[${L}c${b}]`);
+      graph.push(`[${base}][${L}c${b}]overlay=x='${glitchShiftExpr(A, K, 'main_w', String(b))}':y='floor(main_h*${b}/${GLITCH_BANDS})':eval=frame:enable='${en}'[${L}b${b + 1}]`);
+      base = `${L}b${b + 1}`;
+    }
+    graph.push(`[${base}]${tail()}`);
+  };
   if (!hidden.has('X1')) {
     for (const [i, c] of e.clips.filter((x) => x.lane === 'X1' && x.fx?.type === 'vfx').entries()) {
-      const { kind, amount: a } = c.fx as { kind: VfxKind; amount: number };
+      const fx = c.fx as Extract<Fx, { type: 'vfx' }>;
+      const a = fx.amount;
       if (a <= 0.001) continue;
-      const en = `between(t,${f3(c.start)},${f3(clipEnd(c))})`;
+      const s0 = c.start;
+      const s1 = clipEnd(c);
+      const en = `between(t,${f3(s0)},${f3(s1)})`;
       const L = `vfx${i}`;
-      const rgb = (frac: number) => {
-        const v = Math.round(frac * a * RGB_MAX * W);
-        return v ? `rgbashift=rh=${-v}:bh=${v}:edge=smear:enable='${en}'` : 'null';
-      };
-      if (kind === 'glitch') {
-        const K = `floor((t-${f3(c.start)})*20+0.000001)`;
-        graph.push(`[${last}]split=${GLITCH_BANDS + 1}[${L}b0]${Array.from({ length: GLITCH_BANDS }, (_, b) => `[${L}s${b}]`).join('')}`);
-        let base = `${L}b0`;
-        for (let b = 0; b < GLITCH_BANDS; b++) {
-          const y0 = `floor(ih*${b}/${GLITCH_BANDS})`;
-          graph.push(`[${L}s${b}]crop=w=iw:h='floor(ih*${b + 1}/${GLITCH_BANDS})-${y0}':x=0:y='${y0}'[${L}c${b}]`);
-          graph.push(`[${base}][${L}c${b}]overlay=x='${glitchShiftExpr(a.toFixed(4), K, 'main_w', String(b))}':y='floor(main_h*${b}/${GLITCH_BANDS})':eval=frame:enable='${en}'[${L}b${b + 1}]`);
-          base = `${L}b${b + 1}`;
-        }
-        graph.push(`[${base}]${rgb(0.6)},format=yuv420p[${L}]`);
-      } else if (kind === 'rgb') graph.push(`[${last}]${rgb(1)},format=yuv420p[${L}]`);
-      else if (kind === 'blur') graph.push(`[${last}]gblur=sigma=${(a * VFX_BLUR * W).toFixed(2)}:enable='${en}'[${L}]`);
-      else if (kind === 'bw') graph.push(`[${last}]hue=s=${(1 - a).toFixed(3)}:enable='${en}'[${L}]`);
-      else if (kind === 'invert') {
-        const ch = `'val+(maxval-2*val)*${a.toFixed(4)}'`;
-        graph.push(`[${last}]format=rgb24,lutrgb=r=${ch}:g=${ch}:b=${ch}:enable='${en}',format=yuv420p[${L}]`);
-      } else if (kind === 'pixelate') {
-        const bs = pixelBlock(a, W);
-        graph.push(`[${last}]split[${L}a][${L}b]`);
-        graph.push(`[${L}b]scale=${Math.max(1, Math.round(W / bs))}:${Math.max(1, Math.round(H / bs))}:flags=area,scale=${W}:${H}:flags=neighbor[${L}p]`);
-        graph.push(`[${L}a][${L}p]overlay=0:0:enable='${en}'[${L}]`);
-      } else if (kind === 'mirror') {
-        graph.push(`[${last}]split[${L}a][${L}b]`);
-        graph.push(`[${L}b]crop=iw/2:ih:0:0,hflip[${L}m]`);
-        graph.push(`[${L}a][${L}m]overlay=x=W/2:y=0:enable='${en}'[${L}]`);
-      } else if (kind === 'strobe')
-        graph.push(`[${last}]drawbox=x=0:y=0:w=iw:h=ih:color=white@${(0.7 * a).toFixed(3)}:t=fill:enable='${en}*lt(mod((t-${f3(c.start)})*${STROBE_HZ},1),0.5)'[${L}]`);
-      else if (kind === 'grain') graph.push(`[${last}]noise=alls=${Math.max(1, Math.round(a * 35))}:allf=t+u:enable='${en}'[${L}]`);
-      else if (kind === 'vhs')
+      const animated = !!fx.anim && fx.anim !== 'steady';
+      const envAt = (t: number) => vfxEnv(fx.anim, t - s0, c.duration, fx.rate, fx.phase);
+      const E = (v: string) => vfxEnvExpr(fx.anim, `${v}-${f3(s0)}`, c.duration, fx.rate, fx.phase);
+      if (fx.kind === 'leak') {
+        // glows rendered small with the shared formula, scaled up (they're soft), screen-blended
+        const k = `${a.toFixed(4)}*${E('T')}`;
+        const tt = `(T-${f3(s0)})`;
+        const pal = fx.palette ?? 'warm';
         graph.push(
-          `[${last}]${rgb(0.35)},eq=saturation=${(1 - 0.25 * a).toFixed(3)}:contrast=${(1 + 0.1 * a).toFixed(3)}:enable='${en}',gblur=sigma=${((0.6 * W) / 1080).toFixed(2)}:enable='${en}',` +
-            `drawgrid=w=iw:h=ih/${VHS_LINES}:t=${Math.max(1, Math.round(H / 1080))}:color=black@${(0.18 * a).toFixed(3)}:enable='${en}',noise=alls=${Math.max(1, Math.round(a * 20))}:allf=t:enable='${en}',format=yuv420p[${L}]`,
+          `color=c=black:s=${LEAK_W}x${LEAK_H}:r=30:d=${f3(D)},format=rgb24,geq=r='${leakChannelExpr(pal, 0, k, tt)}':g='${leakChannelExpr(pal, 1, k, tt)}':b='${leakChannelExpr(pal, 2, k, tt)}',scale=${W}:${H}:flags=bicubic,format=gbrp[${L}lk]`,
         );
-      else continue;
+        graph.push(`[${last}]format=gbrp[${L}m]`);
+        graph.push(`[${L}m][${L}lk]blend=all_mode=screen:enable='${en}',format=yuv420p[${L}]`);
+      } else if (!animated) vfxStatic(fx.kind, a, s0, last, L, en);
+      else if (VFX_MIXED.has(fx.kind)) {
+        // the full effect on a copy, faded in and out over the picture by the animation
+        graph.push(`[${last}]split[${L}a][${L}b]`);
+        vfxStatic(fx.kind, a, s0, `${L}b`, `${L}e`, '1');
+        const cmd = cmdFile(s0, s1, (t) => `colorchannelmixer@${L}x aa ${envAt(t).toFixed(3)}`);
+        graph.push(`[${L}e]format=rgba,sendcmd=f=${cmd},colorchannelmixer@${L}x=aa=0[${L}f]`);
+        graph.push(`[${L}a][${L}f]overlay=0:0:enable='${en}',format=yuv420p[${L}]`);
+      } else if (fx.kind === 'glitch' || fx.kind === 'rgb') {
+        const frac = fx.kind === 'glitch' ? 0.6 : 1;
+        const cmd = cmdFile(s0, s1, (t) => {
+          const v = Math.round(frac * a * envAt(t) * RGB_MAX * W);
+          return `rgbashift@${L}r rh ${-v}, [enter] rgbashift@${L}r bh ${v}`;
+        });
+        const tail = () => `sendcmd=f=${cmd},rgbashift@${L}r=rh=0:bh=0:edge=smear:enable='${en}',format=yuv420p[${L}]`;
+        if (fx.kind === 'glitch') glitchStrips(`(${a.toFixed(4)}*${E('t')})`, s0, last, `${L}g`, en, tail);
+        else graph.push(`[${last}]${tail()}`);
+      } else if (fx.kind === 'blur') {
+        const cmd = cmdFile(s0, s1, (t) => {
+          const sg = (a * envAt(t) * VFX_BLUR * W).toFixed(2);
+          return `gblur@${L}b sigma ${sg}, [enter] gblur@${L}b sigmaV ${sg}`;
+        });
+        graph.push(`[${last}]sendcmd=f=${cmd},gblur@${L}b=sigma=0:enable='${en}'[${L}]`);
+      } else if (fx.kind === 'bw') graph.push(`[${last}]hue=s='1-${a.toFixed(4)}*${E('t')}':enable='${en}'[${L}]`);
+      else vfxStatic(fx.kind, a, s0, last, L, en);
       last = L;
     }
   }

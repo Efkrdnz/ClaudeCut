@@ -366,7 +366,13 @@ Everything reusable lives in **Presets** (side panel tab), saved in the app (not
   - **Glitch** cuts the picture into 18 horizontal strips that jump sideways at random, 20 times a second. The "random" pattern comes from a fixed formula, so the preview (a WebGL shader) and the export (one overlay per strip) show the same strips on the same frames.
   - **RGB split** slides red left and blue right (ffmpeg's rgbashift in the export, the same shader in the preview).
   - **Iris** opens (or closes) a circle from the centre.
-- **Effects** (toolbar → **Effects**, or ask the AI): glitch, RGB split, VHS, film grain, blur, pixelate, black & white, invert, strobe, mirror.
+- **Effects** (toolbar → **Effects**, or ask the AI): glitch, RGB split, VHS, film grain, blur, pixelate, black & white, invert, strobe, mirror, **light leak**.
+  - **Animation:** steady, build up, fade out, in & out, pulse (hits *n* times a second) or flicker.
+    - Glitch, RGB split, blur and black & white change their actual strength.
+    - Invert, grain, VHS, mirror, strobe and pixelate fade between the clean and the full effect.
+    - The preview and the export use the same curves; per-frame commands drive the export.
+  - **Light leaks** are soft drifting glows of colour, screen-blended onto the picture: warm, golden, pink, blue or rainbow. They're generated (no image files) from one formula, rendered small and scaled up, the same in the preview and the export.
+  - **AI:** *"light leaks on every cut"* uses the new `cuts` trigger (every cut on the main video), and each leak swells in and out over its cut. *"Pulse a glitch to the beat"* takes the tempo and the beat positions from the music, so every hit lands on a beat.
   - Each is a clip on the Effects lane (X1). While it's on the timeline it changes the picture underneath; text and stickers stay clean.
   - It's added at the playhead (2 s), or over the selected clip. Inspector → Effect changes the kind and its strength; trim it on X1 to choose when.
   - From the AI: *"glitch on every beat"*, *"black and white flashback here"*, *"make the whole thing VHS"* (one effect over the whole video, combined with per-beat ones in the same request).

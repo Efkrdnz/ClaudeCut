@@ -1,0 +1,50 @@
+import { describe, expect, it } from 'vitest';
+import { leakChannelExpr, leakFrame, LEAK_H, LEAK_W, VFX_ANIM_IDS, vfxEnv, vfxEnvExpr } from '../src/shared/vfx';
+
+const run = (expr: string, vars: Record<string, number>) =>
+  new Function('clip', 'min', 'max', 'exp', 'floor', 'sin', 'pow', 'lt', 'if_', ...Object.keys(vars), `return ${expr.replace(/\bif\(/g, 'if_(')};`)(
+    (x: number, a: number, b: number) => Math.max(a, Math.min(b, x)),
+    Math.min,
+    Math.max,
+    Math.exp,
+    Math.floor,
+    Math.sin,
+    Math.pow,
+    (a: number, b: number) => (a < b ? 1 : 0),
+    (a: number, b: number, c: number) => (a ? b : c),
+    ...Object.values(vars),
+  );
+
+describe('effect animation', () => {
+  it.each(VFX_ANIM_IDS)('%s: the export expression follows the same curve as the preview', (anim) => {
+    for (let r = 0; r <= 3; r += 0.037) expect(run(vfxEnvExpr(anim, 'R', 3, 2.5), { R: r })).toBeCloseTo(vfxEnv(anim, r, 3, 2.5), 6);
+  });
+  it('shapes: build goes 0→1, fade 1→0, pulse hits on the beat', () => {
+    expect(vfxEnv('build', 0, 2)).toBe(0);
+    expect(vfxEnv('build', 2, 2)).toBe(1);
+    expect(vfxEnv('fade', 0, 2)).toBe(1);
+    expect(vfxEnv('pulse', 0.5, 4, 2)).toBeCloseTo(1); // a beat every 0.5 s
+    expect(vfxEnv('pulse', 0.7, 4, 2)).toBeLessThan(0.2);
+  });
+});
+
+describe('light leaks', () => {
+  it('the export draws the same glows as the preview', () => {
+    const px = new Uint8ClampedArray(LEAK_W * LEAK_H * 4);
+    for (const t of [0, 1.3, 4.2]) {
+      leakFrame('warm', t, 0.8, px);
+      for (const [x, y] of [
+        [5, 5],
+        [80, 45],
+        [150, 80],
+        [30, 70],
+      ]) {
+        const j = (y * LEAK_W + x) * 4;
+        for (const ch of [0, 1, 2] as const) {
+          const v = run(leakChannelExpr('warm', ch, '0.8', 'T'), { T: t, X: x, Y: y, W: LEAK_W, H: LEAK_H });
+          expect(Math.abs(Math.min(255, v) - px[j + ch])).toBeLessThanOrEqual(1);
+        }
+      }
+    }
+  });
+});

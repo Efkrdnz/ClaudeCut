@@ -18,7 +18,8 @@
             "times",
             "playhead",
             "selection",
-            "every"
+            "every",
+            "cuts"
           ]
         },
         "phrase": {
@@ -154,7 +155,13 @@
             "enum": [
               "pop",
               "float",
-              "none"
+              "none",
+              "steady",
+              "build",
+              "fade",
+              "in-out",
+              "pulse",
+              "flicker"
             ]
           },
           "at_region": {
@@ -381,7 +388,21 @@
               "bw",
               "invert",
               "strobe",
-              "mirror"
+              "mirror",
+              "leak"
+            ]
+          },
+          "rate": {
+            "type": "number"
+          },
+          "palette": {
+            "type": "string",
+            "enum": [
+              "warm",
+              "golden",
+              "pink",
+              "blue",
+              "rainbow"
             ]
           }
         },

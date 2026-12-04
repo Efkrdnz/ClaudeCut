@@ -14,7 +14,7 @@ import { SFX_NAMES } from '../media/sfx';
 import { rowToAsset } from '../routes/assets';
 import { clipEnd, edlDuration, spd, srcAt, srcSpan, tlAt, type Edl } from '../../shared/edl';
 import { detectBorders } from '../media/borders';
-import { resolveTrigger, scopeTargets, type EditPlan, type Moment } from '../../shared/fxbuild';
+import { cutTimes, resolveTrigger, scopeTargets, type EditPlan, type Moment } from '../../shared/fxbuild';
 import type { TWord } from '../../shared/align';
 import { alignBoxes, frameMap, regionToFrame, type Track } from '../../shared/track';
 import type { Region } from '../../shared/fx';
@@ -312,12 +312,25 @@ export async function runCommand(inp: CommandInput, ctx: JobCtx): Promise<Comman
     return { plan, moments: [], wordsSource: r.wordsSource, cleanup: { sources: r.sources } };
   }
 
+  // Pulsing effects: lock the pulses to the music's beat (tempo and where the beats fall)
+  const music = tracks.find((t) => t.kind === 'music' && t.a.bpm) ?? tracks.find((t) => t.a.bpm && t.a.beatConfidence >= 0.35);
+  if (music?.a.bpm) {
+    const beats = onTimeline(music.clip, music.a.beats);
+    for (const a of plan.actions)
+      if (a.type === 'effect' && a.anim === 'pulse' && beats.length) {
+        const per = a.rate ?? music.a.bpm / 60;
+        // keep the editor's multiple of the beat (every beat, every other, twice per beat)
+        const mult = Math.max(0.25, Math.round((per / (music.a.bpm / 60)) * 4) / 4);
+        a.rate = +((music.a.bpm / 60) * mult).toFixed(4);
+        a.beat_at = beats[0];
+      }
+  }
   ctx.step('Finding the moments', 0.5);
   // A highlight always sits on the target.
   for (const a of plan.actions) if (a.type === 'highlight') a.at_region = true;
   let beatGrid: CommandResult['beatGrid'] = null;
   let samples: Sample[] | null = null;
-  let moments: Moment[] = resolveTrigger(plan.trigger, { words, markers: inp.edl.markers.map((m) => ({ t: m.t, label: m.label })), playhead: inp.playhead, selection: inp.selection, duration });
+  let moments: Moment[] = resolveTrigger(plan.trigger, { words, markers: inp.edl.markers.map((m) => ({ t: m.t, label: m.label })), playhead: inp.playhead, selection: inp.selection, duration, cuts: cutTimes(inp.edl) });
 
   if (plan.trigger.kind === 'visual') {
     if (!vision) {

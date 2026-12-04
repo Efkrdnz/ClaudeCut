@@ -14,7 +14,7 @@ import { trackAt, unionBox } from '@shared/track';
 import { colorAnimated, colorAt, hslAt, snapAnimated, toneAnimated, toneTableAt, vignetteAt, fadeAt, propAt, textStyleOf, transformAt, type TextStyle } from '@shared/anim';
 import { audioLayersAt, laneLayersAt, RGB_MAX, TRANS_BLUR, transLook } from '@shared/transitions';
 import { applyGlitch } from '../../lib/glFx';
-import { pixelBlock, STROBE_HZ, VFX_BLUR, VHS_LINES, vfxTick, type VfxKind } from '@shared/vfx';
+import { leakFrame, LEAK_H, LEAK_W, pixelBlock, STROBE_HZ, VFX_BLUR, VFX_MIXED, vfxEnv, VHS_LINES, vfxTick, type LeakPalette, type VfxKind } from '@shared/vfx';
 import { colorAffine, curvesLut, toneNeutral, isNeutral, svgMatrix, vignetteOn, vignetteRadii, type ColorAdjust, type Curves, type Vignette } from '@shared/color';
 import { bake3d, BAKE_N, HALD_N, parseCube, type CubeLut, type Wheels } from '@shared/lut';
 import { gradeOf, lut3dKey, needs3d, type Grade } from '@shared/grade';
@@ -437,6 +437,40 @@ function replaceWith(g: CanvasRenderingContext2D, src: CanvasImageSource, filter
   g.drawImage(src, 0, 0, CW, CH);
   g.restore();
 }
+let vfxO: HTMLCanvasElement | null = null;
+let leakC: HTMLCanvasElement | null = null;
+/** A light leak: soft glows (vfx.ts formula, small and scaled up) screen-blended onto the picture. */
+function drawLeak(g: CanvasRenderingContext2D, pal: LeakPalette, rel: number, k: number) {
+  leakC = scratch(leakC, LEAK_W, LEAK_H);
+  const lc = leakC.getContext('2d')!;
+  const im = lc.createImageData(LEAK_W, LEAK_H);
+  leakFrame(pal, rel, k, im.data);
+  lc.putImageData(im, 0, 0);
+  g.save();
+  g.globalCompositeOperation = 'screen';
+  g.imageSmoothingEnabled = true;
+  g.imageSmoothingQuality = 'high';
+  g.drawImage(leakC, 0, 0, CW, CH);
+  g.restore();
+}
+/** An effect clip at clip time rel: its strength follows the animation (mixed kinds fade the full effect in and out). */
+function animatedVfx(g: CanvasRenderingContext2D, fx: Extract<NonNullable<Clip['fx']>, { type: 'vfx' }>, rel: number, dur: number) {
+  const env = vfxEnv(fx.anim, rel, dur, fx.rate, fx.phase);
+  if (fx.kind === 'leak') return drawLeak(g, fx.palette ?? 'warm', rel, fx.amount * env);
+  if (!VFX_MIXED.has(fx.kind) || !fx.anim || fx.anim === 'steady') return applyVfx(g, fx.kind, fx.amount * env, rel);
+  if (env <= 0.001) return;
+  vfxO = scratch(vfxO, CW, CH);
+  const o = vfxO.getContext('2d')!;
+  o.clearRect(0, 0, CW, CH);
+  o.drawImage(g.canvas, 0, 0);
+  applyVfx(g, fx.kind, fx.amount, rel);
+  if (env < 0.999) {
+    g.save();
+    g.globalAlpha = 1 - env;
+    g.drawImage(vfxO, 0, 0);
+    g.restore();
+  }
+}
 function applyVfx(g: CanvasRenderingContext2D, kind: VfxKind, a: number, rel: number) {
   if (a <= 0.001) return;
   const cv = g.canvas as HTMLCanvasElement;
@@ -662,7 +696,7 @@ export function render(out: CanvasRenderingContext2D, e: Edl, t: number, playing
   if (!hidden.has('X1'))
     for (const c of e.clips) {
       if (c.lane !== 'X1' || c.fx?.type !== 'vfx' || t < c.start || t >= clipEnd(c)) continue;
-      applyVfx(g, c.fx.kind, c.fx.amount, t - c.start);
+      animatedVfx(g, c.fx, t - c.start, c.duration);
     }
   for (const c of v2) {
     if (c.src) continue;
