@@ -4,6 +4,7 @@
  * the ffmpeg export and the AI command builder.
  */
 import { z } from 'zod';
+import { VFX_IDS } from './vfx';
 
 const N = z.number().finite();
 export const RegionSchema = z.object({ x: N, y: N, w: N, h: N }); // top-left + size, 0..1
@@ -73,11 +74,13 @@ export const FxSchema = z.discriminatedUnion('type', [
       .optional(),
   }),
   z.object({ type: z.literal('zoom'), scale: N.min(1.02).max(3).default(1.25), x: N.default(0.5), y: N.default(0.5) }),
+  // A picture effect (glitch, VHS, grain, …) on everything underneath while it's on the timeline (vfx.ts)
+  z.object({ type: z.literal('vfx'), kind: z.enum(VFX_IDS), amount: N.min(0).max(1).default(0.6) }),
   z.object({ type: z.literal('shake'), intensity: N.min(0.002).max(0.08).default(0.015) }),
 ]);
 export type Fx = z.infer<typeof FxSchema>;
 
-export const FX_LABEL: Record<Fx['type'], string> = { adjust: 'Adjustment', sticker: 'Sticker', text: 'Text', counter: 'Counter', flash: 'Flash', zoom: 'Zoom', shake: 'Shake' };
+export const FX_LABEL: Record<Fx['type'], string> = { adjust: 'Adjustment', sticker: 'Sticker', text: 'Text', counter: 'Counter', flash: 'Flash', zoom: 'Zoom', shake: 'Shake', vfx: 'Effect' };
 
 /** Blink on/off: `count` blinks evenly spread over the clip; count 0 = solid tint. */
 export function blinkOn(count: number, rel: number, dur: number) {
@@ -163,6 +166,7 @@ export const TransSideSchema = z
     blur: CurveSchema, // 0..1 (1 = strongly blurred)
     rgb: CurveSchema, // RGB split 0..1: red slides left, blue right (1 = 2.5 % of the width)
     glitch: CurveSchema, // 0..1: horizontal strips jump sideways at random, 20 times a second
+    iris: CurveSchema, // circle reveal from the centre: radius 0..1 (1 = the whole frame shows)
     // reveal with a moving edge: dir is where the edge travels; keys = how much is shown (0..1)
     wipe: z.object({ dir: z.enum(['left', 'right', 'up', 'down']), keys: CurveSchema }),
   })

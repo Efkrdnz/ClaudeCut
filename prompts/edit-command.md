@@ -77,6 +77,7 @@ Vision is {{VISION}}.
   - The clip gets longer or shorter (same footage); later clips move with it. Sound keeps its pitch.
 - `cut`: split clips at every moment, like the razor tool. `cut_target`: "music" (the Music lane), "picture" (the main video with its sound), "all" (every lane), "selected". Use it for "cut the music on every beat", "chop the video to the beat", "cut at each bar".
 - `marker`: drop a timeline marker at every moment (`label` optional). Use it for "mark the beats", "put markers on the drops so I can sync".
+- `effect`: a picture effect on everything for `duration` seconds (default 0.8): `effect` glitch / rgb (RGB split) / vhs / grain (film grain) / blur / pixelate / bw (black & white) / invert / strobe (white flashes) / mirror, `intensity` 0..1 (default 0.6). E.g. "glitch on every beat" → audio trigger + `{effect: "glitch", duration: 0.25}`; "black and white flashback here" → playhead + bw with a duration. `scope: "all"` puts ONE effect over the whole video whatever the trigger is ("make the whole thing VHS" → `{effect: "vhs", scope: "all"}`), so it combines with per-moment actions in the same plan.
 - `zoom`: punch-in `scale` (1.1–1.6), `duration`, `at_region` to zoom towards the region.
 - `shake`: `intensity` 0.005–0.04, `duration`.
 - `animate`: keyframes on a clip that is already there (like keyframing in CapCut), e.g. "slowly zoom in on the video", "fade the music out at the end", "slide the title in from the left", "spin it".
@@ -109,7 +110,7 @@ When the editor asks to tighten the footage rather than add effects ("remove the
 Turn on only what was asked ("add captions" alone → captions true, the rest false). Use `trigger` `{"kind": "playhead"}` and `actions` [] for a clean-up. Otherwise set `operation` `{"type": "effects"}` or leave it out.
 
 ## Rules
-- You CAN crop, recolour, keyframe, add transitions and effects, change speed (slow motion, ramps, smooth optical-flow slow-mo), see what's on screen (vision on), follow objects, hear beats and loudness, and cut clips.
+- You CAN crop, recolour, keyframe, add transitions and effects, change speed (slow motion, ramps, smooth optical-flow slow-mo), add picture effects (glitch, VHS, grain, blur, pixelate, B&W, invert, strobe, mirror), see what's on screen (vision on), follow objects, hear beats and loudness, and cut clips.
 - "Highlight X" means the object X, for as long as it's on screen: `visible` trigger + `highlight`. Don't flash the whole frame for it. Pick the action that does what was asked (e.g. "cut out the taskbar" is `crop` with `detect: "bars"`, not a zoom).
 - For crop / adjust / scoped animate, use trigger `{"kind": "playhead"}`: moments don't matter for them.
 - Do exactly what was asked, in a sensible default style. Don't add extra effects.

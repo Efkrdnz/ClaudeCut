@@ -106,3 +106,32 @@ describe('glitch / RGB split', () => {
     expect(count(1)).toBeGreaterThan(count(0.2) * 1.8);
   });
 });
+
+describe('more transitions and effects', () => {
+  it('every new style is a valid, seamless definition', async () => {
+    const { TRANS_STYLES } = await import('../src/shared/transitions');
+    const { sanitizeTransDef } = await import('../src/shared/presets');
+    expect(TRANS_STYLES.length).toBeGreaterThanOrEqual(22);
+    for (const s of TRANS_STYLES) {
+      const clean = sanitizeTransDef(s.def);
+      // the incoming clip ends at its normal look; iris ends fully open
+      if (clean.in.iris) expect(clean.in.iris[clean.in.iris.length - 1][1]).toBeGreaterThanOrEqual(1);
+    }
+  });
+  it('iris opens a circle from the centre', async () => {
+    const { sideLook, TRANS_STYLES } = await import('../src/shared/transitions');
+    const def = TRANS_STYLES.find((s) => s.id === 'iris-open')!.def;
+    expect(sideLook(def, def.in, 0).iris).toBe(0);
+    expect(sideLook(def, def.in, 0.5).iris).toBeCloseTo(0.5);
+    expect(sideLook(def, def.in, 1).iris).toBe(1);
+  });
+  it('the AI effect action makes effect clips, and scope all covers the whole video once', async () => {
+    const { buildFxClips } = await import('../src/shared/fxbuild');
+    const plan = { understood: '', trigger: { kind: 'times' as const }, target_object: '', needs_region: false, region_prompt: '', notes: [], actions: [{ type: 'effect' as const, effect: 'glitch' as const, duration: 0.2 }, { type: 'effect' as const, effect: 'vhs' as const, scope: 'all' as const }] };
+    const b = buildFxClips(plan, [1, 2, 3], { region: null, duration: 10, icon: () => null, sfxUrl: () => '', sfxNames: [] });
+    expect(b.clips.filter((c) => c.fx?.type === 'vfx' && c.fx.kind === 'glitch').map((c) => c.start)).toEqual([1, 2, 3]);
+    const vhs = b.clips.filter((c) => c.fx?.type === 'vfx' && c.fx.kind === 'vhs');
+    expect(vhs).toHaveLength(1);
+    expect([vhs[0].start, vhs[0].duration]).toEqual([0, 10]);
+  });
+});

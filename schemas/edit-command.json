@@ -118,7 +118,8 @@
               "adjust",
               "cut",
               "marker",
-              "speed"
+              "speed",
+              "effect"
             ]
           },
           "offset": {
@@ -367,6 +368,21 @@
           },
           "smooth": {
             "type": "boolean"
+          },
+          "effect": {
+            "type": "string",
+            "enum": [
+              "glitch",
+              "rgb",
+              "vhs",
+              "grain",
+              "blur",
+              "pixelate",
+              "bw",
+              "invert",
+              "strobe",
+              "mirror"
+            ]
           }
         },
         "required": [

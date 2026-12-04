@@ -159,6 +159,19 @@
      },
      "minItems": 1,
      "maxItems": 24
+    },
+    "iris": {
+     "type": "array",
+     "items": {
+      "type": "array",
+      "items": {
+       "type": "number"
+      },
+      "minItems": 2,
+      "maxItems": 2
+     },
+     "minItems": 1,
+     "maxItems": 24
     }
    }
   },
@@ -288,6 +301,19 @@
      "maxItems": 24
     },
     "glitch": {
+     "type": "array",
+     "items": {
+      "type": "array",
+      "items": {
+       "type": "number"
+      },
+      "minItems": 2,
+      "maxItems": 2
+     },
+     "minItems": 1,
+     "maxItems": 24
+    },
+    "iris": {
      "type": "array",
      "items": {
       "type": "array",

@@ -14,6 +14,7 @@ import { trackAt, unionBox } from '@shared/track';
 import { colorAnimated, colorAt, hslAt, snapAnimated, toneAnimated, toneTableAt, vignetteAt, fadeAt, propAt, textStyleOf, transformAt, type TextStyle } from '@shared/anim';
 import { audioLayersAt, laneLayersAt, RGB_MAX, TRANS_BLUR, transLook } from '@shared/transitions';
 import { applyGlitch } from '../../lib/glFx';
+import { pixelBlock, STROBE_HZ, VFX_BLUR, VHS_LINES, vfxTick, type VfxKind } from '@shared/vfx';
 import { colorAffine, curvesLut, toneNeutral, isNeutral, svgMatrix, vignetteOn, vignetteRadii, type ColorAdjust, type Curves, type Vignette } from '@shared/color';
 import { bake3d, BAKE_N, HALD_N, parseCube, type CubeLut, type Wheels } from '@shared/lut';
 import { gradeOf, lut3dKey, needs3d, type Grade } from '@shared/grade';
@@ -402,6 +403,100 @@ let adjCanvas: HTMLCanvasElement | null = null;
 // Scratch canvas for tinting through outline masks.
 let tint: HTMLCanvasElement | null = null;
 
+// ── Picture effects (vfx.ts), applied to the picture layer in place ──
+let vfxA: HTMLCanvasElement | null = null;
+let vfxB: HTMLCanvasElement | null = null;
+let grainC: HTMLCanvasElement | null = null;
+const scratch = (c: HTMLCanvasElement | null, w: number, h: number) => {
+  const x = c ?? document.createElement('canvas');
+  if (x.width !== w || x.height !== h) Object.assign(x, { width: w, height: h });
+  return x;
+};
+/** Moving noise, drawn over the picture with 'overlay' (film grain / VHS noise). */
+function grain(g: CanvasRenderingContext2D, alpha: number) {
+  grainC = scratch(grainC, 320, 180);
+  const gc = grainC.getContext('2d')!;
+  const im = gc.createImageData(320, 180);
+  for (let i = 0; i < im.data.length; i += 4) {
+    const v = Math.random() * 255;
+    im.data[i] = im.data[i + 1] = im.data[i + 2] = v;
+    im.data[i + 3] = 255;
+  }
+  gc.putImageData(im, 0, 0);
+  g.save();
+  g.globalAlpha = alpha;
+  g.globalCompositeOperation = 'overlay';
+  g.imageSmoothingEnabled = false;
+  g.drawImage(grainC, 0, 0, CW, CH);
+  g.restore();
+}
+function replaceWith(g: CanvasRenderingContext2D, src: CanvasImageSource, filter = 'none') {
+  g.save();
+  g.filter = filter;
+  g.globalCompositeOperation = 'copy';
+  g.drawImage(src, 0, 0, CW, CH);
+  g.restore();
+}
+function applyVfx(g: CanvasRenderingContext2D, kind: VfxKind, a: number, rel: number) {
+  if (a <= 0.001) return;
+  const cv = g.canvas as HTMLCanvasElement;
+  const copy = () => {
+    vfxA = scratch(vfxA, CW, CH);
+    const x = vfxA.getContext('2d')!;
+    x.clearRect(0, 0, CW, CH);
+    x.drawImage(cv, 0, 0);
+    return vfxA;
+  };
+  if (kind === 'glitch' || kind === 'rgb') {
+    vfxB = scratch(vfxB, CW, CH);
+    const res = applyGlitch(copy(), (kind === 'glitch' ? 0.6 : 1) * a * RGB_MAX, kind === 'glitch' ? a : 0, vfxTick(rel), vfxB);
+    if (res) replaceWith(g, res);
+  } else if (kind === 'blur') replaceWith(g, copy(), `blur(${(a * VFX_BLUR * CW).toFixed(2)}px)`);
+  else if (kind === 'bw') replaceWith(g, copy(), `grayscale(${a.toFixed(3)})`);
+  else if (kind === 'invert') replaceWith(g, copy(), `invert(${a.toFixed(3)})`);
+  else if (kind === 'pixelate') {
+    const bs = pixelBlock(a, CW);
+    const w = Math.max(1, Math.round(CW / bs));
+    const h = Math.max(1, Math.round(CH / bs));
+    vfxB = scratch(vfxB, w, h);
+    const x = vfxB.getContext('2d')!;
+    x.imageSmoothingEnabled = true;
+    x.drawImage(cv, 0, 0, w, h);
+    g.save();
+    g.imageSmoothingEnabled = false;
+    g.globalCompositeOperation = 'copy';
+    g.drawImage(vfxB, 0, 0, CW, CH);
+    g.restore();
+  } else if (kind === 'mirror') {
+    const src = copy();
+    g.save();
+    g.translate(CW, 0);
+    g.scale(-1, 1);
+    g.drawImage(src, 0, 0, CW / 2, CH, 0, 0, CW / 2, CH);
+    g.restore();
+  } else if (kind === 'strobe') {
+    if ((rel * STROBE_HZ) % 1 < 0.5) {
+      g.save();
+      g.globalAlpha = 0.7 * a;
+      g.fillStyle = '#ffffff';
+      g.fillRect(0, 0, CW, CH);
+      g.restore();
+    }
+  } else if (kind === 'grain') grain(g, 0.2 * a);
+  else if (kind === 'vhs') {
+    vfxB = scratch(vfxB, CW, CH);
+    const res = applyGlitch(copy(), 0.35 * a * RGB_MAX, 0, 0, vfxB);
+    replaceWith(g, res ?? vfxA!, `saturate(${(1 - 0.25 * a).toFixed(3)}) contrast(${(1 + 0.1 * a).toFixed(3)}) blur(${(0.6 * S).toFixed(2)}px)`);
+    // scanlines: VHS_LINES dark lines down the frame (the export draws the same grid)
+    g.save();
+    g.fillStyle = `rgba(0,0,0,${(0.18 * a).toFixed(3)})`;
+    const step = CH / VHS_LINES;
+    for (let y = 0; y < CH; y += step) g.fillRect(0, y, CW, Math.max(1, step / 3));
+    g.restore();
+    grain(g, 0.1 * a);
+  }
+}
+
 // Scratch layer + output for glitch / RGB split transitions.
 let fxCanvas: HTMLCanvasElement | null = null;
 let fxOut: HTMLCanvasElement | null = null;
@@ -462,6 +557,13 @@ export function render(out: CanvasRenderingContext2D, e: Edl, t: number, playing
         else if (wp.dir === 'right') g.rect(0, 0, CW * wp.frac, CH);
         else if (wp.dir === 'up') g.rect(0, CH * (1 - wp.frac), CW, CH * wp.frac);
         else g.rect(0, 0, CW, CH * wp.frac);
+        g.clip();
+      }
+      // iris: a circle from the centre (radius as a fraction of the half-diagonal)
+      for (const ir of [look?.iris, lookOut?.iris]) {
+        if (ir == null) continue;
+        g.beginPath();
+        g.arc(CW / 2, CH / 2, Math.max(0, ir) * Math.hypot(CW / 2, CH / 2), 0, Math.PI * 2);
         g.clip();
       }
     }
@@ -556,6 +658,12 @@ export function render(out: CanvasRenderingContext2D, e: Edl, t: number, playing
       if (vga) drawVignette(g, vga, 0, 0, CW, CH);
     }
   }
+  // Picture effects (X1): glitch, VHS, grain, … on everything drawn so far, while they're on the timeline
+  if (!hidden.has('X1'))
+    for (const c of e.clips) {
+      if (c.lane !== 'X1' || c.fx?.type !== 'vfx' || t < c.start || t >= clipEnd(c)) continue;
+      applyVfx(g, c.fx.kind, c.fx.amount, t - c.start);
+    }
   for (const c of v2) {
     if (c.src) continue;
     else if (c.placeholder) {

@@ -7,6 +7,7 @@ import { api } from '../../lib/api';
 import { apply, useEdl } from '../../lib/edlStore';
 import { Button, cx } from '../../ui';
 import { PresetsPanel } from './Presets';
+import { VFX, type VfxKind } from '@shared/vfx';
 import { AudioSection, ColorSection, CropSection, CurvesSection, HslSection, LutSection, VignetteSection, WheelsSection, SpeedSection, TextSection, TransformSection, TransitionSection } from './ClipProps';
 
 type PanelTab = 'decisions' | 'media' | 'inspector' | 'presets';
@@ -282,7 +283,7 @@ function FxInspector({ c, upd }: { c: Clip; upd(p: Partial<Clip>, label?: string
   return (
     <div className="space-y-1.5 rounded-[7px] border border-line bg-panel p-2">
       <div className="text-[11px] font-bold uppercase tracking-wide text-ink-3">
-        {fx.type === 'flash' && (fx.track?.length || fx.mask) ? `highlight${fx.mask ? ' · follows its shape' : ' · follows it'}` : fx.type}
+        {fx.type === 'flash' && (fx.track?.length || fx.mask) ? `highlight${fx.mask ? ' · follows its shape' : ' · follows it'}` : fx.type === 'vfx' ? 'effect' : fx.type}
       </div>
       {'x' in fx && n('X (0–1)', fx.x, 'x')}
       {'y' in fx && n('Y (0–1)', fx.y, 'y')}
@@ -300,6 +301,37 @@ function FxInspector({ c, upd }: { c: Clip; upd(p: Partial<Clip>, label?: string
       )}
       {fx.type === 'flash' && n('Blinks (0 = steady)', fx.count, 'count', 1, 0, 20)}
       {fx.type === 'flash' && n('Opacity', fx.opacity, 'opacity', 0.05, 0.05, 1)}
+      {fx.type === 'vfx' && (
+        <>
+          <label className="flex items-center justify-between gap-2 text-[12px] text-ink-2">
+            Effect
+            <select value={fx.kind} onChange={(e) => upd({ fx: { ...fx, kind: e.target.value as VfxKind }, name: VFX.find((v) => v.id === e.target.value)?.label }, 'Change effect')} className="field h-7 w-36 px-2 text-[12px]" aria-label="Effect">
+              {VFX.map((v) => (
+                <option key={v.id} value={v.id}>
+                  {v.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="flex items-center gap-2 text-[12px] text-ink-2">
+            Strength
+            <input
+              type="range"
+              min={0}
+              max={1}
+              step={0.01}
+              defaultValue={fx.amount}
+              key={`${c.id}-amt-${fx.amount}`}
+              onPointerUp={(e) => set({ amount: Number((e.target as HTMLInputElement).value) })}
+              onKeyUp={(e) => set({ amount: Number((e.target as HTMLInputElement).value) })}
+              className="flex-1 accent-[var(--color-gold,#d4a72c)]"
+              aria-label="Effect strength"
+            />
+            <span className="w-9 text-right font-mono">{Math.round(fx.amount * 100)}%</span>
+          </label>
+          <p className="text-[10px] text-ink-3">{VFX.find((v) => v.id === fx.kind)?.hint}. Works on everything underneath while it’s on the timeline; trim it on X1 to choose when.</p>
+        </>
+      )}
       {fx.type === 'zoom' && n('Scale', fx.scale, 'scale', 0.05, 1.02, 3)}
       {fx.type === 'shake' && n('Intensity', fx.intensity, 'intensity', 0.002, 0.002, 0.08)}
       {(fx.type === 'text' || fx.type === 'flash') && (

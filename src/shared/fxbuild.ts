@@ -6,13 +6,14 @@ import { findOccurrences, type TWord } from './align';
 import { newId, r3, RAMP_PRESETS, setRamp, setSpeed, splitAt, type Clip, type Ramp } from './edl';
 export type { Clip };
 import type { Fx, Region, TransDef } from './fx';
+import { VFX, VFX_IDS, type VfxKind } from './vfx';
 import { trackAt, unionBox, type Track } from './track';
 import { keyframes, propAt, type Keyframe, type Prop } from './anim';
 import { clipEnd, type Edl } from './edl';
 import { prevOnLane, TRANS_IDS } from './transitions';
 
 export type TriggerKind = 'phrase' | 'visual' | 'visible' | 'audio' | 'markers' | 'times' | 'playhead' | 'selection' | 'every';
-export type ActionType = 'sticker' | 'text' | 'counter' | 'sfx' | 'flash' | 'highlight' | 'zoom' | 'shake' | 'animate' | 'transition' | 'crop' | 'adjust' | 'cut' | 'marker' | 'speed';
+export type ActionType = 'sticker' | 'text' | 'counter' | 'sfx' | 'flash' | 'highlight' | 'zoom' | 'shake' | 'animate' | 'transition' | 'crop' | 'adjust' | 'cut' | 'marker' | 'speed' | 'effect';
 /** Which clips an action changes: the clip at each moment (default), every picture clip, the selected ones, or every clip cut from the same video. */
 export type Scope = 'at_moments' | 'all' | 'selected' | 'same_source';
 
@@ -43,6 +44,8 @@ export interface EditAction {
   count?: number;
   opacity?: number;
   style?: 'outline' | 'fill'; // highlight: an outline around the object (default) or a see-through tint over it
+  // effect: a picture effect (vfx.ts) while it lasts
+  effect?: VfxKind;
   // speed: steady `speed`, or a curve (`ramp` points over 0..1 of the stretch, or a `ramp_preset` id); smooth = optical flow
   speed?: number;
   ramp?: [number, number][];
@@ -160,7 +163,7 @@ export function resolveTrigger(trig: EditPlan['trigger'], ctx: TriggerContext): 
   }
 }
 
-const DEFAULT_DUR: Record<ActionType, number> = { sticker: 1.2, text: 1.5, counter: 0, sfx: 0, flash: 0.8, highlight: 1.5, zoom: 0.8, shake: 0.5, animate: 1, transition: 0.5, crop: 0, adjust: 0, cut: 0, marker: 0, speed: 0 };
+const DEFAULT_DUR: Record<ActionType, number> = { sticker: 1.2, text: 1.5, counter: 0, sfx: 0, flash: 0.8, highlight: 1.5, zoom: 0.8, shake: 0.5, animate: 1, transition: 0.5, crop: 0, adjust: 0, cut: 0, marker: 0, speed: 0, effect: 0.8 };
 const SFX_LEN: Record<string, number> = { whoosh: 0.6, pop: 0.09, hit: 0.5, riser: 1.2, bing: 0.6, ding: 0.9, coin: 0.43, boom: 0.9 };
 
 export interface BuildContext {
@@ -188,6 +191,12 @@ export function buildFxClips(plan: EditPlan, input: (number | { t: number; dur?:
 
   for (const a of plan.actions) {
     const off = a.offset ?? 0;
+    // an effect over the whole video: one clip, whatever the moments are
+    if (a.type === 'effect' && a.scope === 'all') {
+      const kind = VFX_IDS.includes(a.effect as VfxKind) ? (a.effect as VfxKind) : 'glitch';
+      clips.push(fx(0, b.duration, { type: 'vfx', kind, amount: Math.max(0.05, Math.min(1, a.intensity ?? 0.6)) }, VFX.find((v) => v.id === kind)!.label));
+      continue;
+    }
     if (a.type === 'counter') {
       if (!ts.length) continue;
       const fromStart = (a.counter_from ?? 'beginning') === 'beginning';
@@ -288,6 +297,10 @@ export function buildFxClips(plan: EditPlan, input: (number | { t: number; dur?:
             `Highlight${plan.target_object ? ` ${plan.target_object.split('(')[0].trim()}` : ''}`,
           ),
         );
+      } else if (a.type === 'effect') {
+        const kind = VFX_IDS.includes(a.effect as VfxKind) ? (a.effect as VfxKind) : 'glitch';
+        if (a.effect && kind !== a.effect) warnings.push(`No “${a.effect}” effect; used glitch.`);
+        clips.push(fx(at, dur, { type: 'vfx', kind, amount: Math.max(0.05, Math.min(1, a.intensity ?? 0.6)) }, VFX.find((v) => v.id === kind)!.label));
       } else if (a.type === 'zoom') {
         const tr = a.at_region ? trackOf(t) : undefined;
         const u = tr?.length ? unionBox(trackAt(tr, off)) : null;

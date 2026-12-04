@@ -158,6 +158,68 @@ export const TRANS_STYLES: { id: string; def: TransDef }[] = [
     },
   },
   {
+    id: 'iris-open',
+    def: { name: 'Iris open', ease: 'smooth', overlap: true, out: {}, in: { iris: [[0, 0], [1, 1]] } },
+  },
+  {
+    id: 'iris-zoom',
+    def: { name: 'Iris punch', ease: 'out', overlap: true, out: { scale: [[0, 1], [1, 1.2]] }, in: { iris: [[0, 0], [0.7, 1]], scale: [[0, 1.3], [1, 1]] }, flash: { color: '#ffffff', keys: [[0, 0], [0.15, 0.5], [0.45, 0]] } },
+  },
+  {
+    id: 'push-up',
+    def: { name: 'Push up', ease: 'smooth', overlap: true, out: { y: [[0, 0], [1, -1]] }, in: { y: [[0, 1], [1, 0]] } },
+  },
+  {
+    id: 'whip-up',
+    def: { name: 'Whip pan ↑', ease: 'smooth', overlap: true, out: { y: [[0, 0], [1, -1]], blur: [[0, 0], [0.35, 1], [1, 1]] }, in: { y: [[0, 1], [1, 0]], blur: [[0, 1], [0.65, 1], [1, 0]] } },
+  },
+  {
+    id: 'zoom-out',
+    def: { name: 'Zoom out', ease: 'smooth', overlap: true, out: { scale: [[0, 1], [1, 0.5]], alpha: [[0.5, 1], [1, 0]] }, in: { scale: [[0, 1.5], [1, 1]], alpha: [[0, 0], [0.5, 1]] } },
+  },
+  {
+    id: 'spin-out',
+    // the incoming clip is drawn on top, so it waits (invisible) while the outgoing one spins away over black
+    def: { name: 'Spin out', ease: 'linear', overlap: true, out: { rotation: [[0, 0], [0.6, 200]], scale: [[0, 1], [0.6, 0.05]], alpha: [[0.5, 1], [0.6, 0]] }, in: { alpha: [[0, 0], [0.55, 0], [1, 1]], scale: [[0.55, 1.12], [1, 1]] } },
+  },
+  {
+    id: 'shake-cut',
+    def: {
+      name: 'Impact shake',
+      ease: 'linear',
+      overlap: false,
+      out: { scale: [[0, 1], [0.5, 1.08]] },
+      in: { x: [[0.5, 0.04], [0.56, -0.035], [0.62, 0.025], [0.7, -0.015], [0.8, 0.006], [0.9, 0]], y: [[0.5, -0.03], [0.58, 0.025], [0.66, -0.015], [0.76, 0.008], [0.9, 0]], scale: [[0.5, 1.1], [1, 1]], blur: [[0.5, 0.5], [0.7, 0]] },
+      flash: { color: '#ffffff', keys: [[0.45, 0], [0.5, 0.8], [0.6, 0]] },
+    },
+  },
+  {
+    id: 'flash-black',
+    def: { name: 'Blackout punch', ease: 'linear', overlap: false, out: { scale: [[0, 1], [0.5, 1.12]] }, in: { scale: [[0.5, 1.12], [1, 1]] }, flash: { color: '#000000', keys: [[0.3, 0], [0.5, 1], [0.7, 0]] } },
+  },
+  {
+    id: 'glitch-slide',
+    def: { name: 'Glitch slide', ease: 'smooth', overlap: true, out: { x: [[0, 0], [1, -0.4]], glitch: [[0, 0], [1, 0.8]], alpha: [[0.5, 1], [0.8, 0]] }, in: { x: [[0, 0.4], [1, 0]], glitch: [[0, 0.8], [1, 0]], rgb: [[0, 0.8], [1, 0]] } },
+  },
+  {
+    id: 'vhs-rewind',
+    def: {
+      name: 'VHS rewind',
+      ease: 'linear',
+      overlap: false,
+      out: { y: [[0, 0], [0.2, 0.02], [0.3, -0.03], [0.4, 0.05], [0.5, -0.08]], glitch: [[0, 0.2], [0.5, 1]], rgb: [[0, 0.3], [0.5, 1]], blur: [[0.3, 0], [0.5, 0.4]] },
+      in: { y: [[0.5, 0.08], [0.6, -0.05], [0.7, 0.02], [0.85, 0]], glitch: [[0.5, 1], [0.9, 0]], rgb: [[0.5, 1], [1, 0]], blur: [[0.5, 0.4], [0.7, 0]] },
+    },
+  },
+  {
+    id: 'drop-out',
+    def: { name: 'Fall away', ease: 'linear', overlap: true, out: { y: [[0, 0], [0.15, -0.03], [0.65, 1.2]], rotation: [[0, 0], [0.65, 25]] }, in: { alpha: [[0, 0], [0.5, 0], [0.9, 1]], scale: [[0.5, 0.9], [1, 1]] } },
+  },
+  {
+    id: 'twist',
+    def: { name: 'Twist zoom', ease: 'smooth', overlap: true, out: { rotation: [[0, 0], [1, 90]], scale: [[0, 1], [1, 2.5]], alpha: [[0.4, 1], [0.6, 0]], blur: [[0.3, 0], [1, 0.8]] }, in: { rotation: [[0, -90], [1, 0]], scale: [[0, 0.4], [1, 1]], alpha: [[0.4, 0], [0.6, 1]], blur: [[0, 0.8], [0.7, 0]] } },
+  },
+  {
     id: 'wipe-down',
     def: { name: 'Wipe down', ease: 'smooth', overlap: true, out: {}, in: { wipe: { dir: 'down', keys: [[0, 0], [1, 1]] } } },
   },
@@ -207,6 +269,7 @@ export interface Look {
   rgb: number; // RGB split 0..1
   glitch: number; // strip glitch 0..1
   tick: number; // which random glitch pattern (changes GLITCH_HZ times a second)
+  iris: number | null; // circle reveal radius (1 = all of it)
   wipe: null | { dir: 'left' | 'right' | 'up' | 'down'; frac: number }; // frac of the picture shown
 }
 
@@ -247,6 +310,7 @@ export function sideLook(def: TransDef, s: TransSide, p: number, dur = 1): Look 
     rgb: Math.max(0, Math.min(1, at(s.rgb, 0))),
     glitch: Math.max(0, Math.min(1, at(s.glitch, 0))),
     tick: Math.floor(Math.max(0, p) * dur * GLITCH_HZ + 1e-6),
+    iris: s.iris ? Math.max(0, curveAt(s.iris, q)) : null,
     wipe: s.wipe ? { dir: s.wipe.dir, frac: Math.max(0, Math.min(1, curveAt(s.wipe.keys, q))) } : null,
   };
 }
@@ -255,7 +319,7 @@ export function sideLook(def: TransDef, s: TransSide, p: number, dur = 1): Look 
 export function transLook(type: string, p: number, side: 'in' | 'out', def?: TransDef | null, dur = 1): Look {
   if (type === 'custom' && def) return sideLook(def, side === 'in' ? def.in : def.out, p, dur);
   const e = smooth(p);
-  const r: Look = { alpha: 1, dx: 0, dy: 0, scale: 1, rotation: 0, blur: 0, rgb: 0, glitch: 0, tick: 0, wipe: null };
+  const r: Look = { alpha: 1, dx: 0, dy: 0, scale: 1, rotation: 0, blur: 0, rgb: 0, glitch: 0, tick: 0, iris: null, wipe: null };
   if (side === 'in') {
     if (type === 'dissolve') r.alpha = p;
     else if (type === 'zoom-in') {

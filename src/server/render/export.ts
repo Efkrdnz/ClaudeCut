@@ -12,6 +12,7 @@ import { buildAss, buildSrt } from '../../shared/captions';
 import { clipEnd, cropOf, edlDuration, flowClip, isCropped, normaliseEdl, pictureFit, rampInverseExpr, spd, spdAt, srcAt, type Clip, type Edl } from '../../shared/edl';
 import { correctionToFfmpeg, LOOKS, type LookPreset } from '../../shared/audio';
 import { blinkRanges, outlineBox, outlineWidth, POP_EXPR, type Fx, type Region } from '../../shared/fx';
+import { pixelBlock, STROBE_HZ, VFX_BLUR, VHS_LINES, type VfxKind } from '../../shared/vfx';
 import { trackExpr, trackPresence, unionBox, type Track } from '../../shared/track';
 import { animated, baseValue, colorAnimated, colorAt, hasTransform, hslAt, propExpr, snapAnimated, toneAnimated, toneTableAt, vignetteAnimated } from '../../shared/anim';
 import { audioWindow, curveAt, curveExpr, customDef, dipColor, easeExpr, easeP, GLITCH_BANDS, GLITCH_HZ, glitchShiftExpr, isDip, layerWindow, RGB_MAX, TRANS_BLUR, transOf, type Trans } from '../../shared/transitions';
@@ -276,6 +277,8 @@ export function buildRender(e: Edl, opts: { assName: string; fontsDir: string; e
         const d = sd.s.wipe.dir;
         parts.push(d === 'left' ? `gte(X,W*(1-${fr}))` : d === 'right' ? `lte(X,W*${fr})` : d === 'up' ? `gte(Y,H*(1-${fr}))` : `lte(Y,H*${fr})`);
       }
+      // iris: a circle from the centre, radius as a fraction of the half-diagonal
+      if (sd.s.iris) parts.push(`lte(hypot(X-W/2,Y-H/2),max(0,${cv(sd, sd.s.iris, 'T')})*hypot(W/2,H/2))`);
       if (parts.length) f.push(`geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='alpha(X,Y)*${parts.join('*')}':enable='${win(sd)}'`);
     }
     // Glitch: the picture in GLITCH_BANDS strips, each overlaid with its own sideways shift (computed per frame,
@@ -448,6 +451,55 @@ export function buildRender(e: Edl, opts: { assName: string; fontsDir: string; e
         graph.push(`[${last}][adjv${i}m]overlay=0:0:format=auto:shortest=1:enable='${en}'[adjv${i}]`);
         last = `adjv${i}`;
       }
+    }
+  }
+  // Picture effects (X1): glitch, VHS, grain, … on the picture underneath while they're on the timeline (vfx.ts)
+  if (!hidden.has('X1')) {
+    for (const [i, c] of e.clips.filter((x) => x.lane === 'X1' && x.fx?.type === 'vfx').entries()) {
+      const { kind, amount: a } = c.fx as { kind: VfxKind; amount: number };
+      if (a <= 0.001) continue;
+      const en = `between(t,${f3(c.start)},${f3(clipEnd(c))})`;
+      const L = `vfx${i}`;
+      const rgb = (frac: number) => {
+        const v = Math.round(frac * a * RGB_MAX * W);
+        return v ? `rgbashift=rh=${-v}:bh=${v}:edge=smear:enable='${en}'` : 'null';
+      };
+      if (kind === 'glitch') {
+        const K = `floor((t-${f3(c.start)})*20+0.000001)`;
+        graph.push(`[${last}]split=${GLITCH_BANDS + 1}[${L}b0]${Array.from({ length: GLITCH_BANDS }, (_, b) => `[${L}s${b}]`).join('')}`);
+        let base = `${L}b0`;
+        for (let b = 0; b < GLITCH_BANDS; b++) {
+          const y0 = `floor(ih*${b}/${GLITCH_BANDS})`;
+          graph.push(`[${L}s${b}]crop=w=iw:h='floor(ih*${b + 1}/${GLITCH_BANDS})-${y0}':x=0:y='${y0}'[${L}c${b}]`);
+          graph.push(`[${base}][${L}c${b}]overlay=x='${glitchShiftExpr(a.toFixed(4), K, 'main_w', String(b))}':y='floor(main_h*${b}/${GLITCH_BANDS})':eval=frame:enable='${en}'[${L}b${b + 1}]`);
+          base = `${L}b${b + 1}`;
+        }
+        graph.push(`[${base}]${rgb(0.6)},format=yuv420p[${L}]`);
+      } else if (kind === 'rgb') graph.push(`[${last}]${rgb(1)},format=yuv420p[${L}]`);
+      else if (kind === 'blur') graph.push(`[${last}]gblur=sigma=${(a * VFX_BLUR * W).toFixed(2)}:enable='${en}'[${L}]`);
+      else if (kind === 'bw') graph.push(`[${last}]hue=s=${(1 - a).toFixed(3)}:enable='${en}'[${L}]`);
+      else if (kind === 'invert') {
+        const ch = `'val+(maxval-2*val)*${a.toFixed(4)}'`;
+        graph.push(`[${last}]format=rgb24,lutrgb=r=${ch}:g=${ch}:b=${ch}:enable='${en}',format=yuv420p[${L}]`);
+      } else if (kind === 'pixelate') {
+        const bs = pixelBlock(a, W);
+        graph.push(`[${last}]split[${L}a][${L}b]`);
+        graph.push(`[${L}b]scale=${Math.max(1, Math.round(W / bs))}:${Math.max(1, Math.round(H / bs))}:flags=area,scale=${W}:${H}:flags=neighbor[${L}p]`);
+        graph.push(`[${L}a][${L}p]overlay=0:0:enable='${en}'[${L}]`);
+      } else if (kind === 'mirror') {
+        graph.push(`[${last}]split[${L}a][${L}b]`);
+        graph.push(`[${L}b]crop=iw/2:ih:0:0,hflip[${L}m]`);
+        graph.push(`[${L}a][${L}m]overlay=x=W/2:y=0:enable='${en}'[${L}]`);
+      } else if (kind === 'strobe')
+        graph.push(`[${last}]drawbox=x=0:y=0:w=iw:h=ih:color=white@${(0.7 * a).toFixed(3)}:t=fill:enable='${en}*lt(mod((t-${f3(c.start)})*${STROBE_HZ},1),0.5)'[${L}]`);
+      else if (kind === 'grain') graph.push(`[${last}]noise=alls=${Math.max(1, Math.round(a * 35))}:allf=t+u:enable='${en}'[${L}]`);
+      else if (kind === 'vhs')
+        graph.push(
+          `[${last}]${rgb(0.35)},eq=saturation=${(1 - 0.25 * a).toFixed(3)}:contrast=${(1 + 0.1 * a).toFixed(3)}:enable='${en}',gblur=sigma=${((0.6 * W) / 1080).toFixed(2)}:enable='${en}',` +
+            `drawgrid=w=iw:h=ih/${VHS_LINES}:t=${Math.max(1, Math.round(H / 1080))}:color=black@${(0.18 * a).toFixed(3)}:enable='${en}',noise=alls=${Math.max(1, Math.round(a * 20))}:allf=t:enable='${en}',format=yuv420p[${L}]`,
+        );
+      else continue;
+      last = L;
     }
   }
   // PiP: face cam in a corner while b-roll / screen recording is up.

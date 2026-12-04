@@ -73,6 +73,11 @@ function drawTrans(g: CanvasRenderingContext2D, W: number, H: number, type: stri
       else g.rect(0, 0, W, H * f);
       g.clip();
     }
+    if (lk.iris != null) {
+      g.beginPath();
+      g.arc(W / 2, H / 2, Math.max(0, lk.iris) * Math.hypot(W / 2, H / 2), 0, Math.PI * 2);
+      g.clip();
+    }
     if (lk.rgb > 0.002 || lk.glitch > 0.002) {
       // glitch / RGB split through the same shader as the preview
       thumbIn ??= document.createElement('canvas');

@@ -31,6 +31,7 @@ import { useUi } from '../../lib/store';
 import { keyframeAt, TEXT_DEFAULT, toggleKeyframe, type Prop } from '@shared/anim';
 import { addClips, clipEnd, deleteClips, edlDuration, newId, normaliseEdl, splitAt, type Clip, type Edl } from '@shared/edl';
 import { CAPTION_STYLES } from '@shared/captions';
+import { VFX, type VfxKind } from '@shared/vfx';
 import type { AutoCutReport, Job } from '@shared/types';
 import { api } from '../../lib/api';
 import {
@@ -123,6 +124,46 @@ function addAdjustLayer() {
   const end = Math.max(s.playhead + 3, edlDuration(s.live));
   apply((x) => addClips(x, [{ id, lane: 'X1', start: s.playhead, duration: end - s.playhead, fx: { type: 'adjust', color: { contrast: 0.1, saturation: 0.15 } }, name: 'Adjustment' }]), 'Add adjustment layer');
   select([id]);
+}
+
+/** A picture effect on X1 at the playhead (2 s, or over the selected clip). */
+function addEffect(kind: VfxKind) {
+  const s = useEdl.getState();
+  if (!s.live) return;
+  const sel = s.live.clips.find((c) => c.id === s.selection[0] && c.lane !== 'X1');
+  const start = sel ? sel.start : s.playhead;
+  const dur = sel ? sel.duration : 2;
+  const id = newId();
+  apply((x) => addClips(x, [{ id, lane: 'X1', start, duration: dur, fx: { type: 'vfx', kind, amount: 0.6 }, name: VFX.find((v) => v.id === kind)!.label }]), `Add effect: ${kind}`);
+  select([id]);
+}
+function EffectsMenu() {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="relative">
+      <button title="Effects: glitch, VHS, grain, blur, … on the picture (at the playhead, or over the selected clip)" onClick={() => setOpen(!open)} className="flex h-8 items-center gap-1 rounded-[7px] px-2 text-[12px] font-semibold text-ink-2 hover:bg-raised" aria-label="Add effect" data-testid="effects-menu">
+        <Sparkles size={15} /> Effects
+      </button>
+      {open && (
+        <div className="absolute bottom-9 left-0 z-40 grid w-[300px] grid-cols-2 gap-1 rounded-[8px] border border-line bg-panel-2 p-1.5 shadow-2xl" onMouseLeave={() => setOpen(false)}>
+          {VFX.map((v) => (
+            <button
+              key={v.id}
+              onClick={() => {
+                addEffect(v.id);
+                setOpen(false);
+              }}
+              className="rounded-[6px] px-2 py-1 text-left hover:bg-raised"
+              data-testid={`vfx-${v.id}`}
+            >
+              <div className="text-[12px] font-semibold text-ink">{v.label}</div>
+              <div className="text-[10px] leading-tight text-ink-3">{v.hint}</div>
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
 }
 
 /** CapCut's keyframe button: key every transform property of the selected clip at the playhead (or remove them). */
@@ -461,6 +502,7 @@ function Toolbar() {
       <button title="Adjustment layer: colour everything underneath (from the playhead)" onClick={addAdjustLayer} className="flex h-8 items-center gap-1 rounded-[7px] px-2 text-[12px] font-semibold text-ink-2 hover:bg-raised" aria-label="Add adjustment layer">
         <SlidersHorizontal size={15} /> Adjust
       </button>
+      <EffectsMenu />
       <select
         value={live.captionStyle}
         onChange={(e) => apply((x) => ({ ...x, captionStyle: e.target.value }), 'Caption style')}
