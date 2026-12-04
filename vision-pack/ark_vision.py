@@ -467,8 +467,17 @@ def main():
         with open(a.plan) as f:
             plan = json.load(f)
     frames, times, _ = read_frames(a.video, a.start, a.end, a.fps)
+    reverse = bool(plan.get("reverse"))
+    if reverse:
+        # track backwards in time: the same tracker on the frames in reverse (times mirrored), flipped back at the end
+        span = times[-1]
+        frames = frames[::-1]
+        times = [round(span - t, 4) for t in times[::-1]]
+        plan["keys"] = [{"t": round(span - k["t"], 4), "boxes": k["boxes"]} for k in plan.get("keys", [])]
     if plan.get("keys"):
         keys = Keys(plan["keys"], times, a.fps)
+        if len(plan["keys"]) == 1:
+            keys.hold = 1e9  # one sighting: follow it to the end
     else:  # one sighting at the start, followed to the end (older callers)
         boxes = [[float(v) for v in b.split(",")] for b in (a.box or [])]
         keys = Keys([{"t": 0.0, "boxes": boxes}], times, a.fps)
@@ -485,6 +494,11 @@ def main():
     else:
         bxs, masks, backend = track_opencv(frames, keys, a.masks)
 
+    if reverse:
+        frames = frames[::-1]
+        bxs = bxs[::-1]
+        masks = masks[::-1] if masks else masks
+        times = [round(span - t, 4) for t in times[::-1]]
     os.makedirs(a.out, exist_ok=True)
     H, W = frames[0].shape[:2]
     fr = Framing(plan["map"], W, H) if plan.get("map") else None

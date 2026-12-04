@@ -34,3 +34,24 @@ describe('garbage matte masks', () => {
     expect(at(r.keep, 100, 60, 25)).toBe(0);
   });
 });
+
+describe('tracked mattes', () => {
+  it('a shape follows its track (offset and scale about its centre)', async () => {
+    const { shapeAt } = await import('../src/shared/matte');
+    const sh = { kind: 'rect' as const, mode: 'keep' as const, pts: [[0.4, 0.4], [0.6, 0.6]] as [number, number][], track: [[0, 0, 0, 1], [2, 0.2, -0.1, 2]] as [number, number, number, number][] };
+    const a = shapeAt(sh, 1);
+    expect(a.pts[0][0]).toBeCloseTo(0.5 + (0.4 - 0.5) * 1.5 + 0.1);
+    expect(a.pts[1][1]).toBeCloseTo(0.5 + 0.1 * 1.5 - 0.05);
+    expect(shapeAt(sh, 5).pts[0][0]).toBeCloseTo(0.5 - 0.2 + 0.2); // held after the end
+  });
+  it('tracker boxes become offsets from where the shape was drawn', async () => {
+    const { trackFromBoxes } = await import('../src/shared/matte');
+    const sh = { kind: 'ellipse' as const, mode: 'keep' as const, pts: [[0.1, 0.1], [0.3, 0.3]] as [number, number][] };
+    const anchor = { x: 0.1, y: 0.1, w: 0.2, h: 0.2 };
+    const tr = trackFromBoxes(sh, [0, 1, 2].map((k) => ({ t: 10 + k, x: 0.1 + 0.1 * k, y: 0.1, w: 0.2, h: 0.2 })), (s) => (s - 10) * 2, anchor);
+    expect(trackFromBoxes(sh, [{ t: 10, x: 0, y: 0, w: 0.4, h: 0.4 }], (s) => s, anchor, { scale: true })[0][3]).toBeCloseTo(2, 5);
+    expect(tr.map((p) => p[0])).toEqual([0, 2, 4]); // source time → clip time (half speed)
+    expect(tr[1][1]).toBeCloseTo(0.1, 5);
+    expect(tr[1][3]).toBeCloseTo(1, 5);
+  });
+});

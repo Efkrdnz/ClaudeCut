@@ -9,6 +9,8 @@ import { cx } from '../../ui';
 
 const HEADER_W = 150;
 const RULER_H = 24;
+/** While a clip is dragged, track layout is frozen as it was when the drag started (else rows resize under the pointer). */
+let layoutHold: Edl | null = null;
 /** Overlay tracks: the ones in use plus one empty one to put the next overlay on. */
 function showLane(e: Edl, id: LaneId) {
   const i = (OVERLAY_LANES as readonly string[]).indexOf(id);
@@ -144,7 +146,7 @@ export function Lanes() {
     >
       <div style={{ width: width + HEADER_W }} className="relative">
         <Ruler width={width} zoom={zoom} timeAt={timeAt} />
-        {live.lanes.filter((l) => showLane(live, l.id)).map((l) => (
+        {live.lanes.filter((l) => showLane(layoutHold ?? live, l.id)).map((l) => (
           <LaneRow key={l.id} edl={live} lane={l.id} width={width} zoom={zoom} timeAt={timeAt} onBand={startBand} />
         ))}
         {band && (
@@ -212,7 +214,7 @@ function LaneRow({ edl, lane, width, zoom, timeAt, onBand }: { edl: Edl; lane: L
   const rows = stackRows(clips);
   const nRows = Math.min(4, (rows.size ? Math.max(...rows.values()) : 0) + 1);
   // empty overlay tracks stay slim until something is put on them
-  const rowH = lane.startsWith('O') && !clips.length ? 22 : laneH(lane);
+  const rowH = lane.startsWith('O') && !(layoutHold ?? edl).clips.some((c) => c.lane === lane) ? 22 : laneH(lane);
   const h = rowH + (nRows - 1) * Math.round(rowH * 0.72);
   const tool = useEdl((s) => s.tool);
 
@@ -233,7 +235,7 @@ function LaneRow({ edl, lane, width, zoom, timeAt, onBand }: { edl: Edl; lane: L
   };
 
   return (
-    <div className="flex border-b border-line/70" style={{ height: h }}>
+    <div className="flex border-b border-line/70" style={{ height: h }} data-lane={lane}>
       <div className="sticky left-0 z-10 flex shrink-0 items-center gap-1 border-r border-line bg-panel px-2" style={{ width: HEADER_W }}>
         <span className="w-6 font-mono text-[11px] font-bold" style={{ color: info.color }}>
           {lane}
@@ -285,11 +287,18 @@ function ClipView({ c, edl, zoom, h, top, timeAt, dim }: { c: Clip; edl: Edl; zo
     const el = ev.currentTarget as HTMLElement;
     el.setPointerCapture(ev.pointerId);
     const x0 = ev.clientX;
+    const y0 = ev.clientY;
     const orig = { start: c.start, in: c.in ?? 0 };
+    // the track under the pointer (clips can move to another track of the same kind)
+    const laneAt = (x: number, y: number): LaneId | null => {
+      const hit = document.elementsFromPoint(x, y).find((n) => (n as HTMLElement).dataset?.lane) as HTMLElement | undefined;
+      const id = hit?.dataset.lane as LaneId | undefined;
+      return id && LANE_INFO[id].kind === LANE_INFO[c.lane].kind ? id : null;
+    };
     const tol = 8 / zoom;
     const ph = useEdl.getState().playhead;
     let moved = false;
-    const compute = (e: Edl, x: number) => {
+    const compute = (e: Edl, x: number, y = y0) => {
       const dt = (x - x0) / zoom;
       if (mode === 'move') {
         const s1 = snapTime(e, orig.start + dt, tol, c.id, [ph]);
@@ -297,24 +306,31 @@ function ClipView({ c, edl, zoom, h, top, timeAt, dim }: { c: Clip; edl: Edl; zo
         const ns = Math.abs(s1 - (orig.start + dt)) <= Math.abs(s2 - (orig.start + dt)) ? s1 : s2;
         const group = useEdl.getState().selection;
         if (group.length > 1 && group.includes(c.id)) return moveMany(e, group, ns - orig.start);
-        return moveClip(e, c.id, ns);
+        let lane = Math.abs(y - y0) > 6 ? laneAt(x, y) : null;
+        // only onto a track that has room there (no stacking clips on top of each other)
+        if (lane && lane !== c.lane && e.clips.some((o) => o.id !== c.id && o.lane === lane && o.start < ns + c.duration - 1e-3 && clipEnd(o) > ns + 1e-3)) lane = null;
+        return moveClip(e, c.id, ns, lane ?? undefined);
       }
       if (mode === 'slip') return slipClip(e, c.id, orig.in - dt * (c.speed ?? 1));
       const tt = snapTime(e, timeAt(x), tol, c.id, [ph]);
       return trimClip(e, c.id, mode, tt);
     };
+    // listen on the window: the clip's element is re-created when it moves to another track
     const onMove = (m: PointerEvent) => {
-      if (Math.abs(m.clientX - x0) > 2) moved = true;
-      if (moved) preview((e) => compute(e, m.clientX));
+      if (Math.abs(m.clientX - x0) > 2 || (mode === 'move' && Math.abs(m.clientY - y0) > 6)) moved = true;
+      if (moved && mode === 'move' && !layoutHold) layoutHold = useEdl.getState().live;
+      if (moved) preview((e) => compute(e, m.clientX, m.clientY));
     };
     const onUp = (u: PointerEvent) => {
-      el.removeEventListener('pointermove', onMove);
-      el.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      layoutHold = null;
       if (!moved) return cancelPreview();
-      apply((e) => compute(e, u.clientX), mode === 'move' ? 'Move clip' : mode === 'slip' ? 'Slip clip' : 'Trim clip');
+      apply((e) => compute(e, u.clientX, u.clientY), mode === 'move' ? 'Move clip' : mode === 'slip' ? 'Slip clip' : 'Trim clip');
     };
-    el.addEventListener('pointermove', onMove);
-    el.addEventListener('pointerup', onUp);
+    el.releasePointerCapture?.(ev.pointerId);
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
   };
 
   const onDown = (ev: React.PointerEvent) => {

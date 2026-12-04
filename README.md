@@ -337,7 +337,7 @@ Timelines can now be **9:16, 16:9, 1:1 or 4:5** (16:9 for gameplay). Add any vid
 - **Importing:** import any video or image as **Overlay** (Media → Import as → Overlay), e.g. stock light leaks, film burns, flares, dust, scratches, bokeh or paper textures. **+** puts it at the playhead, full length, mixed in with **Screen** (black disappears). A transparent PNG is added with Normal blend.
 - **Overlay tracks:** **O1–O6** sit above the b-roll, bottom to top, so overlays stack cleanly. An overlay goes on the first track that's free at that time.
   - The timeline shows the tracks in use plus one empty one.
-  - Inspector → Transform → **Track** moves a clip between B-roll and the overlay tracks.
+  - **Drag a clip up or down** to move it to another track of the same kind (video ↔ B-roll ↔ overlays, audio ↔ audio). It won't drop onto a track that already has a clip at that time. Inspector → Transform → **Track** does the same.
   - The AI puts each overlay you ask for on its own track.
 - **Green screen** (Inspector → Green screen, on any video clip): **Remove green**, **Remove blue** or **Auto**. Auto reads the screen colour from the edges of the frame.
   - **Similarity** sets how much disappears; raise it if bits of screen remain, lower it if the subject gets holes.
@@ -350,6 +350,9 @@ Timelines can now be **9:16, 16:9, 1:1 or 4:5** (16:9 for gameplay). Add any vid
   - **Protect:** the green screen can't remove what's inside, e.g. green clothes or props.
   - **Feather** softens the edges.
   - Shapes are stored on the footage itself, so they stay put when you move, scale or crop the clip.
+  - **Track** (per shape) makes a shape follow what's inside it. Put the playhead where the shape fits, then click Track. The vision pack's tracker (Lite is enough) follows the object forwards and backwards through the clip. The shape then moves with it in the preview and the export, using one mask per frame.
+    - Tick **Tracking also follows size** for things that move towards or away from the camera. It's off by default because tracker boxes drift in size.
+    - Click **Tracked ✓** to stop following and keep the shape where it is.
   - The preview and the export build the masks with the same rasteriser and blur. The export combines them as keep × screen(protect, key alpha), using built-in blend modes.
 - **Colour accuracy in exports:** videos that don't say how their colours were made are read the way the browser reads them: BT.709 for HD, BT.601 for SD. The export is written as BT.709 and tagged, so it matches the preview.
 - **Blend modes:** every picture clip has **Blend** (Inspector → Transform):

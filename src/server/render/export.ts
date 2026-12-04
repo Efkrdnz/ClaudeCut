@@ -19,7 +19,7 @@ import { audioWindow, curveAt, curveExpr, customDef, dipColor, easeExpr, easeP, 
 import type { Curve, TransSide } from '../../shared/fx';
 import { bake3d, cube3d, HALD_LEVEL, HALD_N, haldBytes, parseCube, type CubeLut } from '../../shared/lut';
 import { gradeOf, needs3d } from '../../shared/grade';
-import { matteHasProtect, matteOn, matteSize, pgm, rasterMatte } from '../../shared/matte';
+import { matteAt, matteHasProtect, matteOn, matteSize, matteTracked, pgm, rasterMatte } from '../../shared/matte';
 import { colorAffine, cube1d, cubeFromTable, toneNeutral, VIGNETTE_DEFAULT, isNeutral, mixerPass, mixerPasses, vignetteOn, vignetteRadii, type Affine, type ColorAdjust, type Vignette } from '../../shared/color';
 
 const IMAGE = /\.(png|jpe?g|webp)$/i;
@@ -287,13 +287,21 @@ export function buildRender(e: Edl, opts: { assName: string; fontsDir: string; e
       const sd = opts.dims?.get(c.src!);
       const aspect = sd ? (sd.w * (1 - cp.l - cp.r)) / (sd.h * (1 - cp.t - cp.b)) : W / H;
       const { w: mw, h: mh } = matteSize(aspect);
-      const masks = rasterMatte(m, cp, mw, mh);
+      const tracked = matteTracked(m);
+      // a still mask, or (shapes that follow something) one mask per frame of the chain (chain time 0 = c.start - o)
+      const nFrames = tracked ? Math.ceil((o + c.duration + w.post) * 30) + 1 : 1;
+      const frames = Array.from({ length: nFrames }, (_, i) => rasterMatte(tracked ? matteAt(m, i / 30 - o) : m, cp, mw, mh));
       const sigma = (m.feather * mw).toFixed(2);
       const L = `mt${k}`;
-      const maskIn = (bytes: Uint8Array, tag: string) => {
-        const name = `matte_${fileN++}_${tag}.pgm`;
-        files[name] = pgm(bytes, mw, mh);
-        inputs.push('-loop', '1', '-framerate', '30', '-t', f3(o + c.duration + w.post + 1), '-i', name);
+      const maskIn = (pick: (r: ReturnType<typeof rasterMatte>) => Uint8Array, tag: string) => {
+        const base = `matte_${fileN++}_${tag}`;
+        if (tracked) {
+          frames.forEach((r, i) => (files[`${base}_${String(i).padStart(5, '0')}.pgm`] = pgm(pick(r), mw, mh)));
+          inputs.push('-framerate', '30', '-start_number', '0', '-i', `${base}_%05d.pgm`);
+        } else {
+          files[`${base}.pgm`] = pgm(pick(frames[0]), mw, mh);
+          inputs.push('-loop', '1', '-framerate', '30', '-t', f3(o + c.duration + w.post + 1), '-i', `${base}.pgm`);
+        }
         const ix = n++;
         graph.push(`[${ix}:v]format=gray${m.feather > 0.0005 ? `,gblur=sigma=${sigma}` : ''}[${L}${tag}0]`);
         return `${L}${tag}0`;
@@ -303,12 +311,12 @@ export function buildRender(e: Edl, opts: { assName: string; fontsDir: string; e
       graph.push(`[${L}x]alphaextract[${L}ka]`);
       let alpha = `${L}ka`;
       if (matteHasProtect(m)) {
-        const P0 = maskIn(masks.protect, 'p');
+        const P0 = maskIn((r) => r.protect, 'p');
         graph.push(`[${P0}][${alpha}]scale2ref[${L}P][${L}ka1]`);
         graph.push(`[${L}ka1][${L}P]blend=all_mode=screen[${L}s]`);
         alpha = `${L}s`;
       }
-      const K0 = maskIn(masks.keep, 'k');
+      const K0 = maskIn((r) => r.keep, 'k');
       graph.push(`[${K0}][${alpha}]scale2ref[${L}K][${L}a2]`);
       graph.push(`[${L}a2][${L}K]blend=all_mode=multiply[${L}A]`);
       graph.push(`[${L}col][${L}A]alphamerge[${L}m]`);

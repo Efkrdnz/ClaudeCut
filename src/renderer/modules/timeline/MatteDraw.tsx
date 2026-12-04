@@ -6,7 +6,7 @@
 import { useEffect, useState } from 'react';
 import { updateClip, type Clip } from '@shared/edl';
 import { frameMap } from '@shared/track';
-import type { MatteShape } from '@shared/matte';
+import { shapeAt, type MatteShape } from '@shared/matte';
 import { apply, useEdl } from '../../lib/edlStore';
 import { stopMatte, useMatteUi } from '../../lib/fxUi';
 import { mediaSize } from './Preview';
@@ -130,7 +130,7 @@ export function MatteOverlay() {
     >
       <svg viewBox="0 0 100 100" preserveAspectRatio="none" className="pointer-events-none absolute inset-0 h-full w-full overflow-visible">
         {shapes.map((sh, i) => (
-          <polygon key={i} points={pts(outline(sh, m.toOut))} fill={`${COLOR[sh.mode]}22`} stroke={COLOR[sh.mode]} strokeWidth={0.35} strokeDasharray="1.2 0.8" vectorEffect="non-scaling-stroke" />
+          <polygon key={i} points={pts(outline(shapeAt(sh, Math.max(0, Math.min(c.duration, t - c.start))), m.toOut))} fill={`${COLOR[sh.mode]}22`} stroke={COLOR[sh.mode]} strokeWidth={0.35} strokeDasharray="1.2 0.8" vectorEffect="non-scaling-stroke" />
         ))}
         {drag &&
           (ui.kind === 'rect' ? (

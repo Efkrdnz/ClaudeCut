@@ -123,6 +123,8 @@ export const ClipSchema = z.object({
             kind: z.enum(['rect', 'ellipse', 'poly']),
             mode: z.enum(['keep', 'remove', 'protect']),
             pts: z.array(z.tuple([Num, Num])).min(2).max(64), // rect / ellipse: two corners; poly: the points
+            // follows something: [clip time, dx, dy, scale] (source fractions; scale about the shape's centre)
+            track: z.array(z.tuple([Num, Num, Num, Num])).max(20000).optional(),
           }),
         )
         .max(16),

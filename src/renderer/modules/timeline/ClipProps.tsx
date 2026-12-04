@@ -10,7 +10,7 @@ import { gradeOf, withGrade, type Grade } from '@shared/grade';
 import { api } from '../../lib/api';
 import { ChevronLeft, ChevronRight, Diamond, RotateCcw } from 'lucide-react';
 import { animated, curvesAt, hslAt, setSnap, snapAnimated, snapAt, snapsOf, toggleSnap, vignetteAnimated, type SnapKind, FONTS, keyframeAt, keyframes, keyTimes, LABELS, propAt, resetProps, setEase, setProp, TEXT_DEFAULT, textStyleOf, toggleKeyframe, WHEEL_KEYS, wheelKeys, wheelsAnimated, wheelsAt, type Ease, type Prop, type TextStyle, type WheelKey } from '@shared/anim';
-import { BLEND_MODES, cropOf, isCropped, isPicture, LANE_INFO, moveClip, OVERLAY_LANES, type LaneId, KEY_DEFAULT, minSpeed, srcAt, type BlendMode, type ChromaKey, pictureFit, RAMP_PRESETS, rampShape, setRamp, setSpeed, updateClip, type Clip, type Edl, type Ramp } from '@shared/edl';
+import { BLEND_MODES, cropOf, isCropped, isPicture, tlAt, LANE_INFO, moveClip, OVERLAY_LANES, type LaneId, KEY_DEFAULT, minSpeed, srcAt, type BlendMode, type ChromaKey, pictureFit, RAMP_PRESETS, rampShape, setRamp, setSpeed, updateClip, type Clip, type Edl, type Ramp } from '@shared/edl';
 import { flowState, makeSmooth, removeSmooth, useFlowJobs } from '../../lib/flow';
 import { startCrop, startMatte, stopCrop, stopMatte, useCropUi, useMatteUi } from '../../lib/fxUi';
 import { mediaSize } from './Preview';
@@ -18,6 +18,7 @@ import { prevOnLane, TRANSITIONS } from '@shared/transitions';
 import { LookPresets, TextPresets, TransitionLibrary, TransThumb } from './Presets';
 import { COLOR_INFO, COLOR_KEYS, COLOR_PRESETS, CURVE_CHANNELS, CURVE_PRESETS, curveFn, curvesNeutral, isNeutral, VIGNETTE_DEFAULT, vignetteOn, type ColorAdjust, type ColorKey, type CurveChannel, type Curves, type Vignette } from '@shared/color';
 import { apply, preview, setPlayhead, setPlaying, useEdl } from '../../lib/edlStore';
+import { shapeAt, shapeBox, trackFromBoxes } from '@shared/matte';
 import { Button, cx } from '../../ui';
 
 const UNITS: Record<Prop, { min: number; max: number; step: number; show(v: number): number; read(n: number): number; unit: string }> = {
@@ -669,6 +670,39 @@ export function MatteSection({ c }: { c: Clip }) {
     setPlaying(false);
     startMatte(c.id, kind, mode);
   };
+  // Follow what's inside shape i through the clip, from where it is at the playhead (vision pack tracker)
+  const [tracking, setTracking] = useState<{ i: number; step: string; p: number } | null>(null);
+  const [trackErr, setTrackErr] = useState<string | null>(null);
+  const [followSize, setFollowSize] = useState(false);
+  const track = async (i: number) => {
+    const cur = useEdl.getState().live?.clips.find((x) => x.id === c.id);
+    if (!cur?.matte || !cur.src) return;
+    setPlaying(false);
+    setTrackErr(null);
+    const ph = useEdl.getState().playhead;
+    const t = Math.max(cur.start, Math.min(cur.start + cur.duration - 0.01, ph));
+    const sh = shapeAt(cur.matte.shapes[i], t - cur.start);
+    const b = shapeBox(sh);
+    const box = { x: b.x0, y: b.y0, w: Math.max(0.005, b.x1 - b.x0), h: Math.max(0.005, b.y1 - b.y0) };
+    setTracking({ i, step: 'Starting the tracker', p: 0 });
+    try {
+      let j = (await api.trackMatte({ src: cur.src, from: srcAt(cur, cur.start), to: srcAt(cur, cur.start + cur.duration), at: srcAt(cur, t), box })).job;
+      while (j.status === 'running') {
+        await new Promise((r) => setTimeout(r, 700));
+        j = await api.job(j.id);
+        setTracking({ i, step: j.step ?? 'Tracking', p: j.progress ?? 0 });
+      }
+      if (j.status !== 'done') throw new Error(j.error ?? 'Tracking failed');
+      const samples = (j.result as { samples: { t: number; x: number; y: number; w: number; h: number }[] }).samples;
+      if (samples.length < 2) throw new Error('The tracker lost it straight away: try a bigger shape around something with clear detail.');
+      const tr = trackFromBoxes(sh, samples, (sT) => tlAt(cur, sT) - cur.start, box, { scale: followSize });
+      setShapes((list) => list.map((x, j2) => (j2 === i ? { ...sh, track: tr } : x)), 'Track matte shape');
+    } catch (x) {
+      setTrackErr((x as Error).message);
+    } finally {
+      setTracking(null);
+    }
+  };
   return (
     <Section title={`Matte${m?.shapes.length ? ` · ${m.shapes.length} shape${m.shapes.length === 1 ? '' : 's'}` : ''}`} right={drawingHere ? <button onClick={stopMatte} className="text-[11px] text-gold">Cancel</button> : undefined}>
       <div className="flex gap-1">
@@ -702,11 +736,35 @@ export function MatteSection({ c }: { c: Clip }) {
               </option>
             ))}
           </select>
+          {sh.track ? (
+            <button onClick={() => setShapes((list) => list.map((x, j) => (j === i ? { ...x, track: undefined } : x)), 'Stop tracking')} className="rounded-[5px] bg-payoff/20 px-1.5 text-[10px] font-semibold text-payoff" title="It follows something; click to stop">
+              Tracked ✓
+            </button>
+          ) : (
+            <button onClick={() => track(i)} disabled={!!tracking} className="rounded-[5px] bg-raised px-1.5 text-[10px] text-ink-2 hover:text-gold disabled:opacity-40" title="Follow what's inside it through the clip (from the playhead, forwards and backwards)" data-testid={`matte-track-${i}`}>
+              Track
+            </button>
+          )}
           <button onClick={() => setShapes((list) => list.filter((_, j) => j !== i), 'Remove matte shape')} className="text-ink-3 hover:text-rec" title="Delete this shape">
             ✕
           </button>
         </div>
       ))}
+      {!!m?.shapes.length && (
+        <label className="flex items-center gap-1.5 text-[10px] text-ink-3" title="Also grow and shrink the shape with the tracked object (for things moving towards or away from the camera)">
+          <input type="checkbox" checked={followSize} onChange={(e) => setFollowSize(e.target.checked)} />
+          Tracking also follows size
+        </label>
+      )}
+      {tracking && (
+        <div className="space-y-0.5">
+          <div className="text-[10px] text-gold">{tracking.step}…</div>
+          <div className="h-1.5 overflow-hidden rounded-full bg-black/40">
+            <div className="h-full bg-gold transition-[width]" style={{ width: `${Math.max(3, tracking.p * 100)}%` }} />
+          </div>
+        </div>
+      )}
+      {trackErr && <p className="text-[10px] text-rec">{trackErr}</p>}
       {m && (
         <label className="grid grid-cols-[70px_1fr_36px] items-center gap-1.5 text-[12px] text-ink-2" title="Soft edges">
           Feather

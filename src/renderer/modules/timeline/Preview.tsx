@@ -16,7 +16,7 @@ import { audioLayersAt, laneLayersAt, RGB_MAX, TRANS_BLUR, transLook } from '@sh
 import { applyGlitch } from '../../lib/glFx';
 import { applyKey } from '../../lib/glKey';
 import { MatteOverlay } from './MatteDraw';
-import { matteOn, matteSize, rasterMatte } from '@shared/matte';
+import { matteAt, matteOn, matteSize, matteTracked, rasterMatte } from '@shared/matte';
 import { burnFrame, leakFrame, LEAK_H, LEAK_W, pixelBlock, STROBE_HZ, VFX_BLUR, VFX_MIXED, vfxEnv, VHS_LINES, vfxTick, type LeakPalette, type VfxKind } from '@shared/vfx';
 import { colorAffine, curvesLut, toneNeutral, isNeutral, svgMatrix, vignetteOn, vignetteRadii, type ColorAdjust, type Curves, type Vignette } from '@shared/color';
 import { bake3d, BAKE_N, HALD_N, parseCube, type CubeLut, type Wheels } from '@shared/lut';
@@ -553,8 +553,9 @@ function applyVfx(g: CanvasRenderingContext2D, kind: VfxKind, a: number, rel: nu
 const matteCache = new Map<string, { keep: HTMLCanvasElement; protect: HTMLCanvasElement }>();
 let matteFrameK: HTMLCanvasElement | null = null;
 let matteFrameP: HTMLCanvasElement | null = null;
-function matteMasks(c: Clip, sw: number, sh: number, e: Edl) {
-  const m = c.matte!;
+function matteMasks(c: Clip, sw: number, sh: number, e: Edl, rel: number) {
+  // shapes that follow something: where they are now (to the frame)
+  const m = matteTracked(c.matte) ? matteAt(c.matte!, Math.round(rel * 30) / 30) : c.matte!;
   const cp = cropOf(c);
   const { w, h } = matteSize((sw * (1 - cp.l - cp.r)) / (sh * (1 - cp.t - cp.b)));
   const key = JSON.stringify([m, cp, w, h]);
@@ -705,7 +706,7 @@ export function render(out: CanvasRenderingContext2D, e: Edl, t: number, playing
         const el = IMAGE.test(c.src) ? imageFor(c.src) : videoFor(c.src, slot);
         const sw = el instanceof HTMLVideoElement ? el.videoWidth : el.naturalWidth;
         const sh = el instanceof HTMLVideoElement ? el.videoHeight : el.naturalHeight;
-        const masks = matted && sw && sh ? matteMasks(c, sw, sh, e) : null;
+        const masks = matted && sw && sh ? matteMasks(c, sw, sh, e, t - c.start) : null;
         src = applyKey(src, keyed ? c.key! : null, keyOut, masks) ?? src;
       }
       const res = fxOn ? applyGlitch(src, rgb * RGB_MAX, gl, tick, fxOut) : src;

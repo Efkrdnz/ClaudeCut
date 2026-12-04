@@ -80,3 +80,54 @@ export function pgm(bytes: Uint8Array, w: number, h: number): Uint8Array {
   out.set(bytes, head.length);
   return out;
 }
+
+// ── Tracking: a shape that follows something ───────────────────────────────
+export const matteTracked = (m: Matte | undefined | null) => !!m && m.shapes.some((s) => s.track && s.track.length > 1);
+
+/** Offset and scale of a tracked shape at clip time rel (straight lines between samples, held at the ends). */
+export function trackAt(tr: [number, number, number, number][], rel: number): { dx: number; dy: number; s: number } {
+  if (rel <= tr[0][0]) return { dx: tr[0][1], dy: tr[0][2], s: tr[0][3] };
+  for (let i = 1; i < tr.length; i++) {
+    if (rel <= tr[i][0]) {
+      const a = tr[i - 1];
+      const b = tr[i];
+      const k = (rel - a[0]) / (b[0] - a[0] || 1);
+      return { dx: a[1] + (b[1] - a[1]) * k, dy: a[2] + (b[2] - a[2]) * k, s: a[3] + (b[3] - a[3]) * k };
+    }
+  }
+  const z = tr[tr.length - 1];
+  return { dx: z[1], dy: z[2], s: z[3] };
+}
+/** The shape's box (source fractions). */
+export function shapeBox(sh: MatteShape) {
+  const xs = sh.pts.map((p) => p[0]);
+  const ys = sh.pts.map((p) => p[1]);
+  return { x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys) };
+}
+/** A shape where it is at clip time rel. */
+export function shapeAt(sh: MatteShape, rel: number): MatteShape {
+  if (!sh.track || sh.track.length < 2) return sh;
+  const { dx, dy, s } = trackAt(sh.track, rel);
+  const b = shapeBox(sh);
+  const cx = (b.x0 + b.x1) / 2;
+  const cy = (b.y0 + b.y1) / 2;
+  return { ...sh, pts: sh.pts.map(([x, y]) => [cx + (x - cx) * s + dx, cy + (y - cy) * s + dy] as [number, number]), track: undefined };
+}
+/** The whole matte at clip time rel. */
+export const matteAt = (m: Matte, rel: number): Matte => (matteTracked(m) ? { ...m, shapes: m.shapes.map((s) => shapeAt(s, rel)) } : m);
+
+/**
+ * Track samples from the tracker (source time, box centre and size in source fractions) → the shape's track
+ * (clip time, offset, scale) relative to where the shape is drawn. `tl` maps source time → clip time.
+ */
+export function trackFromBoxes(sh: MatteShape, boxes: { t: number; x: number; y: number; w: number; h: number }[], tl: (srcT: number) => number, anchor: { x: number; y: number; w: number; h: number }, opts: { scale?: boolean } = {}): [number, number, number, number][] {
+  // Trackers' box sizes drift even when the object doesn't change size, so size-following is opt-in
+  const raw = boxes.map((b) => [tl(b.t), b.x + b.w / 2 - (anchor.x + anchor.w / 2), b.y + b.h / 2 - (anchor.y + anchor.h / 2), opts.scale ? Math.min(3, Math.max(0.33, Math.sqrt((b.w * b.h) / Math.max(1e-9, anchor.w * anchor.h)))) : 1] as [number, number, number, number]);
+  raw.sort((a, b) => a[0] - b[0]);
+  // a light 3-sample smoothing (trackers jitter by a pixel or two)
+  return raw.map((p, i) => {
+    const q = raw.slice(Math.max(0, i - 1), i + 2);
+    const avg = (k: 1 | 2 | 3) => q.reduce((s, x) => s + x[k], 0) / q.length;
+    return [+p[0].toFixed(3), +avg(1).toFixed(5), +avg(2).toFixed(5), +avg(3).toFixed(4)] as [number, number, number, number];
+  });
+}
