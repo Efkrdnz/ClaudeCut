@@ -8,7 +8,7 @@ import { ColorAdjustSchema, CurvesSchema, FxSchema, HslSchema, LutRefSchema, Tra
 const SnapEase = z.enum(['linear', 'ease', 'hold']).optional();
 import { keyframes, mapSnaps, pinSnaps, PROPS, propAt, shiftKeyframes, type Prop } from './anim';
 
-export const LANES = ['X1', 'G1', 'T2', 'T1', 'O3', 'O2', 'O1', 'V2', 'V1', 'A1', 'A2', 'A3'] as const;
+export const LANES = ['X1', 'G1', 'T2', 'T1', 'O6', 'O5', 'O4', 'O3', 'O2', 'O1', 'V2', 'V1', 'A1', 'A2', 'A3'] as const;
 export type LaneId = (typeof LANES)[number];
 
 export const LANE_INFO: Record<LaneId, { name: string; kind: 'effect' | 'graphic' | 'title' | 'caption' | 'video' | 'audio'; color: string }> = {
@@ -16,6 +16,9 @@ export const LANE_INFO: Record<LaneId, { name: string; kind: 'effect' | 'graphic
   G1: { name: 'Graphics', kind: 'graphic', color: '#e8743b' },
   T2: { name: 'Titles', kind: 'title', color: '#d6a531' },
   T1: { name: 'Captions', kind: 'caption', color: '#9b6cf0' },
+  O6: { name: 'Overlay 6', kind: 'video', color: '#a8a23a' },
+  O5: { name: 'Overlay 5', kind: 'video', color: '#b4a233' },
+  O4: { name: 'Overlay 4', kind: 'video', color: '#bea22d' },
   O3: { name: 'Overlay 3', kind: 'video', color: '#c9a227' },
   O2: { name: 'Overlay 2', kind: 'video', color: '#d9a03f' },
   O1: { name: 'Overlay 1', kind: 'video', color: '#e0904a' },
@@ -110,6 +113,22 @@ export const ClipSchema = z.object({
   speed: Num.min(0.05).max(16).optional(), // playback speed (2 = twice as fast); duration is timeline time
   // green / blue screen removal: pixels near `color` become see-through (ffmpeg colorkey maths), green/blue spill reduced
   key: z.object({ color: z.string(), similarity: Num.min(0.01).max(1), smooth: Num.min(0).max(1), spill: Num.min(0).max(1) }).optional(),
+  // garbage matte: shapes in source fractions (keep = only inside survives; remove = inside goes; protect = the key can't
+  // touch inside), soft edges by `feather` (fraction of the picture width) — see matte.ts
+  matte: z
+    .object({
+      shapes: z
+        .array(
+          z.object({
+            kind: z.enum(['rect', 'ellipse', 'poly']),
+            mode: z.enum(['keep', 'remove', 'protect']),
+            pts: z.array(z.tuple([Num, Num])).min(2).max(64), // rect / ellipse: two corners; poly: the points
+          }),
+        )
+        .max(16),
+      feather: Num.min(0).max(0.2).default(0.01),
+    })
+    .optional(),
   // how a picture clip mixes with what's under it (overlays: light leaks / film burns / dust on black → screen)
   blend: z.enum(['normal', 'screen', 'add', 'multiply', 'overlay', 'lighten', 'darken']).optional(),
   // speed ramp: [seconds into the clip (timeline), speed] points, straight lines between, held at the ends (replaces `speed`)
@@ -561,8 +580,8 @@ export const BLEND_IMPL: Record<BlendMode, { canvas: GlobalCompositeOperation; f
 };
 
 /** Picture lanes, bottom to top: the main video, b-roll, then the overlay tracks. */
-export const PICTURE_LANES = ['V1', 'V2', 'O1', 'O2', 'O3'] as const;
-export const OVERLAY_LANES = ['O1', 'O2', 'O3'] as const;
+export const PICTURE_LANES = ['V1', 'V2', 'O1', 'O2', 'O3', 'O4', 'O5', 'O6'] as const;
+export const OVERLAY_LANES = ['O1', 'O2', 'O3', 'O4', 'O5', 'O6'] as const;
 export const isPicture = (lane: string) => (PICTURE_LANES as readonly string[]).includes(lane);
 /** The first overlay track that's free over [start, start + dur) (O1 when all are busy). */
 export function freeOverlayLane(e: Edl, start: number, dur: number): LaneId {

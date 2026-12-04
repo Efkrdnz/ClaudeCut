@@ -9,7 +9,7 @@ import { Button, cx } from '../../ui';
 import { PresetsPanel } from './Presets';
 import { LEAK_IDS, LEAK_PALETTES, VFX, VFX_ANIMS, type VfxKind } from '@shared/vfx';
 import { freeOverlayLane, isPicture } from '@shared/edl';
-import { AudioSection, ColorSection, CropSection, KeySection, CurvesSection, HslSection, LutSection, VignetteSection, WheelsSection, SpeedSection, TextSection, TransformSection, TransitionSection } from './ClipProps';
+import { AudioSection, ColorSection, CropSection, KeySection, MatteSection, CurvesSection, HslSection, LutSection, VignetteSection, WheelsSection, SpeedSection, TextSection, TransformSection, TransitionSection } from './ClipProps';
 
 type PanelTab = 'decisions' | 'media' | 'inspector' | 'presets';
 
@@ -465,6 +465,7 @@ function Inspector() {
       )}
       {isPicture(c.lane) && c.src && <CropSection c={c} />}
       {isPicture(c.lane) && c.src && !/\.(png|jpe?g|webp|gif)$/i.test(c.src) && <KeySection c={c} />}
+      {isPicture(c.lane) && c.src && <MatteSection c={c} />}
       {isPicture(c.lane) && c.src && <TransitionSection c={c} />}
       {info.kind === 'audio' && <AudioSection c={c} />}
       {c.src && (info.kind === 'audio' || (info.kind === 'video' && !/\.(png|jpe?g|webp|gif)$/i.test(c.src))) && <SpeedSection c={c} />}

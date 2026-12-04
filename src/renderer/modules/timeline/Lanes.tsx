@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Eye, EyeOff, Lock, Unlock, Volume2, VolumeX } from 'lucide-react';
-import { addClips, clipEnd, deleteClips, srcAt, srcSpan, edlDuration, LANE_INFO, moveClip, moveMany, newId, setLane, slipClip, snapTime, splitAt, trimClip, type Clip, type Edl, type LaneId } from '@shared/edl';
+import { addClips, clipEnd, deleteClips, OVERLAY_LANES, srcAt, srcSpan, edlDuration, LANE_INFO, moveClip, moveMany, newId, setLane, slipClip, snapTime, splitAt, trimClip, type Clip, type Edl, type LaneId } from '@shared/edl';
 import { keyTimes } from '@shared/anim';
 import { api } from '../../lib/api';
 import { FX_LABEL } from '@shared/fx';
@@ -9,6 +9,13 @@ import { cx } from '../../ui';
 
 const HEADER_W = 150;
 const RULER_H = 24;
+/** Overlay tracks: the ones in use plus one empty one to put the next overlay on. */
+function showLane(e: Edl, id: LaneId) {
+  const i = (OVERLAY_LANES as readonly string[]).indexOf(id);
+  if (i < 0) return true;
+  const top = Math.max(-1, ...OVERLAY_LANES.map((l, j) => (e.clips.some((c) => c.lane === l) ? j : -1)));
+  return i <= top + 1;
+}
 const laneH = (id: LaneId) => (LANE_INFO[id].kind === 'video' ? 46 : LANE_INFO[id].kind === 'audio' ? 40 : 30);
 
 const peakCache = new Map<string, Promise<{ rate: number; peaks: number[] }>>();
@@ -137,7 +144,7 @@ export function Lanes() {
     >
       <div style={{ width: width + HEADER_W }} className="relative">
         <Ruler width={width} zoom={zoom} timeAt={timeAt} />
-        {live.lanes.map((l) => (
+        {live.lanes.filter((l) => showLane(live, l.id)).map((l) => (
           <LaneRow key={l.id} edl={live} lane={l.id} width={width} zoom={zoom} timeAt={timeAt} onBand={startBand} />
         ))}
         {band && (

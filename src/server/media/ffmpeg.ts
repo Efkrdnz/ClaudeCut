@@ -126,6 +126,7 @@ export interface Probe {
   fps: number;
   vcodec: string;
   hasAudio: boolean;
+  colorSpace: string | null; // e.g. bt709, smpte170m; null when the file doesn't say
 }
 
 export async function probe(file: string): Promise<Probe> {
@@ -140,6 +141,7 @@ export async function probe(file: string): Promise<Probe> {
     width: v.width,
     height: v.height,
     fps: d ? n / d : n,
+    colorSpace: v.color_space && v.color_space !== 'unknown' ? String(v.color_space) : null,
     vcodec: v.codec_name,
     hasAudio: j.streams.some((s: any) => s.codec_type === 'audio'),
   };

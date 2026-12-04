@@ -233,7 +233,7 @@ export function buildFxClips(plan: EditPlan, input: (number | { t: number; dur?:
     // an imported overlay: over the whole video (scope all) or at each moment; short videos repeat to fill.
     // Each overlay action gets its own overlay track (O1, O2, O3).
     if (a.type === 'overlay') {
-      const lane = OVERLAY_LANES[Math.min(2, overlayN++)];
+      const lane = OVERLAY_LANES[Math.min(OVERLAY_LANES.length - 1, overlayN++)];
       if (!a.src) {
         warnings.push(`Overlay “${a.asset ?? '?'}” not found in your media.`);
         continue;

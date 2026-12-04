@@ -12,3 +12,10 @@ type Crop = { l: number; t: number; r: number; b: number };
 export const useCropUi = create<{ id: string | null; kv: number; c0: Crop }>(() => ({ id: null, kv: 1, c0: { l: 0, t: 0, r: 0, b: 0 } }));
 export const startCrop = (id: string, kv: number, c0: Crop) => useCropUi.setState({ id, kv, c0 });
 export const stopCrop = () => useCropUi.setState({ id: null });
+
+/** Drawing a garbage-matte shape on the preview for a clip. */
+type MatteKind = 'rect' | 'ellipse' | 'poly';
+type MatteMode = 'keep' | 'remove' | 'protect';
+export const useMatteUi = create<{ clipId: string | null; kind: MatteKind; mode: MatteMode }>(() => ({ clipId: null, kind: 'rect', mode: 'keep' }));
+export const startMatte = (clipId: string, kind: MatteKind, mode: MatteMode) => useMatteUi.setState({ clipId, kind, mode });
+export const stopMatte = () => useMatteUi.setState({ clipId: null });

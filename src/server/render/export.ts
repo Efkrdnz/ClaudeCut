@@ -19,6 +19,7 @@ import { audioWindow, curveAt, curveExpr, customDef, dipColor, easeExpr, easeP, 
 import type { Curve, TransSide } from '../../shared/fx';
 import { bake3d, cube3d, HALD_LEVEL, HALD_N, haldBytes, parseCube, type CubeLut } from '../../shared/lut';
 import { gradeOf, needs3d } from '../../shared/grade';
+import { matteHasProtect, matteOn, matteSize, pgm, rasterMatte } from '../../shared/matte';
 import { colorAffine, cube1d, cubeFromTable, toneNeutral, VIGNETTE_DEFAULT, isNeutral, mixerPass, mixerPasses, vignetteOn, vignetteRadii, type Affine, type ColorAdjust, type Vignette } from '../../shared/color';
 
 const IMAGE = /\.(png|jpe?g|webp)$/i;
@@ -42,7 +43,18 @@ export function atempo(speed: number): string[] {
 const f3 = (n: number) => n.toFixed(3);
 
 /** Build the ffmpeg arguments for an EDL. Exported for tests. */
-export function buildRender(e: Edl, opts: { assName: string; fontsDir: string; encoder: string[]; out: string; dims?: Map<string, { w: number; h: number }> }) {
+/**
+ * The YUV→RGB matrix a source's colours were made with, the way the browser reads it in the preview: the file's
+ * own tag, or BT.709 for HD and BT.601 for SD when it doesn't say.
+ */
+export function sourceMatrix(p: { height: number; colorSpace: string | null } | undefined): 'bt709' | 'bt601' {
+  if (!p) return 'bt601';
+  if (p.colorSpace === 'bt709') return 'bt709';
+  if (p.colorSpace && /^(bt470bg|smpte170m|bt601)/.test(p.colorSpace)) return 'bt601';
+  return p.height >= 720 ? 'bt709' : 'bt601';
+}
+
+export function buildRender(e: Edl, opts: { assName: string; fontsDir: string; encoder: string[]; out: string; dims?: Map<string, { w: number; h: number }>; matrix?: Map<string, 'bt709' | 'bt601'> }) {
   /** Extra files the graph reads (curve LUTs, colour keyframe commands), written next to it. */
   const files: Record<string, string | Uint8Array> = {};
   let fileN = 0;
@@ -211,7 +223,7 @@ export function buildRender(e: Edl, opts: { assName: string; fontsDir: string; e
     const cIn = customDef(w.tin) ? w.tin : null;
     const cOut = customDef(w.tout) ? w.tout : null;
     const cropped = isCropped(c);
-    const moved = hasTransform(c) || !!tin || !!tout || !!cIn || !!cOut || cropped || !!c.key;
+    const moved = hasTransform(c) || !!tin || !!tout || !!cIn || !!cOut || cropped || !!c.key || matteOn(c.matte);
     const o = w.pre; // chain time 0 = c.start - pre
     // Source runs out before the in point (transition pre-roll at the very start): hold the first frame.
     const hold = IMAGE.test(c.src!) ? 0 : Math.max(0, w.pre - (c.in ?? 0) / spdAt(c, 0));
@@ -223,6 +235,9 @@ export function buildRender(e: Edl, opts: { assName: string; fontsDir: string; e
       `[${k}:v]setpts=${IMAGE.test(c.src!) || plain ? 'PTS-STARTPTS' : `'(${retime(c, w.pre, '(T-STARTT)')}-${f3(hold)})/TB'`}`,
       'fps=30',
     ];
+    // Work in BT.601 YUV inside the graph (ffmpeg's default); HD sources made in BT.709 are converted first, so
+    // colours (grades, keys) match what the preview shows. The output is converted to BT.709 and tagged at the end.
+    if (!IMAGE.test(c.src!) && opts.matrix?.get(c.src!) === 'bt709') f.push('scale=in_color_matrix=bt709:out_color_matrix=bt601');
     if (!IMAGE.test(c.src!) && (hold > 0 || w.post > 0)) f.push(`tpad=start_mode=clone:start_duration=${f3(hold)}:stop_mode=clone:stop_duration=${f3(w.post)}`);
     if (cropped) {
       const cp = cropOf(c);
@@ -264,6 +279,41 @@ export function buildRender(e: Edl, opts: { assName: string; fontsDir: string; e
       f.push(`colorkey=${c.key.color.replace('#', '0x')}:${c.key.similarity.toFixed(4)}:${c.key.smooth.toFixed(4)}`);
       const st = spillType(c.key.color);
       if (st && c.key.spill > 0.001) f.push(`despill=type=${st}:mix=0.5:expand=0:${st}=${(-c.key.spill).toFixed(4)}`);
+    }
+    // Garbage matte: alpha = keep × screen(protect, key alpha), masks from the shared rasteriser (matte.ts)
+    if (matteOn(c.matte)) {
+      const m = c.matte!;
+      const cp = cropOf(c);
+      const sd = opts.dims?.get(c.src!);
+      const aspect = sd ? (sd.w * (1 - cp.l - cp.r)) / (sd.h * (1 - cp.t - cp.b)) : W / H;
+      const { w: mw, h: mh } = matteSize(aspect);
+      const masks = rasterMatte(m, cp, mw, mh);
+      const sigma = (m.feather * mw).toFixed(2);
+      const L = `mt${k}`;
+      const maskIn = (bytes: Uint8Array, tag: string) => {
+        const name = `matte_${fileN++}_${tag}.pgm`;
+        files[name] = pgm(bytes, mw, mh);
+        inputs.push('-loop', '1', '-framerate', '30', '-t', f3(o + c.duration + w.post + 1), '-i', name);
+        const ix = n++;
+        graph.push(`[${ix}:v]format=gray${m.feather > 0.0005 ? `,gblur=sigma=${sigma}` : ''}[${L}${tag}0]`);
+        return `${L}${tag}0`;
+      };
+      graph.push(`${f.join(',')}[${L}c]`);
+      graph.push(`[${L}c]split[${L}col][${L}x]`);
+      graph.push(`[${L}x]alphaextract[${L}ka]`);
+      let alpha = `${L}ka`;
+      if (matteHasProtect(m)) {
+        const P0 = maskIn(masks.protect, 'p');
+        graph.push(`[${P0}][${alpha}]scale2ref[${L}P][${L}ka1]`);
+        graph.push(`[${L}ka1][${L}P]blend=all_mode=screen[${L}s]`);
+        alpha = `${L}s`;
+      }
+      const K0 = maskIn(masks.keep, 'k');
+      graph.push(`[${K0}][${alpha}]scale2ref[${L}K][${L}a2]`);
+      graph.push(`[${L}a2][${L}K]blend=all_mode=multiply[${L}A]`);
+      graph.push(`[${L}col][${L}A]alphamerge[${L}m]`);
+      f.length = 0;
+      f.push(`[${L}m]format=rgba`);
     }
     if (animated(c, 'opacity')) f.push(`geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='alpha(X,Y)*max(0,min(1,${propExpr(c, 'opacity', (v) => v, o, 'T')}))'`);
     else if (baseValue(c, 'opacity') < 1) f.push(`colorchannelmixer=aa=${baseValue(c, 'opacity').toFixed(3)}`);
@@ -717,7 +767,7 @@ export function buildRender(e: Edl, opts: { assName: string; fontsDir: string; e
     last = `so${k}`;
   }
 
-  graph.push(`[${last}]ass=${opts.assName}:fontsdir=${opts.fontsDir},format=yuv420p[vout]`);
+  graph.push(`[${last}]ass=${opts.assName}:fontsdir=${opts.fontsDir},scale=in_color_matrix=bt601:out_color_matrix=bt709,format=yuv420p[vout]`);
 
   // Audio
   const groups: Record<'A1' | 'A2' | 'A3', string[]> = { A1: [], A2: [], A3: [] };
@@ -803,6 +853,7 @@ export function buildRender(e: Edl, opts: { assName: string; fontsDir: string; e
     '-map',
     '[aout]',
     ...opts.encoder,
+    '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709',
     '-pix_fmt',
     'yuv420p',
     '-r',
@@ -841,11 +892,19 @@ export async function exportTimeline(timelineId: string, ctx: JobCtx) {
   const enc = await videoEncoder();
   // Source sizes, for layers that need exact picture sizes (vignettes on moved/cropped pictures)
   const dims = new Map<string, { w: number; h: number }>();
-  for (const src of new Set(e.clips.filter((c) => c.src && c.vignette).map((c) => c.src!))) {
+  for (const src of new Set(e.clips.filter((c) => c.src && (c.vignette || c.matte)).map((c) => c.src!))) {
     const pr = await probe(mediaPath(src)).catch(() => null);
     if (pr?.width) dims.set(src, { w: pr.width, h: pr.height });
   }
-  const { args, graph, duration, files } = buildRender(e, { assName: 'captions.ass', fontsDir: 'fonts', encoder: [...encoderArgs(enc)], out: path.basename(out), dims });
+  // How each video's colours were made (for matching the preview's colours)
+  const matrix = new Map<string, 'bt709' | 'bt601'>();
+  for (const src of new Set(e.clips.filter((c) => c.src && !/\.(png|jpe?g|webp|gif)$/i.test(c.src) && !c.lane.startsWith('A')).map((c) => c.src!))) {
+    const pr = await probe(mediaPath(src)).catch(() => null);
+    matrix.set(src, sourceMatrix(pr ? { height: pr.height, colorSpace: pr.colorSpace } : undefined));
+  }
+  // smooth slow-mo proxies carry their source's colours
+  for (const c of e.clips) if (c.flow && c.src && matrix.has(c.src)) matrix.set(c.flow.src, matrix.get(c.src)!);
+  const { args, graph, duration, files } = buildRender(e, { assName: 'captions.ass', fontsDir: 'fonts', encoder: [...encoderArgs(enc)], out: path.basename(out), dims, matrix });
   fs.writeFileSync(path.join(work, 'graph.txt'), graph);
   for (const [name, content] of Object.entries(files)) fs.writeFileSync(path.join(work, name), content);
   ctx.step('Rendering', 0.02);

@@ -10,9 +10,9 @@ import { gradeOf, withGrade, type Grade } from '@shared/grade';
 import { api } from '../../lib/api';
 import { ChevronLeft, ChevronRight, Diamond, RotateCcw } from 'lucide-react';
 import { animated, curvesAt, hslAt, setSnap, snapAnimated, snapAt, snapsOf, toggleSnap, vignetteAnimated, type SnapKind, FONTS, keyframeAt, keyframes, keyTimes, LABELS, propAt, resetProps, setEase, setProp, TEXT_DEFAULT, textStyleOf, toggleKeyframe, WHEEL_KEYS, wheelKeys, wheelsAnimated, wheelsAt, type Ease, type Prop, type TextStyle, type WheelKey } from '@shared/anim';
-import { BLEND_MODES, cropOf, isCropped, isPicture, KEY_DEFAULT, minSpeed, srcAt, type BlendMode, type ChromaKey, pictureFit, RAMP_PRESETS, rampShape, setRamp, setSpeed, updateClip, type Clip, type Edl, type Ramp } from '@shared/edl';
+import { BLEND_MODES, cropOf, isCropped, isPicture, LANE_INFO, moveClip, OVERLAY_LANES, type LaneId, KEY_DEFAULT, minSpeed, srcAt, type BlendMode, type ChromaKey, pictureFit, RAMP_PRESETS, rampShape, setRamp, setSpeed, updateClip, type Clip, type Edl, type Ramp } from '@shared/edl';
 import { flowState, makeSmooth, removeSmooth, useFlowJobs } from '../../lib/flow';
-import { startCrop, stopCrop, useCropUi } from '../../lib/fxUi';
+import { startCrop, startMatte, stopCrop, stopMatte, useCropUi, useMatteUi } from '../../lib/fxUi';
 import { mediaSize } from './Preview';
 import { prevOnLane, TRANSITIONS } from '@shared/transitions';
 import { LookPresets, TextPresets, TransitionLibrary, TransThumb } from './Presets';
@@ -238,6 +238,18 @@ export function TransformSection({ c, partner }: { c: Clip; partner?: Clip }) {
         </label>
       )}
       {c.blend && c.blend !== 'normal' && <p className="text-[10px] text-ink-3">{BLEND_MODES.find((b) => b.id === c.blend)?.hint}.</p>}
+      {isPicture(c.lane) && c.lane !== 'V1' && c.src && (
+        <label className="flex items-center justify-between gap-2 text-[12px] text-ink-2" title="Which track the clip is on (higher tracks are drawn on top)">
+          Track
+          <select value={c.lane} onChange={(e) => apply((x) => moveClip(x, c.id, c.start, e.target.value as LaneId), 'Move to track')} className="field h-7 w-32 px-2 text-[12px]" aria-label="Track">
+            {(['V2', ...OVERLAY_LANES] as LaneId[]).map((l) => (
+              <option key={l} value={l}>
+                {LANE_INFO[l].name}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
       <p className="text-[10px] leading-snug text-ink-3">Drag the box on the video to move, a corner to scale, the dot to rotate. ◆ adds a keyframe at the playhead; change the value somewhere else to animate.</p>
     </Section>
   );
@@ -630,6 +642,89 @@ export function TransitionSection({ c }: { c: Clip }) {
           Remove all
         </button>
       </div>
+    </Section>
+  );
+}
+
+const MATTE_MODES = [
+  { id: 'keep', label: 'Keep inside', hint: 'Only what’s inside survives (cut off lights, stands, the edges of the screen)', color: '#3fd07a' },
+  { id: 'remove', label: 'Remove inside', hint: 'What’s inside disappears', color: '#ff5a5a' },
+  { id: 'protect', label: 'Protect', hint: 'The green screen can’t remove anything inside (green clothes, props)', color: '#5ab0ff' },
+] as const;
+/** Garbage matte: shapes that keep, remove or protect parts of the picture. */
+export function MatteSection({ c }: { c: Clip }) {
+  const ui = useMatteUi();
+  const [mode, setMode] = useState<'keep' | 'remove' | 'protect'>('keep');
+  const m = c.matte;
+  const drawingHere = ui.clipId === c.id;
+  const setShapes = (fn: (sh: NonNullable<Clip['matte']>['shapes']) => NonNullable<Clip['matte']>['shapes'], label: string) =>
+    apply(
+      edit(c.id, (x) => {
+        const shapes = fn(x.matte?.shapes ?? []);
+        return { ...x, matte: shapes.length ? { feather: x.matte?.feather ?? 0.01, shapes } : undefined };
+      }),
+      label,
+    );
+  const draw = (kind: 'rect' | 'ellipse' | 'poly') => {
+    setPlaying(false);
+    startMatte(c.id, kind, mode);
+  };
+  return (
+    <Section title={`Matte${m?.shapes.length ? ` · ${m.shapes.length} shape${m.shapes.length === 1 ? '' : 's'}` : ''}`} right={drawingHere ? <button onClick={stopMatte} className="text-[11px] text-gold">Cancel</button> : undefined}>
+      <div className="flex gap-1">
+        {MATTE_MODES.map((md) => (
+          <button key={md.id} onClick={() => setMode(md.id)} title={md.hint} className={cx('h-6 flex-1 rounded-[6px] text-[11px]', mode === md.id ? 'font-semibold text-black' : 'bg-raised text-ink-2 hover:text-ink')} style={mode === md.id ? { background: md.color } : undefined}>
+            {md.label}
+          </button>
+        ))}
+      </div>
+      <div className="flex gap-1">
+        {(
+          [
+            ['rect', 'Rectangle'],
+            ['ellipse', 'Ellipse'],
+            ['poly', 'Polygon'],
+          ] as const
+        ).map(([k, l]) => (
+          <button key={k} onClick={() => draw(k)} className={cx('h-7 flex-1 rounded-[6px] text-[11px]', drawingHere && ui.kind === k ? 'bg-gold font-semibold text-black' : 'bg-raised text-ink-2 hover:text-ink')} data-testid={`matte-${k}`}>
+            Draw {l.toLowerCase()}
+          </button>
+        ))}
+      </div>
+      {m?.shapes.map((sh, i) => (
+        <div key={i} className="flex items-center gap-1.5 text-[11px] text-ink-2">
+          <span className="h-2.5 w-2.5 rounded-full" style={{ background: MATTE_MODES.find((x) => x.id === sh.mode)!.color }} />
+          <span className="w-16">{sh.kind === 'rect' ? 'Rectangle' : sh.kind === 'ellipse' ? 'Ellipse' : `Polygon (${sh.pts.length})`}</span>
+          <select value={sh.mode} onChange={(e) => setShapes((list) => list.map((x, j) => (j === i ? { ...x, mode: e.target.value as typeof sh.mode } : x)), 'Matte mode')} className="field h-6 flex-1 px-1 text-[11px]" aria-label="Shape mode">
+            {MATTE_MODES.map((md) => (
+              <option key={md.id} value={md.id}>
+                {md.label}
+              </option>
+            ))}
+          </select>
+          <button onClick={() => setShapes((list) => list.filter((_, j) => j !== i), 'Remove matte shape')} className="text-ink-3 hover:text-rec" title="Delete this shape">
+            ✕
+          </button>
+        </div>
+      ))}
+      {m && (
+        <label className="grid grid-cols-[70px_1fr_36px] items-center gap-1.5 text-[12px] text-ink-2" title="Soft edges">
+          Feather
+          <input
+            type="range"
+            min={0}
+            max={0.08}
+            step={0.002}
+            defaultValue={m.feather}
+            key={`${c.id}-feather-${m.feather}`}
+            onPointerUp={(e) => apply(edit(c.id, (x) => ({ ...x, matte: { ...x.matte!, feather: Number((e.target as HTMLInputElement).value) } })), 'Matte feather')}
+            className="w-full accent-[var(--color-gold,#d4a72c)]"
+            aria-label="Matte feather"
+          />
+          <span className="text-right font-mono text-[11px]">{Math.round(m.feather * 1000) / 10}%</span>
+        </label>
+      )}
+      <p className="text-[10px] leading-snug text-ink-3">Draw on the video. Shapes stick to the footage when you move, scale or crop the clip. With a green screen: Keep cuts off the rig around it, Protect saves green clothes.</p>
     </Section>
   );
 }

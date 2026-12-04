@@ -15,6 +15,8 @@ import { colorAnimated, colorAt, hslAt, snapAnimated, toneAnimated, toneTableAt,
 import { audioLayersAt, laneLayersAt, RGB_MAX, TRANS_BLUR, transLook } from '@shared/transitions';
 import { applyGlitch } from '../../lib/glFx';
 import { applyKey } from '../../lib/glKey';
+import { MatteOverlay } from './MatteDraw';
+import { matteOn, matteSize, rasterMatte } from '@shared/matte';
 import { burnFrame, leakFrame, LEAK_H, LEAK_W, pixelBlock, STROBE_HZ, VFX_BLUR, VFX_MIXED, vfxEnv, VHS_LINES, vfxTick, type LeakPalette, type VfxKind } from '@shared/vfx';
 import { colorAffine, curvesLut, toneNeutral, isNeutral, svgMatrix, vignetteOn, vignetteRadii, type ColorAdjust, type Curves, type Vignette } from '@shared/color';
 import { bake3d, BAKE_N, HALD_N, parseCube, type CubeLut, type Wheels } from '@shared/lut';
@@ -547,6 +549,56 @@ function applyVfx(g: CanvasRenderingContext2D, kind: VfxKind, a: number, rel: nu
   }
 }
 
+// ── Garbage mattes: the shared rasteriser's masks, blurred by the feather, placed where the picture is ──
+const matteCache = new Map<string, { keep: HTMLCanvasElement; protect: HTMLCanvasElement }>();
+let matteFrameK: HTMLCanvasElement | null = null;
+let matteFrameP: HTMLCanvasElement | null = null;
+function matteMasks(c: Clip, sw: number, sh: number, e: Edl) {
+  const m = c.matte!;
+  const cp = cropOf(c);
+  const { w, h } = matteSize((sw * (1 - cp.l - cp.r)) / (sh * (1 - cp.t - cp.b)));
+  const key = JSON.stringify([m, cp, w, h]);
+  let small = matteCache.get(key);
+  if (!small) {
+    const r = rasterMatte(m, cp, w, h);
+    const toCanvas = (bytes: Uint8Array) => {
+      const raw = document.createElement('canvas');
+      Object.assign(raw, { width: w, height: h });
+      const im = raw.getContext('2d')!.createImageData(w, h);
+      for (let i = 0; i < bytes.length; i++) {
+        im.data[i * 4] = im.data[i * 4 + 1] = im.data[i * 4 + 2] = bytes[i];
+        im.data[i * 4 + 3] = 255;
+      }
+      raw.getContext('2d')!.putImageData(im, 0, 0);
+      // feather: a Gaussian blur at mask resolution (the export's gblur)
+      const out = document.createElement('canvas');
+      Object.assign(out, { width: w, height: h });
+      const o = out.getContext('2d')!;
+      o.fillStyle = '#000';
+      o.fillRect(0, 0, w, h);
+      if (m.feather > 0.0005) o.filter = `blur(${(m.feather * w).toFixed(2)}px)`;
+      o.drawImage(raw, 0, 0);
+      return out;
+    };
+    small = { keep: toCanvas(r.keep), protect: toCanvas(r.protect) };
+    if (matteCache.size > 16) matteCache.delete(matteCache.keys().next().value!);
+    matteCache.set(key, small);
+  }
+  // the masks where drawPicture puts the picture
+  const f = pictureFit(c, sw, sh, e.width, e.height);
+  const place = (cv: HTMLCanvasElement | null, src: HTMLCanvasElement) => {
+    const x = scratch(cv, CW, CH);
+    const g = x.getContext('2d')!;
+    g.fillStyle = '#000';
+    g.fillRect(0, 0, CW, CH);
+    g.drawImage(src, CW / 2 - (f.w * S) / 2, CH / 2 - (f.h * S) / 2, f.w * S, f.h * S);
+    return x;
+  };
+  matteFrameK = place(matteFrameK, small.keep);
+  matteFrameP = place(matteFrameP, small.protect);
+  return { keep: matteFrameK, protect: matteFrameP };
+}
+
 // Scratch layer + output for glitch / RGB split transitions.
 let fxCanvas: HTMLCanvasElement | null = null;
 let fxOut: HTMLCanvasElement | null = null;
@@ -626,7 +678,8 @@ export function render(out: CanvasRenderingContext2D, e: Edl, t: number, playing
     const gl = Math.max(look?.glitch ?? 0, lookOut?.glitch ?? 0);
     const fxOn = !box && (rgb > 0.002 || gl > 0.002);
     const keyed = !box && !!c.key;
-    const gfx = fxOn || keyed;
+    const matted = !box && matteOn(c.matte);
+    const gfx = fxOn || keyed || matted;
     const target = gfx ? fxLayer() : g;
     if (gfx) {
       target.clearRect(0, 0, CW, CH);
@@ -647,9 +700,13 @@ export function render(out: CanvasRenderingContext2D, e: Edl, t: number, playing
       fxOut ??= document.createElement('canvas');
       // green screen first (on the picture as drawn), then glitch / RGB split
       let src: HTMLCanvasElement = target.canvas;
-      if (keyed) {
+      if (keyed || matted) {
         keyOut ??= document.createElement('canvas');
-        src = applyKey(src, c.key!, keyOut) ?? src;
+        const el = IMAGE.test(c.src) ? imageFor(c.src) : videoFor(c.src, slot);
+        const sw = el instanceof HTMLVideoElement ? el.videoWidth : el.naturalWidth;
+        const sh = el instanceof HTMLVideoElement ? el.videoHeight : el.naturalHeight;
+        const masks = matted && sw && sh ? matteMasks(c, sw, sh, e) : null;
+        src = applyKey(src, keyed ? c.key! : null, keyOut, masks) ?? src;
       }
       const res = fxOn ? applyGlitch(src, rgb * RGB_MAX, gl, tick, fxOut) : src;
       // colour is already in the scratch layer: keep only the transition blur here
@@ -1009,6 +1066,7 @@ export function Preview() {
       <TransformOverlay />
       <CropOverlay />
       <RegionOverlay />
+      <MatteOverlay />
     </div>
   );
 }

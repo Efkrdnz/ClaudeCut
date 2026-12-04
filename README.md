@@ -335,14 +335,23 @@ Timelines can now be **9:16, 16:9, 1:1 or 4:5** (16:9 for gameplay). Add any vid
 ## Overlays and blend modes
 
 - **Importing:** import any video or image as **Overlay** (Media → Import as → Overlay), e.g. stock light leaks, film burns, flares, dust, scratches, bokeh or paper textures. **+** puts it at the playhead, full length, mixed in with **Screen** (black disappears). A transparent PNG is added with Normal blend.
-- **Overlay tracks:** **O1–O3** sit above the b-roll, bottom to top, so overlays stack cleanly. An overlay goes on the first track that's free at that time.
-  - Empty tracks stay slim. Clips drag between any video tracks.
+- **Overlay tracks:** **O1–O6** sit above the b-roll, bottom to top, so overlays stack cleanly. An overlay goes on the first track that's free at that time.
+  - The timeline shows the tracks in use plus one empty one.
+  - Inspector → Transform → **Track** moves a clip between B-roll and the overlay tracks.
   - The AI puts each overlay you ask for on its own track.
 - **Green screen** (Inspector → Green screen, on any video clip): **Remove green**, **Remove blue** or **Auto**. Auto reads the screen colour from the edges of the frame.
   - **Similarity** sets how much disappears; raise it if bits of screen remain, lower it if the subject gets holes.
   - **Smoothness** gives soft edges; **Spill** removes the green or blue glow on hair and edges.
   - The export uses ffmpeg colorkey and despill. The preview runs the same maths in a WebGL shader; measured against ffmpeg, it's within 1/255.
   - Put the keyed clip on V2 or an overlay track, with the background underneath. *"Remove the green screen from this clip"* also works through the AI.
+- **Garbage mattes** (Inspector → Matte, on any video clip): draw a **rectangle**, **ellipse** or **polygon** on the preview. For a polygon, click the points, then double-click or press Enter to finish.
+  - **Keep inside:** only what's inside survives. Use it to cut off lights, stands or the edge of the green screen.
+  - **Remove inside:** what's inside goes.
+  - **Protect:** the green screen can't remove what's inside, e.g. green clothes or props.
+  - **Feather** softens the edges.
+  - Shapes are stored on the footage itself, so they stay put when you move, scale or crop the clip.
+  - The preview and the export build the masks with the same rasteriser and blur. The export combines them as keep × screen(protect, key alpha), using built-in blend modes.
+- **Colour accuracy in exports:** videos that don't say how their colours were made are read the way the browser reads them: BT.709 for HD, BT.601 for SD. The export is written as BT.709 and tagged, so it matches the preview.
 - **Blend modes:** every picture clip has **Blend** (Inspector → Transform):
   - **Screen:** light leaks, burns, flares, dust on black.
   - **Add:** brighter (fire, sparks, glow).
