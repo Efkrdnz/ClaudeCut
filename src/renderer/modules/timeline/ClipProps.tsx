@@ -12,13 +12,13 @@ import { ChevronLeft, ChevronRight, Diamond, RotateCcw } from 'lucide-react';
 import { animated, curvesAt, hslAt, setSnap, snapAnimated, snapAt, snapsOf, toggleSnap, vignetteAnimated, type SnapKind, FONTS, keyframeAt, keyframes, keyTimes, LABELS, propAt, resetProps, setEase, setProp, TEXT_DEFAULT, textStyleOf, toggleKeyframe, WHEEL_KEYS, wheelKeys, wheelsAnimated, wheelsAt, type Ease, type Prop, type TextStyle, type WheelKey } from '@shared/anim';
 import { BLEND_MODES, cropOf, isCropped, isPicture, tlAt, LANE_INFO, moveClip, OVERLAY_LANES, type LaneId, KEY_DEFAULT, minSpeed, srcAt, type BlendMode, type ChromaKey, pictureFit, RAMP_PRESETS, rampShape, setRamp, setSpeed, updateClip, type Clip, type Edl, type Ramp } from '@shared/edl';
 import { flowState, makeSmooth, removeSmooth, useFlowJobs } from '../../lib/flow';
-import { startCrop, startMatte, stopCrop, stopMatte, useCropUi, useMatteUi } from '../../lib/fxUi';
+import { editMatte, startCrop, startMatte, stopCrop, stopMatte, useCropUi, useMatteUi } from '../../lib/fxUi';
 import { mediaSize } from './Preview';
 import { prevOnLane, TRANSITIONS } from '@shared/transitions';
 import { LookPresets, TextPresets, TransitionLibrary, TransThumb } from './Presets';
 import { COLOR_INFO, COLOR_KEYS, COLOR_PRESETS, CURVE_CHANNELS, CURVE_PRESETS, curveFn, curvesNeutral, isNeutral, VIGNETTE_DEFAULT, vignetteOn, type ColorAdjust, type ColorKey, type CurveChannel, type Curves, type Vignette } from '@shared/color';
 import { apply, preview, setPlayhead, setPlaying, useEdl } from '../../lib/edlStore';
-import { shapeAt, shapeBox, trackFromBoxes } from '@shared/matte';
+import { shapeAt, shapeBox, shapeKeyAt, toggleShapeKey, trackFromBoxes } from '@shared/matte';
 import { Button, cx } from '../../ui';
 
 const UNITS: Record<Prop, { min: number; max: number; step: number; show(v: number): number; read(n: number): number; unit: string }> = {
@@ -674,7 +674,11 @@ export function MatteSection({ c }: { c: Clip }) {
   const [tracking, setTracking] = useState<{ i: number; step: string; p: number } | null>(null);
   const [trackErr, setTrackErr] = useState<string | null>(null);
   const [followSize, setFollowSize] = useState(false);
-  const track = async (i: number) => {
+  const playhead = useEdl((s) => s.playhead);
+  const rel = Math.max(0, Math.min(c.duration, playhead - c.start));
+  const editing = ui.editing === c.id;
+  // roto = cut the object out on every frame and keyframe the shape to its outline
+  const track = async (i: number, roto = false) => {
     const cur = useEdl.getState().live?.clips.find((x) => x.id === c.id);
     if (!cur?.matte || !cur.src) return;
     setPlaying(false);
@@ -683,18 +687,33 @@ export function MatteSection({ c }: { c: Clip }) {
     const t = Math.max(cur.start, Math.min(cur.start + cur.duration - 0.01, ph));
     const sh = shapeAt(cur.matte.shapes[i], t - cur.start);
     const b = shapeBox(sh);
-    const box = { x: b.x0, y: b.y0, w: Math.max(0.005, b.x1 - b.x0), h: Math.max(0.005, b.y1 - b.y0) };
-    setTracking({ i, step: 'Starting the tracker', p: 0 });
+    // roto: a little room around the shape (the cut-out can't reach outside the box)
+    const pad = roto ? 0.08 : 0;
+    const bw = b.x1 - b.x0;
+    const bh = b.y1 - b.y0;
+    const x0 = Math.max(0, b.x0 - bw * pad);
+    const y0 = Math.max(0, b.y0 - bh * pad);
+    const box = { x: x0, y: y0, w: Math.max(0.005, Math.min(1, b.x1 + bw * pad) - x0), h: Math.max(0.005, Math.min(1, b.y1 + bh * pad) - y0) };
+    setTracking({ i, step: roto ? 'Starting the cut-out' : 'Starting the tracker', p: 0 });
     try {
-      let j = (await api.trackMatte({ src: cur.src, from: srcAt(cur, cur.start), to: srcAt(cur, cur.start + cur.duration), at: srcAt(cur, t), box })).job;
+      let j = (await api.trackMatte({ src: cur.src, from: srcAt(cur, cur.start), to: srcAt(cur, cur.start + cur.duration), at: srcAt(cur, t), box, roto })).job;
       while (j.status === 'running') {
         await new Promise((r) => setTimeout(r, 700));
         j = await api.job(j.id);
         setTracking({ i, step: j.step ?? 'Tracking', p: j.progress ?? 0 });
       }
       if (j.status !== 'done') throw new Error(j.error ?? 'Tracking failed');
-      const samples = (j.result as { samples: { t: number; x: number; y: number; w: number; h: number }[] }).samples;
+      const samples = (j.result as { samples: { t: number; x: number; y: number; w: number; h: number; pts?: [number, number][] }[] }).samples;
       if (samples.length < 2) throw new Error('The tracker lost it straight away: try a bigger shape around something with clear detail.');
+      if (roto) {
+        const keys = samples
+          .filter((p) => p.pts)
+          .map((p) => ({ t: +(tlAt(cur, p.t) - cur.start).toFixed(3), pts: p.pts! }))
+          .filter((k, n, a) => k.t >= -0.05 && k.t <= cur.duration + 0.05 && (n === 0 || k.t - a[n - 1].t > 1e-3));
+        if (keys.length < 2) throw new Error("Couldn't cut it out: draw the shape around the whole thing, with a little room.");
+        setShapes((list) => list.map((x, j2) => (j2 === i ? { kind: 'poly', mode: x.mode, pts: keys[0].pts, keys } : x)), 'Rotoscope matte shape');
+        return;
+      }
       const tr = trackFromBoxes(sh, samples, (sT) => tlAt(cur, sT) - cur.start, box, { scale: followSize });
       setShapes((list) => list.map((x, j2) => (j2 === i ? { ...sh, track: tr } : x)), 'Track matte shape');
     } catch (x) {
@@ -736,20 +755,58 @@ export function MatteSection({ c }: { c: Clip }) {
               </option>
             ))}
           </select>
+          <button
+            onClick={() => setShapes((list) => list.map((x, j) => (j === i ? toggleShapeKey(x, rel) : x)), shapeKeyAt(sh, rel) ? 'Remove matte keyframe' : 'Matte keyframe')}
+            className={cx('w-4 text-[12px] leading-none', shapeKeyAt(sh, rel) ? 'text-gold' : sh.keys?.length ? 'text-ink-2 hover:text-gold' : 'text-ink-3 hover:text-gold')}
+            title={shapeKeyAt(sh, rel) ? 'Remove the keyframe here' : sh.keys?.length ? 'Add a keyframe here (or just drag its points: Edit points)' : 'Animate this shape: keyframe it here, then move the playhead and change it'}
+            data-testid={`matte-key-${i}`}
+          >
+            {shapeKeyAt(sh, rel) ? '◆' : '◇'}
+          </button>
           {sh.track ? (
             <button onClick={() => setShapes((list) => list.map((x, j) => (j === i ? { ...x, track: undefined } : x)), 'Stop tracking')} className="rounded-[5px] bg-payoff/20 px-1.5 text-[10px] font-semibold text-payoff" title="It follows something; click to stop">
               Tracked ✓
             </button>
           ) : (
-            <button onClick={() => track(i)} disabled={!!tracking} className="rounded-[5px] bg-raised px-1.5 text-[10px] text-ink-2 hover:text-gold disabled:opacity-40" title="Follow what's inside it through the clip (from the playhead, forwards and backwards)" data-testid={`matte-track-${i}`}>
-              Track
-            </button>
+            <>
+              <button onClick={() => track(i)} disabled={!!tracking} className="rounded-[5px] bg-raised px-1.5 text-[10px] text-ink-2 hover:text-gold disabled:opacity-40" title="Follow what's inside it through the clip (from the playhead, forwards and backwards)" data-testid={`matte-track-${i}`}>
+                Track
+              </button>
+              <button onClick={() => track(i, true)} disabled={!!tracking} className="rounded-[5px] bg-raised px-1.5 text-[10px] text-ink-2 hover:text-gold disabled:opacity-40" title="Rotoscope: cut out what's inside it on every frame (from the playhead, forwards and backwards) and keyframe the shape to its outline" data-testid={`matte-roto-${i}`}>
+                Roto
+              </button>
+            </>
           )}
           <button onClick={() => setShapes((list) => list.filter((_, j) => j !== i), 'Remove matte shape')} className="text-ink-3 hover:text-rec" title="Delete this shape">
             ✕
           </button>
         </div>
       ))}
+      {!!m?.shapes.length && (
+        <div className="flex items-center gap-1">
+          <button onClick={() => editMatte(editing ? null : c.id)} className={cx('h-6 flex-1 rounded-[6px] text-[11px]', editing ? 'bg-gold font-semibold text-black' : 'bg-raised text-ink-2 hover:text-ink')} title="Drag the shapes' points on the video. On an animated shape that sets a keyframe at the playhead." data-testid="matte-edit">
+            {editing ? 'Done editing points' : 'Edit points'}
+          </button>
+          {(() => {
+            const ks = [...new Set(m.shapes.flatMap((x) => (x.keys ?? []).map((k) => k.t)))].sort((a, b) => a - b);
+            if (!ks.length) return null;
+            const prev = [...ks].reverse().find((k) => k < rel - 1 / 60);
+            const next = ks.find((k) => k > rel + 1 / 60);
+            const go = (k: number | undefined) => k != null && (setPlaying(false), setPlayhead(c.start + k + 1e-4));
+            return (
+              <>
+                <button onClick={() => go(prev)} disabled={prev == null} className="h-6 rounded-[6px] bg-raised px-1.5 text-[11px] text-ink-2 hover:text-ink disabled:opacity-30" title="Previous matte keyframe">
+                  ◀◆
+                </button>
+                <span className="text-[10px] text-ink-3">{ks.length} keys</span>
+                <button onClick={() => go(next)} disabled={next == null} className="h-6 rounded-[6px] bg-raised px-1.5 text-[11px] text-ink-2 hover:text-ink disabled:opacity-30" title="Next matte keyframe">
+                  ◆▶
+                </button>
+              </>
+            );
+          })()}
+        </div>
+      )}
       {!!m?.shapes.length && (
         <label className="flex items-center gap-1.5 text-[10px] text-ink-3" title="Also grow and shrink the shape with the tracked object (for things moving towards or away from the camera)">
           <input type="checkbox" checked={followSize} onChange={(e) => setFollowSize(e.target.checked)} />

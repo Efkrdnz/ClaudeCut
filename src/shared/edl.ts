@@ -125,6 +125,8 @@ export const ClipSchema = z.object({
             pts: z.array(z.tuple([Num, Num])).min(2).max(64), // rect / ellipse: two corners; poly: the points
             // follows something: [clip time, dx, dy, scale] (source fractions; scale about the shape's centre)
             track: z.array(z.tuple([Num, Num, Num, Num])).max(20000).optional(),
+            // animated by hand or rotoscoped: the points at clip times (same count as pts; straight in-betweens)
+            keys: z.array(z.object({ t: Num, pts: z.array(z.tuple([Num, Num])).min(2).max(64) })).max(4000).optional(),
           }),
         )
         .max(16),

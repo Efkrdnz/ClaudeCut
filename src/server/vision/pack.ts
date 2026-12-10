@@ -255,7 +255,7 @@ export interface PackTrack {
   backend: string;
   fps: number;
   space: 'src' | 'out';
-  frames: { t: number; boxes: [number, number, number, number][] }[];
+  frames: { t: number; boxes: [number, number, number, number][]; poly?: [number, number][] }[];
   masks: { base: string; count: number; edges: boolean } | null;
 }
 
@@ -266,6 +266,10 @@ export interface TrackPlan {
   map?: { out: [number, number]; crop: [number, number, number, number]; m: number[][] };
   /** Track backwards in time (the keys are where the thing is at the end). */
   reverse?: boolean;
+  /** Keep each box the size it was given (only its position follows). */
+  fixed?: boolean;
+  /** Rotoscoping: each frame's outline as this many points (`poly`, source fractions). */
+  outline?: number;
 }
 
 /** Follow the sightings through [start, end] of a source file, frame by frame (and cut out the shapes). */
@@ -276,7 +280,7 @@ export async function packTrack(file: string, start: number, end: number, plan: 
   if (!fs.existsSync(done)) {
     fs.mkdirSync(out, { recursive: true });
     const planFile = path.join(out, 'plan.json');
-    fs.writeFileSync(planFile, JSON.stringify({ keys: plan.keys.map((k) => ({ t: k.t, boxes: k.boxes.map((b) => [b.x, b.y, b.w, b.h]) })), map: plan.map, reverse: plan.reverse }));
+    fs.writeFileSync(planFile, JSON.stringify({ keys: plan.keys.map((k) => ({ t: k.t, boxes: k.boxes.map((b) => [b.x, b.y, b.w, b.h]) })), map: plan.map, reverse: plan.reverse, fixed: plan.fixed, outline: plan.outline }));
     const args = [script(), 'track', '--video', file, '--start', start.toFixed(3), '--end', end.toFixed(3), '--fps', String(fps), '--out', out, '--plan', planFile];
     if (masks) args.push('--masks');
     const env: Record<string, string> = {};

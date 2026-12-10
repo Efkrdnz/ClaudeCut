@@ -253,6 +253,7 @@ def track_opencv(frames, keys, want_masks):
     import cv2
 
     trackers = [None] * n
+    sizes = [None] * n  # with keys.fixed: the box keeps the size it was given (trackers' sizes drift)
     good = {}  # obj j -> (last good shape inside its box, box)
     kind = "csrt"
     out_boxes, out_masks = [], []
@@ -264,6 +265,7 @@ def track_opencv(frames, keys, want_masks):
             r = None
             if k is not None and len(k["boxes"]) > j:
                 r = to_px(k["boxes"][j], W, H)
+                sizes[j] = (r[2], r[3])
                 tr = make_tracker()
                 if tr is None:
                     tr = TemplateTracker(f, r)
@@ -277,6 +279,9 @@ def track_opencv(frames, keys, want_masks):
                 ok, rr = trackers[j].update(f)
                 if ok:
                     r = [int(v) for v in rr]
+                    if getattr(keys, "fixed", False) and sizes[j]:
+                        w0, h0 = sizes[j]
+                        r = [int(r[0] + r[2] / 2 - w0 / 2), int(r[1] + r[3] / 2 - h0 / 2), w0, h0]
                 else:
                     trackers[j] = None
             if not keys.present(j, t):
@@ -429,6 +434,47 @@ class Framing:
         return [round(float(X0) / self.OW, 5), round(float(Y0) / self.OH, 5), round(float(X1 - X0) / self.OW, 5), round(float(Y1 - Y0) / self.OH, 5)]
 
 
+def outline_of(m, n, prev):
+    """The object's outline as n points (fractions of the frame), evenly spaced along it, clockwise, and
+    started where the previous frame's outline was (so the points line up from frame to frame and can be
+    interpolated). None when there's nothing."""
+    import cv2
+    import numpy as np
+
+    H, W = m.shape[:2]
+    cs, _ = cv2.findContours((m > 127).astype("uint8"), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+    if not cs:
+        return None
+    c = max(cs, key=cv2.contourArea)[:, 0, :].astype(np.float64)
+    if len(c) < 3 or cv2.contourArea(c.astype(np.float32)) < 4:
+        return None
+    closed = np.vstack([c, c[:1]])
+    d = np.r_[0.0, np.cumsum(np.hypot(*np.diff(closed, axis=0).T))]
+    at = np.linspace(0.0, d[-1], n, endpoint=False)
+    p = np.stack([np.interp(at, d, closed[:, 0]) / W, np.interp(at, d, closed[:, 1]) / H], 1)
+    x, y = p[:, 0], p[:, 1]
+    if np.sum(x * np.roll(y, -1) - np.roll(x, -1) * y) < 0:  # same winding every frame
+        p = p[::-1]
+    if prev is None:
+        k = int(np.argmin(p[:, 1]))  # start at the top
+    else:
+        k = int(np.argmin([np.sum((np.roll(p, -i, axis=0) - prev) ** 2) for i in range(n)]))
+    return np.roll(p, -k, axis=0)
+
+
+def smooth_outlines(polys):
+    """1-2-1 over time (outlines from per-frame cut-outs shimmer a little)."""
+    out = []
+    for i, p in enumerate(polys):
+        if p is None:
+            out.append(None)
+            continue
+        a = polys[i - 1] if i > 0 and polys[i - 1] is not None else p
+        b = polys[i + 1] if i + 1 < len(polys) and polys[i + 1] is not None else p
+        out.append((a + 2 * p + b) / 4)
+    return out
+
+
 def edge_of(m, width):
     """A ring just outside the shape: its outline."""
     import cv2
@@ -478,21 +524,23 @@ def main():
         keys = Keys(plan["keys"], times, a.fps)
         if len(plan["keys"]) == 1:
             keys.hold = 1e9  # one sighting: follow it to the end
+        keys.fixed = bool(plan.get("fixed"))
     else:  # one sighting at the start, followed to the end (older callers)
         boxes = [[float(v) for v in b.split(",")] for b in (a.box or [])]
         keys = Keys([{"t": 0.0, "boxes": boxes}], times, a.fps)
         keys.hold = 1e9
+    outline = int(plan.get("outline") or 0)  # rotoscoping: the outline as this many points per frame
     caps = probe() if a.backend in ("auto", "sam2") else {"sam2": False}
     use_sam2 = a.backend == "sam2" or (a.backend == "auto" and caps.get("sam2"))
     if use_sam2:
         try:
-            bxs, masks, backend = track_sam2(frames, keys, a.masks)
+            bxs, masks, backend = track_sam2(frames, keys, a.masks or outline)
         except Exception as e:  # GPU trouble: fall back, but say so
             log(f"sam2 failed, using opencv: {e}")
-            bxs, masks, backend = track_opencv(frames, keys, a.masks)
+            bxs, masks, backend = track_opencv(frames, keys, a.masks or outline)
             backend += " (sam2 failed)"
     else:
-        bxs, masks, backend = track_opencv(frames, keys, a.masks)
+        bxs, masks, backend = track_opencv(frames, keys, a.masks or outline)
 
     if reverse:
         frames = frames[::-1]
@@ -509,6 +557,16 @@ def main():
             out_frames.append({"t": t, "boxes": [b for b in ob if b]})
         else:
             out_frames.append({"t": t, "boxes": [to_norm(r, W, H) for r in bx if r is not None]})
+    if outline and masks:
+        polys, prev = [], None
+        for m in masks:
+            p = outline_of(m, outline, prev)
+            polys.append(p)
+            if p is not None:
+                prev = p
+        for f, p in zip(out_frames, smooth_outlines(polys)):
+            if p is not None:
+                f["poly"] = [[round(float(x), 5), round(float(y), 5)] for x, y in p]
     edges = False
     if a.masks:
         import numpy as np

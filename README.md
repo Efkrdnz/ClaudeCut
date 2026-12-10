@@ -353,6 +353,11 @@ Timelines can now be **9:16, 16:9, 1:1 or 4:5** (16:9 for gameplay). Add any vid
   - **Track** (per shape) makes a shape follow what's inside it. Put the playhead where the shape fits, then click Track. The vision pack's tracker (Lite is enough) follows the object forwards and backwards through the clip. The shape then moves with it in the preview and the export, using one mask per frame.
     - Tick **Tracking also follows size** for things that move towards or away from the camera. It's off by default because tracker boxes drift in size.
     - Click **Tracked ✓** to stop following and keep the shape where it is.
+  - **Keyframed masks:** click **◇** on a shape to animate it, which puts a keyframe at the playhead. Turn on **Edit points**, move the playhead and drag the shape's points (or its ✥ centre to move all of it). Every change on an animated shape becomes a keyframe there, and the shape moves in straight lines between keyframes. **◀◆ / ◆▶** jump between keyframes, and **◆** removes the one at the playhead. Keyframes stay on the same frames when you trim the clip's start.
+  - **Rotoscoping:**
+    - *By hand:* a polygon with keyframes, adjusted every few frames with Edit points.
+    - *Automatically:* draw a rough shape around the thing at the playhead and click **Roto**. The vision pack cuts it out on every frame, forwards and backwards (GrabCut on Lite, SAM 2 on the GPU pack). Each frame's outline becomes a 48-point polygon keyframe, with the points lined up from frame to frame so the in-betweens move smoothly. You can then fix any frame by dragging its points.
+  - Moving masks are made per frame with a scanline rasteriser, so a rotoscoped 3-second clip exports in about 3 seconds.
   - The preview and the export build the masks with the same rasteriser and blur. The export combines them as keep × screen(protect, key alpha), using built-in blend modes.
 - **Colour accuracy in exports:** videos that don't say how their colours were made are read the way the browser reads them: BT.709 for HD, BT.601 for SD. The export is written as BT.709 and tagged, so it matches the preview.
 - **Blend modes:** every picture clip has **Blend** (Inspector → Transform):

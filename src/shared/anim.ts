@@ -12,6 +12,7 @@ import { COLOR_INFO, COLOR_KEYS, type ColorAdjust, type ColorKey } from './color
 import { HSL_BANDS, WHEEL_LABEL, WHEELS, type Hsl, type Wheel, type WheelId, type Wheels } from './lut';
 import { curvesLut, VIGNETTE_DEFAULT, type Curves, type Vignette } from './color';
 import { gradeOf, withGrade, type Grade } from './grade';
+import { shiftShape } from './matte';
 
 /** Colour-wheel properties: <wheel>_<x|y|l> (puck position and luminance). */
 export const WHEEL_KEYS = ['lift_x', 'lift_y', 'lift_l', 'gamma_x', 'gamma_y', 'gamma_l', 'gain_x', 'gain_y', 'gain_l'] as const;
@@ -235,7 +236,8 @@ export function keyTimes(c: Clip): number[] {
 
 /** When a clip is trimmed from the left by d seconds, its keyframes shift so animation stays on the same frames. */
 export function shiftKeyframes(c0: Clip, d: number): Clip {
-  const c = mapSnaps(c0, (t) => t - d);
+  const c1 = mapSnaps(c0, (t) => t - d);
+  const c = c1.matte?.shapes.some((s) => s.keys || s.track) ? { ...c1, matte: { ...c1.matte, shapes: c1.matte.shapes.map((s) => shiftShape(s, -d)) } } : c1;
   if (!c.kf) return c;
   const kf: NonNullable<Clip['kf']> = {};
   for (const p of PROPS) {

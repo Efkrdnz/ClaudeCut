@@ -2,12 +2,14 @@
  * Garbage matte drawing on the preview: drag a rectangle / ellipse, or click polygon points (double-click or
  * Enter to finish, Esc to cancel). What you draw on screen is turned into source fractions through the inverse
  * of the clip's framing (crop, fit, position, scale, rotation), so the shape stays on the footage.
+ * In edit mode the points have handles: drag one (or a shape's centre to move all of it). On an animated
+ * shape that sets a keyframe at the playhead, which is how rotoscoping by hand works.
  */
 import { useEffect, useState } from 'react';
 import { updateClip, type Clip } from '@shared/edl';
 import { frameMap } from '@shared/track';
-import { shapeAt, type MatteShape } from '@shared/matte';
-import { apply, useEdl } from '../../lib/edlStore';
+import { setShapeAt, shapeAt, shapeKeyAt, untrack, type MatteShape } from '@shared/matte';
+import { apply, preview, useEdl } from '../../lib/edlStore';
 import { stopMatte, useMatteUi } from '../../lib/fxUi';
 import { mediaSize } from './Preview';
 
@@ -97,6 +99,38 @@ export function MatteOverlay() {
   if (!m) return null;
   const shapes = c.matte?.shapes ?? [];
   if (!drawing && !shapes.length) return null;
+  const rel = Math.max(0, Math.min(c.duration, t - c.start));
+  const editing = !drawing && ui.editing === c.id;
+  // drag handle k of shape i (k = -1: the whole shape)
+  const grab = (e: React.PointerEvent, i: number, k: number) => {
+    e.stopPropagation();
+    e.preventDefault();
+    const box = ((e.currentTarget as HTMLElement).closest('[data-testid="matte-overlay"]') as HTMLElement).getBoundingClientRect();
+    const at = (ev: PointerEvent | React.PointerEvent): Pt => m.toSrc([(ev.clientX - box.left) / box.width, (ev.clientY - box.top) / box.height]);
+    const p0 = at(e);
+    const shown0 = shapeAt(shapes[i], rel).pts;
+    const next = (ev: PointerEvent) => (ed: typeof live) => {
+      const cur = ed.clips.find((x) => x.id === c.id);
+      const sh = cur?.matte?.shapes[i];
+      if (!cur?.matte || !sh) return ed;
+      const p = at(ev);
+      const shown = shown0.map((q, j) => (k < 0 || j === k ? ([q[0] + p[0] - p0[0], q[1] + p[1] - p0[1]] as Pt) : q));
+      const shapes2 = cur.matte.shapes.map((x, j) => (j === i ? setShapeAt(x, rel, untrack(x, rel, shown)) : x));
+      return updateClip(ed, c.id, { ...cur, matte: { ...cur.matte, shapes: shapes2 } });
+    };
+    let moved = false;
+    const onMove = (ev: PointerEvent) => {
+      moved = true;
+      preview(next(ev));
+    };
+    const onUp = (ev: PointerEvent) => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      if (moved) apply(next(ev), shapes[i].keys?.length ? 'Matte keyframe' : 'Move matte point');
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
   const norm = (e: React.PointerEvent | React.MouseEvent): Pt => {
     const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
     return [Math.max(-0.2, Math.min(1.2, (e.clientX - r.left) / r.width)), Math.max(-0.2, Math.min(1.2, (e.clientY - r.top) / r.height))];
@@ -130,7 +164,7 @@ export function MatteOverlay() {
     >
       <svg viewBox="0 0 100 100" preserveAspectRatio="none" className="pointer-events-none absolute inset-0 h-full w-full overflow-visible">
         {shapes.map((sh, i) => (
-          <polygon key={i} points={pts(outline(shapeAt(sh, Math.max(0, Math.min(c.duration, t - c.start))), m.toOut))} fill={`${COLOR[sh.mode]}22`} stroke={COLOR[sh.mode]} strokeWidth={0.35} strokeDasharray="1.2 0.8" vectorEffect="non-scaling-stroke" />
+          <polygon key={i} points={pts(outline(shapeAt(sh, rel), m.toOut))} fill={`${COLOR[sh.mode]}22`} stroke={COLOR[sh.mode]} strokeWidth={0.35} strokeDasharray="1.2 0.8" vectorEffect="non-scaling-stroke" />
         ))}
         {drag &&
           (ui.kind === 'rect' ? (
@@ -140,6 +174,35 @@ export function MatteOverlay() {
           ))}
         {poly.length > 0 && <polyline points={pts([...poly, ...(hover ? [hover] : [])])} fill={`${COLOR[ui.mode]}22`} stroke={COLOR[ui.mode]} strokeWidth={0.4} />}
       </svg>
+      {editing &&
+        shapes.map((sh0, i) => {
+          const sh = shapeAt(sh0, rel);
+          const ps = sh.pts.map(m.toOut);
+          const ctr = ps.reduce((a, p) => [a[0] + p[0] / ps.length, a[1] + p[1] / ps.length] as Pt, [0, 0] as Pt);
+          const keyed = shapeKeyAt(sh0, rel);
+          return (
+            <div key={i}>
+              {ps.map(([x, y], k) => (
+                <div
+                  key={k}
+                  onPointerDown={(e) => grab(e, i, k)}
+                  className="pointer-events-auto absolute z-20 h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 cursor-move rounded-full border border-black/70"
+                  style={{ left: `${x * 100}%`, top: `${y * 100}%`, background: keyed ? '#ffcc33' : COLOR[sh0.mode] }}
+                  data-testid={`matte-pt-${i}-${k}`}
+                />
+              ))}
+              <div
+                onPointerDown={(e) => grab(e, i, -1)}
+                title="Drag to move the whole shape"
+                className="pointer-events-auto absolute z-20 grid h-4 w-4 -translate-x-1/2 -translate-y-1/2 cursor-move place-items-center rounded-full border border-black/70 bg-black/60 text-[9px] text-white"
+                style={{ left: `${ctr[0] * 100}%`, top: `${ctr[1] * 100}%` }}
+                data-testid={`matte-move-${i}`}
+              >
+                ✥
+              </div>
+            </div>
+          );
+        })}
       {drawing && (
         <div className="pointer-events-none absolute inset-x-2 top-2 rounded-[6px] bg-black/75 px-2 py-1.5 text-center text-[12px] font-semibold" style={{ color: COLOR[ui.mode] }}>
           {ui.kind === 'poly' ? 'Click the points of the shape · double-click or Enter to finish · Esc to cancel' : `Drag a ${ui.kind === 'rect' ? 'rectangle' : 'ellipse'} on the video · Esc to cancel`} (

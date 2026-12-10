@@ -16,6 +16,8 @@ export const stopCrop = () => useCropUi.setState({ id: null });
 /** Drawing a garbage-matte shape on the preview for a clip. */
 type MatteKind = 'rect' | 'ellipse' | 'poly';
 type MatteMode = 'keep' | 'remove' | 'protect';
-export const useMatteUi = create<{ clipId: string | null; kind: MatteKind; mode: MatteMode }>(() => ({ clipId: null, kind: 'rect', mode: 'keep' }));
-export const startMatte = (clipId: string, kind: MatteKind, mode: MatteMode) => useMatteUi.setState({ clipId, kind, mode });
+// `editing`: the clip whose matte points can be dragged on the preview
+export const useMatteUi = create<{ clipId: string | null; kind: MatteKind; mode: MatteMode; editing: string | null }>(() => ({ clipId: null, kind: 'rect', mode: 'keep', editing: null }));
+export const editMatte = (clipId: string | null) => useMatteUi.setState({ editing: clipId });
+export const startMatte = (clipId: string, kind: MatteKind, mode: MatteMode) => useMatteUi.setState({ clipId, kind, mode, editing: null });
 export const stopMatte = () => useMatteUi.setState({ clipId: null });
