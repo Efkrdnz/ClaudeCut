@@ -15,6 +15,8 @@ interface UiState {
   selectedBrandId: string | null; // brand open in the Brand module
   selectedScriptId: string | null;
   selectedTimelineId: string | null;
+  selectedPlanId: string | null; // a video plan open instead of the sequence ('new' = the new-plan form)
+  selectPlan(id: string | null): void;
   selectScript(id: string | null): void;
   selectTimeline(id: string | null): void;
   setBrand(id: string | null): void;
@@ -49,9 +51,11 @@ export const useUi = create<UiState>((set, get) => ({
   selectedScriptId: saved.selectedScriptId ?? null,
   selectedTimelineId: saved.selectedTimelineId ?? null,
   selectScript: (selectedScriptId) => set({ selectedScriptId }),
-  selectTimeline: (selectedTimelineId) => set({ selectedTimelineId }),
+  selectTimeline: (selectedTimelineId) => set({ selectedTimelineId, selectedPlanId: null }),
+  selectedPlanId: saved.selectedPlanId ?? null,
+  selectPlan: (selectedPlanId) => set({ selectedPlanId }),
   setBrand: (brandId) => set({ brandId }),
-  setProject: (projectId) => set({ projectId }),
+  setProject: (projectId) => set({ projectId, selectedPlanId: null }),
   focus: (focusedPane) => set({ focusedPane }),
   selectSwipe: (selectedSwipeId) => set({ selectedSwipeId }),
   openBrand: (selectedBrandId) => set({ selectedBrandId }),
@@ -61,7 +65,7 @@ export const useUi = create<UiState>((set, get) => ({
 
 useUi.subscribe((s) => {
   try {
-    localStorage.setItem('ark.ui', JSON.stringify({ mode: s.mode, brandId: s.brandId, projectId: s.projectId, selectedScriptId: s.selectedScriptId, selectedTimelineId: s.selectedTimelineId }));
+    localStorage.setItem('ark.ui', JSON.stringify({ mode: s.mode, brandId: s.brandId, projectId: s.projectId, selectedScriptId: s.selectedScriptId, selectedTimelineId: s.selectedTimelineId, selectedPlanId: s.selectedPlanId === 'new' ? null : s.selectedPlanId }));
   } catch {
     /* ignore */
   }

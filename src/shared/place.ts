@@ -9,7 +9,7 @@ export function formatFor(w: number, h: number): [number, number] {
 
 const isStill = (a: Asset) => a.kind === 'image' || /\.(png|jpe?g|webp|gif|bmp)$/i.test(a.url);
 /** Sound-only media go on the audio tracks. */
-export const isSound = (a: Asset) => a.kind === 'music' || a.kind === 'sfx' || (!a.width && !isStill(a) && a.hasAudio);
+export const isSound = (a: Asset) => a.kind === 'music' || a.kind === 'sfx' || a.kind === 'voice' || (!a.width && !isStill(a) && a.hasAudio);
 
 const free = (e: Edl, lane: LaneId, t: number, d: number) => !e.clips.some((c) => c.lane === lane && c.start < t + d - 1e-3 && clipEnd(c) > t + 1e-3);
 
@@ -29,7 +29,12 @@ export function placeAsset(e: Edl, a: Asset, t: number, lane?: LaneId | null): {
   if (lane) {
     target = lane;
     if (!free(e, target, t, dur)) return { error: `${LANE_INFO[target].name} already has something there.` };
-  } else if (sound) target = a.kind === 'sfx' ? 'A3' : 'A2';
+  } else if (sound && a.kind === 'voice') {
+    const l = (['A1', 'A3', 'A2'] as const).find((x) => free(e, x, t, dur)); // narration: the Voice track
+    if (!l) return { error: 'Every sound track already has something there.' };
+    target = l;
+  }
+  else if (sound) target = a.kind === 'sfx' ? 'A3' : 'A2';
   else if (a.kind === 'overlay') target = freeOverlayLane(e, t, dur);
   else if (free(e, 'V1', t, dur) && (!still || !e.clips.some((c) => c.lane === 'V1'))) target = 'V1'; // a still starts an empty main track
   else {

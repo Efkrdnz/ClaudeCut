@@ -385,6 +385,41 @@ Toolbar → **Graphics** opens a gallery of animated templates. Hover a template
 - So the preview and the export can't drift apart. Export frames are encoded to an alpha video, cached, and laid over the picture under the captions.
 - Sizes are fractions of the frame height, so graphics look the same at any resolution and shape.
 
+## Video plans: analyse a mod, plan the video
+
+Project panel → **Video plans → New plan**. Paste one or more links (a
+Modrinth page, a CurseForge page or a GitHub repository), add notes, and pick
+the kind of video (showcase, trailer, tutorial, update, short), its length and
+how it's narrated (AI voice, your microphone, or none).
+
+- **Reading the sources:** Modrinth via its API (follows the source link to
+  GitHub), CurseForge via `api.cfwidget.com` (curseforge.com blocks bots), and
+  GitHub by downloading the repository archive. The README, mod metadata,
+  English lang file and main source files are read first. Private repositories
+  need a `GITHUB_TOKEN` in `.env`.
+- **The plan:** Claude writes an analysis (features rated by how well they show
+  on video, hooks, audience), title options, music and thumbnail ideas, and a
+  script in sections. Each section has voice-over, on-screen text, a graphic
+  template and a shot list with setup steps (including `/give` and other
+  commands you can copy) and a target length.
+- **Edit it** directly, or ask **Change with AI** ("shorter hook, more about
+  the camera app"). Recorded clips and voice-overs stay with their shots.
+- **Footage:** record with OBS or anything else, import, then drag a clip onto
+  a shot, or click **Match clips**, which matches names like `shot 3`, `S03`
+  or `take_3` (OBS date-time names are ignored).
+- **Build sequence** makes a new sequence: shots on the main track stretched to
+  their section, voice-overs on the Voice track, section graphics with the
+  on-screen text, a marker per section, and a "To record" card for missing shots.
+
+## Microphone and AI voice
+
+- **Microphone:** media bin → **Voice**, or the mic button on a plan section.
+  Recordings are saved as `voice` media (m4a) and can go straight onto the
+  Voice track at the playhead.
+- **AI voice (Gemini TTS):** pick one of 30 Gemini voices and a style (hype,
+  trailer, friendly, calm). Needs a Gemini API key in Connections → AI
+  connections. **Voice it all** on a plan voices every section.
+
 ## Overlays and blend modes
 
 - **Importing:** import any video or image as **Overlay** (import it, then set its type to **Overlay** under its name), e.g. stock light leaks, film burns, flares, dust, scratches, bokeh or paper textures. **+** puts it at the playhead, full length, mixed in with **Screen** (black disappears). A transparent PNG is added with Normal blend.

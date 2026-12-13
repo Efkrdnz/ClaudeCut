@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Film, Image as ImageIcon, Layers, Music, Plus, Search, Trash2, Upload, Pencil, Clapperboard } from 'lucide-react';
+import { Film, Image as ImageIcon, Layers, Mic, Music, Plus, Search, Trash2, Upload, Pencil, Clapperboard } from 'lucide-react';
 import type { Asset, AssetKind } from '@shared/types';
 import { addClips, newId, type LaneId } from '@shared/edl';
 import { placeAsset } from '@shared/place';
@@ -8,11 +8,12 @@ import { api } from '../../lib/api';
 import { apply, useEdl } from '../../lib/edlStore';
 import { useUi } from '../../lib/store';
 import { cx } from '../../ui';
+import { VoicePanel } from './VoiceTools';
 
 export const ASSET_MIME = 'application/x-ark-asset';
 const fmt = (s: number) => `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, '0')}`;
 
-const KIND_LABEL: Record<string, string> = { broll: 'Video', screen: 'Screen rec', overlay: 'Overlay', image: 'Image', music: 'Music', sfx: 'SFX' };
+const KIND_LABEL: Record<string, string> = { broll: 'Video', screen: 'Screen rec', overlay: 'Overlay', image: 'Image', music: 'Music', voice: 'Voice', sfx: 'SFX' };
 const KIND_ICON: Record<string, React.ReactNode> = {
   overlay: <Layers size={13} />,
   screen: <Film size={13} />,
@@ -20,6 +21,7 @@ const KIND_ICON: Record<string, React.ReactNode> = {
   image: <ImageIcon size={13} />,
   music: <Music size={13} />,
   sfx: <Music size={13} />,
+  voice: <Mic size={13} />,
 };
 
 /** Put media on the open timeline (at t, or the playhead); a lane comes from a drop. Says why if it can't. */
@@ -45,7 +47,7 @@ export async function importFiles(files: File[], projectId: string | null, qc: R
 
 /** Sequences of the project: open, add, rename, delete. */
 export function Sequences() {
-  const { projectId, selectedTimelineId, selectTimeline } = useUi();
+  const { projectId, selectedTimelineId, selectTimeline, selectedPlanId } = useUi();
   const qc = useQueryClient();
   const [q, setQ] = useState('');
   const [renaming, setRenaming] = useState<string | null>(null);
@@ -96,10 +98,10 @@ export function Sequences() {
             onDoubleClick={() => setRenaming(t.id)}
             className={cx(
               'group flex cursor-pointer items-center gap-2 rounded-[7px] border px-2 py-1.5',
-              t.id === selectedTimelineId ? 'gold-outline border-gold bg-raised' : 'border-transparent bg-panel-2 hover:bg-raised',
+              t.id === selectedTimelineId && !selectedPlanId ? 'gold-outline border-gold bg-raised' : 'border-transparent bg-panel-2 hover:bg-raised',
             )}
           >
-            <Clapperboard size={13} className={t.id === selectedTimelineId ? 'text-gold' : 'text-ink-3'} />
+            <Clapperboard size={13} className={t.id === selectedTimelineId && !selectedPlanId ? 'text-gold' : 'text-ink-3'} />
             <div className="min-w-0 flex-1">
               {renaming === t.id ? (
                 <input
@@ -165,7 +167,8 @@ export function MediaBin({ sessionId }: { sessionId: string | null }) {
   const qc = useQueryClient();
   const [all, setAll] = useState(false);
   const [q, setQ] = useState('');
-  const assets = useQuery({ queryKey: ['assets', 'bin', all ? null : projectId], queryFn: () => api.assets('broll,screen,music,sfx,image,overlay', all ? null : projectId) });
+  const assets = useQuery({ queryKey: ['assets', 'bin', all ? null : projectId], queryFn: () => api.assets('broll,screen,music,voice,sfx,image,overlay', all ? null : projectId) });
+  const [voice, setVoice] = useState(false);
   const takes = useQuery({ queryKey: ['takes', sessionId], queryFn: () => api.takes(sessionId!), enabled: !!sessionId });
   const file = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -288,6 +291,9 @@ export function MediaBin({ sessionId }: { sessionId: string | null }) {
     >
       <div className="flex items-center gap-1.5 px-2.5 pb-1.5 pt-2.5">
         <span className="flex-1 text-[11px] font-bold uppercase tracking-wide text-ink-3">Media</span>
+        <button onClick={() => setVoice(!voice)} className={cx('flex h-7 items-center gap-1 rounded-[6px] px-2 text-[12px] font-semibold', voice ? 'bg-raised text-gold' : 'btn-dark')} title="Record a voice-over, or have an AI voice read a text" data-testid="voice-open">
+          <Mic size={13} /> Voice
+        </button>
         <button onClick={() => file.current?.click()} disabled={!!busy} data-testid="import-media" className="btn-gold flex h-7 items-center gap-1.5 rounded-[6px] px-2.5 text-[12px] font-semibold">
           <Upload size={13} /> Import
         </button>
@@ -297,6 +303,7 @@ export function MediaBin({ sessionId }: { sessionId: string | null }) {
           if (f.length) upload(f);
         }} />
       </div>
+      {voice && <VoicePanel project={projectId} onClose={() => setVoice(false)} onAdd={(a) => putOnTimeline(a)} />}
       <div className="flex items-center gap-1.5 px-2.5 pb-1.5">
         <div className="field flex h-7 min-w-0 flex-1 items-center gap-1.5 px-2">
           <Search size={12} className="text-ink-3" />

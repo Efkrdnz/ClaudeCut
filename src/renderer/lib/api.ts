@@ -1,3 +1,4 @@
+import type { PlanInput, VideoPlan } from '@shared/plan';
 import type { Preset, PresetKind } from '@shared/presets';
 import type { Connection, ExportListItem, Platform, Post, PostOptions, Asset, AssetKind, AutoCutReport, ExportRow, Brand, Hook, Job, Preflight, StudioSetup, Take, TakeMarker, Project, ProviderStatus, Script, Session, Swipe, TimelineRow, UsageSummary, VideoType, VoiceCheckResult } from '@shared/types';
 
@@ -196,6 +197,14 @@ export const api = {
   savePreset: (b: { kind: PresetKind; name: string; data: unknown; source?: 'user' | 'ai' }) => req<Preset>('POST', '/api/presets', b),
   patchPreset: (id: string, b: { name?: string; data?: unknown }) => req<Preset>('PATCH', `/api/presets/${id}`, b),
   deletePreset: (id: string) => req('DELETE', `/api/presets/${id}`),
+  plans: (project: string) => req<{ id: string; name: string; updated_at: string; kind: string; shots: number; recorded: number; length: number }[]>('GET', `/api/plans?project=${encodeURIComponent(project)}`),
+  plan: (id: string) => req<{ id: string; name: string; project_id: string; plan: VideoPlan }>('GET', `/api/plans/${id}`),
+  savePlan: (id: string, b: { plan?: VideoPlan; name?: string }) => req('PUT', `/api/plans/${id}`, b),
+  deletePlan: (id: string) => req('DELETE', `/api/plans/${id}`),
+  createPlan: (project: string, input: PlanInput) => req<{ job: Job }>('POST', '/api/plans', { project, input }),
+  revisePlan: (id: string, b: { change: string; input?: PlanInput; plan?: VideoPlan }) => req<{ job: Job }>('POST', `/api/plans/${id}/revise`, b),
+  buildPlan: (id: string) => req<{ timelineId: string; missing: number }>('POST', `/api/plans/${id}/build`),
+  tts: (b: { text: string; voice: string; style?: string; project?: string | null; name?: string }) => req<{ job: Job }>('POST', '/api/tts', b),
   audioEvents: (b: { edl: unknown; event: 'beat' | 'downbeat' | 'hit' | 'drop'; from: number; to: number }) => req<{ job: Job }>('POST', '/api/timelines/audio-events', b),
   mgFollow: (b: { edl: unknown; from: number; to: number; at: number; box: { x: number; y: number; w: number; h: number } }) => req<{ job: Job }>('POST', '/api/mg/follow', b),
   aiGraphic: (b: { description: string; base?: { mg: unknown; duration: number } | null; w: number; h: number; save?: boolean }) => req<{ job: Job }>('POST', '/api/ai/graphic', b),

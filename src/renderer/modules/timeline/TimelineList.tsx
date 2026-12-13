@@ -4,6 +4,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { TimelineEditor } from './TimelineEditor';
 import { Plus } from 'lucide-react';
 import { MediaBin, Sequences } from './ProjectPanel';
+import { PlannerView, PlansList } from '../planner/Planner';
 import { api } from '../../lib/api';
 import { useUi } from '../../lib/store';
 import { setSession, useStudio } from '../../lib/studio';
@@ -11,13 +12,13 @@ import { cx, Empty } from '../../ui';
 
 /** Premiere-style: sequences and the project's media on the left, the open sequence on the right. */
 export function TimelineModule() {
-  const { projectId, selectedTimelineId, selectTimeline } = useUi();
+  const { projectId, selectedTimelineId, selectTimeline, selectedPlanId } = useUi();
   const qc = useQueryClient();
   const { data = [], isFetched } = useQuery({ queryKey: ['timelines', projectId], queryFn: () => api.timelines(projectId ?? undefined), enabled: !!projectId });
   const sel = data.find((t) => t.id === selectedTimelineId);
   // always have a sequence open: the last one picked, else the newest
   useEffect(() => {
-    if (isFetched && !sel && data.length) selectTimeline(data[0].id);
+    if (isFetched && !sel && data.length) useUi.setState({ selectedTimelineId: data[0].id });
   }, [isFetched, sel, data, selectTimeline]);
   const create = async () => {
     if (!projectId) return;
@@ -30,10 +31,13 @@ export function TimelineModule() {
     <div className="grid h-full min-h-0 grid-cols-[minmax(220px,270px)_1fr] grid-rows-[minmax(0,1fr)]">
       <div className="flex min-h-0 flex-col border-r border-line" data-testid="project-panel">
         <Sequences />
+        <PlansList />
         <MediaBin sessionId={sel?.session_id ?? null} />
       </div>
       <div className="h-full min-h-0 min-w-0 overflow-hidden">
-        {sel ? (
+        {selectedPlanId ? (
+          <PlannerView key={selectedPlanId} planId={selectedPlanId} />
+        ) : sel ? (
           <TimelineEditor key={sel.id} timelineId={sel.id} />
         ) : isFetched && !data.length ? (
           <div className="grid h-full place-items-center">

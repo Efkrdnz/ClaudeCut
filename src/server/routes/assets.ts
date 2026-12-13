@@ -6,7 +6,7 @@ import { nanoid } from 'nanoid';
 import { z } from 'zod';
 import { db } from '../db';
 import { config } from '../config';
-import { extractFrame, probeMedia } from '../media/ffmpeg';
+import { extractFrame, ffmpeg, probeMedia } from '../media/ffmpeg';
 import { mediaPath } from '../media/paths';
 import { peaks } from '../media/peaks';
 import { mediaUrl } from '../swipe/repo';
@@ -16,7 +16,7 @@ import { makeFlowProxy } from '../media/flow';
 import { detectKeyColor } from '../media/keycolor';
 import { parseCube } from '../../shared/lut';
 
-const KINDS = ['broll', 'screen', 'music', 'sfx', 'image', 'take', 'lut', 'overlay'] as const;
+const KINDS = ['broll', 'screen', 'music', 'sfx', 'image', 'take', 'lut', 'overlay', 'voice'] as const;
 
 export function rowToAsset(r: any): Asset {
   const m = JSON.parse(r.meta_json || '{}');
@@ -41,7 +41,7 @@ async function describe(file: string, kind: AssetKind) {
   try {
     const p = await probeMedia(file);
     Object.assign(meta, { duration: p.duration || null, width: p.width, height: p.height, has_audio: p.hasAudio });
-    if (kind !== 'music' && kind !== 'sfx' && p.hasVideo) {
+    if (kind !== 'music' && kind !== 'sfx' && kind !== 'voice' && p.hasVideo) {
       const thumb = `${file}.thumb.jpg`;
       await extractFrame(file, Math.min(1, (p.duration || 0) / 3), thumb, 240);
       meta.thumb = thumb;
@@ -50,6 +50,15 @@ async function describe(file: string, kind: AssetKind) {
     /* unreadable: keep the file, without metadata */
   }
   return meta;
+}
+
+/** Add a file that's already in the media folder as an asset of a project (TTS, mic recordings…). */
+export async function addAssetFile(dest: string, kind: AssetKind, project: string | null, meta: Record<string, unknown>): Promise<Asset> {
+  const id = path.parse(dest).name;
+  const m = { ...meta, ...(await describe(dest, kind)) };
+  const proj = project && db.prepare('SELECT 1 FROM projects WHERE id=?').get(project) ? project : null;
+  db.prepare('INSERT INTO assets (id,path,kind,meta_json,project_id) VALUES (?,?,?,?,?)').run(id, dest, kind, JSON.stringify(m), proj);
+  return rowToAsset(db.prepare('SELECT * FROM assets WHERE id=?').get(id));
 }
 
 /** Delete an imported file, its thumbnail/waveform and its row. */
@@ -84,6 +93,17 @@ export async function assetRoutes(app: FastifyInstance) {
     fs.mkdirSync(dir, { recursive: true });
     const dest = path.join(dir, `${id}${ext || '.bin'}`);
     await pipeline(part.file, fs.createWriteStream(dest));
+    // browser recordings (webm / ogg) carry no length and play badly in exports: make them AAC
+    let dest2 = dest;
+    if (kind === 'voice' && ['.webm', '.ogg', '.opus', '.wav'].includes(ext)) {
+      dest2 = path.join(dir, `${id}.m4a`);
+      try {
+        await ffmpeg(['-i', dest, '-vn', '-ac', '1', '-c:a', 'aac', '-b:a', '160k', dest2], 120_000);
+        fs.rmSync(dest, { force: true });
+      } catch {
+        dest2 = dest;
+      }
+    }
     let lutInfo: Record<string, unknown> = {};
     if (kind === 'lut') {
       // Check it parses before keeping it
@@ -95,11 +115,11 @@ export async function assetRoutes(app: FastifyInstance) {
         return reply.code(400).send({ error: `That .cube file can’t be used: ${(e as Error).message}` });
       }
     }
-    const meta: Record<string, unknown> = { name: path.parse(part.filename).name, ...lutInfo, ...(kind === 'lut' ? {} : await describe(dest, kind)) };
+    const meta: Record<string, unknown> = { name: path.parse(part.filename).name, ...lutInfo, ...(kind === 'lut' ? {} : await describe(dest2, kind)) };
     // a "video" file with no picture is sound
     if (kind === 'broll' && meta.duration && !meta.width) kind = 'music';
     const project = req.query.project && db.prepare('SELECT 1 FROM projects WHERE id=?').get(req.query.project) ? req.query.project : null;
-    db.prepare('INSERT INTO assets (id,path,kind,meta_json,project_id) VALUES (?,?,?,?,?)').run(id, dest, kind, JSON.stringify(meta), project);
+    db.prepare('INSERT INTO assets (id,path,kind,meta_json,project_id) VALUES (?,?,?,?,?)').run(id, dest2, kind, JSON.stringify(meta), project);
     return rowToAsset(db.prepare('SELECT * FROM assets WHERE id=?').get(id));
   });
 

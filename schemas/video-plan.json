@@ -1,0 +1,63 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["analysis", "title", "title_options", "music", "thumbnail", "tips", "sections"],
+  "properties": {
+    "analysis": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "one_liner", "summary", "audience", "features", "hooks"],
+      "properties": {
+        "name": { "type": "string" },
+        "one_liner": { "type": "string" },
+        "summary": { "type": "string" },
+        "audience": { "type": "string" },
+        "features": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "what", "wow", "show"],
+            "properties": { "name": { "type": "string" }, "what": { "type": "string" }, "wow": { "type": "integer" }, "show": { "type": "string" } }
+          }
+        },
+        "hooks": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "title": { "type": "string" },
+    "title_options": { "type": "array", "items": { "type": "string" } },
+    "music": { "type": "string" },
+    "thumbnail": { "type": "string" },
+    "tips": { "type": "array", "items": { "type": "string" } },
+    "sections": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["heading", "vo", "onscreen", "graphic", "shots"],
+        "properties": {
+          "heading": { "type": "string" },
+          "vo": { "type": "string" },
+          "onscreen": { "type": "string" },
+          "graphic": { "type": "string" },
+          "shots": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["title", "what", "setup", "camera", "duration", "feature"],
+              "properties": {
+                "title": { "type": "string" },
+                "what": { "type": "string" },
+                "setup": { "type": "array", "items": { "type": "string" } },
+                "camera": { "type": "string" },
+                "duration": { "type": "number" },
+                "feature": { "type": "string" }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

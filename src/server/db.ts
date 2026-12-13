@@ -120,6 +120,10 @@ const MIGRATIONS: string[] = [
   /* 8 — the AI chat of each timeline */ `
   CREATE TABLE chats (timeline_id TEXT PRIMARY KEY REFERENCES timelines(id) ON DELETE CASCADE, messages_json TEXT NOT NULL DEFAULT '[]');
   `,
+  /* 9 — video plans (analysis, script, shot list) of a project */ `
+  CREATE TABLE plans (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, name TEXT NOT NULL, plan_json TEXT NOT NULL, sources_text TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT (datetime('now')), updated_at TEXT NOT NULL DEFAULT (datetime('now')));
+  CREATE INDEX plans_project ON plans(project_id);
+  `,
 ];
 
 /** Data fix-ups that go with a migration. */
