@@ -295,9 +295,19 @@ The export renders exactly what the preview shows:
 
 ![Keyframes](docs/screenshots/editor-keyframes.png)
 
+## AI editor chat
+
+The AI editor is a chat docked on the right of the editor. Drag its left edge to resize it; **Ctrl+J** hides and shows it, as does the **AI editor** button.
+- **Talk to it like an editor.** Ask for a change, ask about the video ("what do I say at 0:30?", "how long is it?"), or follow up on the last change: "faster", "make it red instead", "do the same at the other markers".
+- **Every change shows a card first.** You review the moments, tick or untick them, draw a region if needed, then **Apply** (one undo step) or **Dismiss**. Sending a new message dismisses a card you haven't applied.
+- **Revisions replace, not stack.** When a follow-up changes what was just applied, the card has **Replace my previous change** ticked: the old change is taken back and the new one applied in its place.
+- **Applied changes** show what they did, with an **Undo** while they're still the latest edit.
+- **It asks when it's unclear.** A vague request gets a sensible default or one short question.
+- **Each sequence keeps its own chat**, saved with it; the eraser clears it, and edits already made stay. **Clean up** (under the box) runs the clean-up without the AI. Saved recipes appear above the box.
+
 ## AI edit commands (phase A of `docs/AI_EDIT_PLAN.md`)
 
-In any timeline, type into **Ask ARK to edit…**. For example:
+In the AI editor chat, type a request. For example:
 - `every time I say "look at those obsidian towers" make the towers blink red twice`
 - `at each marker add a 🍉 with +1 floating up, a bing sound, and a counter top right`
 
@@ -314,7 +324,7 @@ Effects render identically in the preview and the export:
 - zoom/shake is a time-based crop;
 - flashes are timed boxes.
 
-Timelines can now be **9:16, 16:9, 1:1 or 4:5** (16:9 for gameplay). Add any video as the main picture + sound with **main** in the Media bin.
+Timelines can now be **9:16, 16:9, 1:1 or 4:5** (16:9 for gameplay). Drag any video onto Camera (V1) to add it as the main picture + sound.
 
 **Phase B (with a Gemini key): ARK can see.**
 - *"every time I pick up a melon …"* finds the pickups in the footage and snaps them to the pickup sound.
@@ -426,7 +436,7 @@ Everything reusable lives in **Presets** (side panel tab), saved in the app (not
   - **Styles** are 22 ready-made motion transitions: whip pan (← and ↑), push up, spin in, spin out, zoom punch, zoom out, twist zoom, camera flash, blackout punch, impact shake, drop in (bounce), fall away, swing in, blur dissolve, glitch cut, glitch slide, VHS rewind, RGB split zoom, iris open, iris punch, wipe down.
   - **My transitions** holds the ones you saved.
 - **Create a transition with AI.** Describe it, e.g. *"the next clip slams down from the top with a screen shake and a red flash"*. Claude designs it, puts it on the cut and saves it in My transitions. **Change this one** edits the transition on the cut (*"faster, with a blue flash"*).
-- **From the command bar:**
+- **From the AI editor chat:**
   - *"put a transition on every cut where the next clip spins in with a white flash, and save it as Spin flash"* designs it, applies it and saves it.
   - *"use my Spin flash between all the clips"* reuses a saved one.
 - **How custom transitions work.** Each one is a set of curves over the transition, for each clip (outgoing and incoming): opacity, position, scale, rotation, blur, **RGB split**, **glitch** and a moving wipe edge, plus an optional colour flash. They can overlap both clips, or cut hard behind a flash.
@@ -449,7 +459,7 @@ Everything reusable lives in **Presets** (side panel tab), saved in the app (not
   - Blur is a real Gaussian blur, set frame by frame, and only computed during the transition.
 - **Colour looks.** Colour → **Save look** saves the whole grade (adjustments, curves, wheels, HSL, vignette, LUT). One click applies it to the selected clips.
 - **Text styles.** Text → **Save style**: font, colour, outline, background and alignment.
-- **AI recipes.** After any AI command, **Save as recipe**. Recipes appear under the command bar and run the same plan again on the current timeline without asking Claude: beats, on-screen objects and markers are found again in the new footage.
+- **AI recipes.** After any AI command, **Save as recipe**. Recipes appear above the chat box and run the same plan again on the current timeline without asking Claude: beats, on-screen objects and markers are found again in the new footage.
 
 ## Updates
 

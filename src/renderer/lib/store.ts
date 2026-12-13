@@ -47,7 +47,7 @@ export const useUi = create<UiState>((set, get) => ({
   selectedSwipeId: null,
   selectedBrandId: null,
   selectedScriptId: saved.selectedScriptId ?? null,
-  selectedTimelineId: null,
+  selectedTimelineId: saved.selectedTimelineId ?? null,
   selectScript: (selectedScriptId) => set({ selectedScriptId }),
   selectTimeline: (selectedTimelineId) => set({ selectedTimelineId }),
   setBrand: (brandId) => set({ brandId }),
@@ -61,7 +61,7 @@ export const useUi = create<UiState>((set, get) => ({
 
 useUi.subscribe((s) => {
   try {
-    localStorage.setItem('ark.ui', JSON.stringify({ mode: s.mode, brandId: s.brandId, projectId: s.projectId, selectedScriptId: s.selectedScriptId }));
+    localStorage.setItem('ark.ui', JSON.stringify({ mode: s.mode, brandId: s.brandId, projectId: s.projectId, selectedScriptId: s.selectedScriptId, selectedTimelineId: s.selectedTimelineId }));
   } catch {
     /* ignore */
   }

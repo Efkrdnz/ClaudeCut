@@ -117,6 +117,9 @@ const MIGRATIONS: string[] = [
   ALTER TABLE assets ADD COLUMN project_id TEXT;
   CREATE INDEX assets_project ON assets(project_id);
   `,
+  /* 8 — the AI chat of each timeline */ `
+  CREATE TABLE chats (timeline_id TEXT PRIMARY KEY REFERENCES timelines(id) ON DELETE CASCADE, messages_json TEXT NOT NULL DEFAULT '[]');
+  `,
 ];
 
 /** Data fix-ups that go with a migration. */

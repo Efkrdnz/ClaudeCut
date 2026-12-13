@@ -183,8 +183,12 @@ export const api = {
   storage: () =>
     req<{ dataDir: string; total: number; free: number | null; items: { id: string; label: string; detail: string; path: string; bytes: number; cleanable: boolean }[] }>('GET', '/api/storage'),
   cleanStorage: (id: 'cache' | 'vision' | 'uv-cache') => req<{ freed: number }>('POST', '/api/storage/clean', { id }),
-  editCommand: (id: string, b: { command: string; edl: unknown; playhead: number; selection: { start: number; end: number } | null; selectedIds?: string[]; plan?: unknown }) =>
-    req<{ job: Job }>('POST', `/api/timelines/${id}/command`, b),
+  editCommand: (
+    id: string,
+    b: { command: string; edl: unknown; playhead: number; selection: { start: number; end: number } | null; selectedIds?: string[]; plan?: unknown; history?: { role: 'user' | 'assistant'; text: string; status?: string; plan?: unknown }[] },
+  ) => req<{ job: Job }>('POST', `/api/timelines/${id}/command`, b),
+  chat: (id: string) => req<{ messages: unknown[] }>('GET', `/api/timelines/${id}/chat`),
+  saveChat: (id: string, messages: unknown[]) => req<{ ok: boolean }>('PUT', `/api/timelines/${id}/chat`, { messages }),
   trackMatte: (b: { src: string; from: number; to: number; at: number; box: { x: number; y: number; w: number; h: number }; roto?: boolean }) => req<{ job: Job }>('POST', '/api/matte/track', b),
   keyColor: (src: string, t: number) => req<{ color: string | null }>('GET', `/api/media/keycolor?src=${encodeURIComponent(src)}&t=${t.toFixed(2)}`),
   flowProxy: (b: { src: string; from: number; to: number; minSpeed: number }) => req<{ job: Job }>('POST', '/api/media/flow', b),

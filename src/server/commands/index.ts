@@ -31,6 +31,8 @@ import { audioAnalysis } from '../media/audio';
 import type { AudioAnalysis } from '../../shared/beats';
 import { findEventsCached, snapToSound, visionProvider } from '../vision';
 import type { JobCtx } from '../jobs';
+import { historyText, type ChatTurn } from './history';
+export type { ChatTurn };
 
 /** Words of one media file (source time), cached. */
 async function sourceWords(src: string, allowTranscribe: boolean): Promise<{ words: TWord[]; source: string }> {
@@ -80,7 +82,11 @@ export interface CommandInput {
   selectedIds?: string[];
   /** A saved recipe: run this plan again instead of asking Claude. */
   plan?: EditPlan;
+  /** Earlier turns of the chat, oldest first. */
+  history?: ChatTurn[];
 }
+
+
 
 /** Changes to existing clips (crop / colour) worked out on the server, applied by the app in the same undo step. */
 export interface ClipPatch {
@@ -257,6 +263,7 @@ export async function runCommand(inp: CommandInput, ctx: JobCtx): Promise<Comman
   const overlays = (db.prepare("SELECT * FROM assets WHERE kind='overlay' ORDER BY rowid DESC LIMIT 40").all() as any[]).map(rowToAsset);
 
   const prompt = readResource('prompts/edit-command.md')
+    .replace('{{HISTORY}}', historyText(inp.history))
     .replace('{{COMMAND}}', inp.command.replace(/"/g, '“'))
     .replace('{{DURATION}}', duration.toFixed(1))
     .replace('{{W}}', String(inp.edl.width))
@@ -284,6 +291,7 @@ export async function runCommand(inp: CommandInput, ctx: JobCtx): Promise<Comman
     prompt,
     schema: JSON.parse(readResource('schemas/edit-command.json')),
     validate: (p: EditPlan) => {
+      if (p.ask) return p.reply?.trim() ? null : 'Say something in `reply`.';
       if (p.operation?.type === 'cleanup') return null;
       if (!p.actions?.length) return 'The plan has no actions.';
       if (p.trigger.kind === 'phrase' && !p.trigger.phrase?.trim()) return 'A phrase trigger needs the phrase.';
@@ -294,6 +302,8 @@ export async function runCommand(inp: CommandInput, ctx: JobCtx): Promise<Comman
   plan.notes ??= [];
   plan.actions ??= [];
   if (inp.plan) plan.notes = [];
+  // just talking: nothing to work out
+  if (plan.ask) return { plan: { ...plan, actions: [], operation: undefined }, moments: [], wordsSource: source };
 
   // Transitions: saved / ready-made ones by name, new ones designed by Claude (and saved when asked)
   for (const a of plan.actions.filter((x) => x.type === 'transition')) {

@@ -116,20 +116,37 @@ export async function commandRoutes(app: FastifyInstance) {
   app.post<{ Params: { id: string } }>('/api/timelines/:id/command', (req) => {
     const b = z
       .object({
-        command: z.string().min(3).max(1000),
+        command: z.string().min(1).max(2000),
         edl: z.unknown(),
         playhead: z.number().min(0),
         selection: z.object({ start: z.number(), end: z.number() }).nullable().default(null),
         selectedIds: z.array(z.string()).max(500).default([]),
         plan: z.record(z.string(), z.unknown()).optional(), // a saved recipe
+        history: z
+          .array(z.object({ role: z.enum(['user', 'assistant']), text: z.string().max(4000), status: z.enum(['applied', 'dismissed', 'pending', 'answer', 'error']).optional(), plan: z.unknown().optional() }))
+          .max(40)
+          .default([]),
       })
       .parse(req.body);
     const edl = normaliseEdl(b.edl);
     return {
       job: startJob('edit-command', (ctx) =>
-        runCommand({ command: b.command, edl, playhead: b.playhead, selection: b.selection, selectedIds: b.selectedIds, plan: b.plan as unknown as EditPlan | undefined }, ctx),
+        runCommand({ command: b.command, edl, playhead: b.playhead, selection: b.selection, selectedIds: b.selectedIds, plan: b.plan as unknown as EditPlan | undefined, history: b.history }, ctx),
       ),
     };
+  });
+  // The AI chat of a timeline (kept with it)
+  app.get<{ Params: { id: string } }>('/api/timelines/:id/chat', (req) => {
+    const r = db.prepare('SELECT messages_json FROM chats WHERE timeline_id=?').get(req.params.id) as { messages_json: string } | undefined;
+    return { messages: r ? JSON.parse(r.messages_json) : [] };
+  });
+  app.put<{ Params: { id: string } }>('/api/timelines/:id/chat', (req, reply) => {
+    const b = z.object({ messages: z.array(z.record(z.string(), z.unknown())).max(300) }).parse(req.body);
+    if (!db.prepare('SELECT 1 FROM timelines WHERE id=?').get(req.params.id)) return reply.code(404).send({ error: 'Not found' });
+    const json = JSON.stringify(b.messages);
+    if (json.length > 8_000_000) return reply.code(413).send({ error: 'Chat too long' });
+    db.prepare('INSERT INTO chats (timeline_id, messages_json) VALUES (?,?) ON CONFLICT(timeline_id) DO UPDATE SET messages_json=excluded.messages_json').run(req.params.id, json);
+    return { ok: true };
   });
   // Clean-up without Claude: words + waveform of the main video
   app.post('/api/timelines/cleanup-sources', (req) => {

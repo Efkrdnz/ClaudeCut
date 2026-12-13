@@ -15,6 +15,7 @@ export function CleanupCard({
   notes,
   initial,
   onClose,
+  onApplied,
 }: {
   title: string;
   sources: Record<string, SourceInfo>;
@@ -22,6 +23,8 @@ export function CleanupCard({
   notes: string[];
   initial: CleanupOptions;
   onClose(): void;
+  /** After applying: what was done. */
+  onApplied?(summary: string): void;
 }) {
   const hasWords = Object.values(sources).some((s) => s.words.length);
   const [o, setO] = useState<CleanupOptions>(() => (hasWords ? initial : { ...initial, fillers: false, speechOnly: false, captions: false }));
@@ -59,6 +62,7 @@ export function CleanupCard({
         ],
       };
     }, 'Clean-up');
+    onApplied?.(`${fmt(r.before)} → ${fmt(r.after)} · ${r.cuts} cuts (${r.silences} pauses, ${r.fillers} fillers)${r.captions ? ` · ${r.captions} captions` : ''}`);
     onClose();
   };
 

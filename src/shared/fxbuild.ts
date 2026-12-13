@@ -94,6 +94,12 @@ export interface EditAction {
 }
 
 export interface EditPlan {
+  /** What Claude says back in the chat. */
+  reply?: string;
+  /** Nothing to change: the reply answers a question or asks one. */
+  ask?: boolean;
+  /** Revises the change applied in the previous turn: the app takes that back first. */
+  replace_last?: boolean;
   understood: string; // one sentence: what ARK will do
   trigger: {
     kind: TriggerKind;

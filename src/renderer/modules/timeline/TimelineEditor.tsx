@@ -58,7 +58,7 @@ import { GraphicsMenu } from './Graphics';
 import { Lanes } from './Lanes';
 import { SidePanel } from './SidePanel';
 import { LivePanel } from './LivePanel';
-import { CommandBar } from './CommandBar';
+import { ChatPanel } from './CommandBar';
 
 const TOOLS: { id: Tool; icon: React.ReactNode; label: string; key: string }[] = [
   { id: 'select', icon: <MousePointer2 size={15} />, label: 'Select / move / trim', key: 'V' },
@@ -199,6 +199,40 @@ export function TimelineEditor({ timelineId }: { timelineId: string }) {
       return 300;
     }
   });
+  // the AI chat: docked on the right, resizable, Ctrl+J shows / hides it
+  const [chat, setChat] = useState<{ open: boolean; w: number }>(() => {
+    try {
+      return { open: true, w: 360, ...JSON.parse(localStorage.getItem('ark.chat') ?? '{}') };
+    } catch {
+      return { open: true, w: 360 };
+    }
+  });
+  const setChatSaved = (c: { open: boolean; w: number }) => {
+    setChat(c);
+    try {
+      localStorage.setItem('ark.chat', JSON.stringify(c));
+    } catch {
+      /* ignore */
+    }
+  };
+  useEffect(() => {
+    const k = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'j') {
+        e.preventDefault();
+        setChat((c) => {
+          const n = { ...c, open: !c.open };
+          try {
+            localStorage.setItem('ark.chat', JSON.stringify(n));
+          } catch {
+            /* ignore */
+          }
+          return n;
+        });
+      }
+    };
+    window.addEventListener('keydown', k);
+    return () => window.removeEventListener('keydown', k);
+  }, []);
 
   useEffect(() => {
     if (q.data) loadEdl(q.data.id, normaliseEdl(q.data.edl));
@@ -292,7 +326,8 @@ export function TimelineEditor({ timelineId }: { timelineId: string }) {
   };
 
   return (
-    <div className="flex h-full min-h-0 flex-col gap-2 overflow-hidden p-2">
+    <div className="flex h-full min-h-0 gap-2 overflow-hidden p-2">
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-2">
       {/* Tabs row */}
       <div className="flex flex-wrap items-center gap-1.5">
         {editorMode && <span className="truncate text-[14px] font-semibold text-ink">{t.name}</span>}
@@ -315,6 +350,11 @@ export function TimelineEditor({ timelineId }: { timelineId: string }) {
           </button>
         ))}
         <div className="flex-1" />
+        {!chat.open && (
+          <Button size="sm" className="h-8" onClick={() => setChatSaved({ ...chat, open: true })} title="Show the AI editor chat (Ctrl+J)" data-testid="chat-open">
+            <Bot size={14} /> AI editor
+          </Button>
+        )}
         {(!editorMode || t.session_id) && <Button size="sm" className="h-8" variant="gold" onClick={runAutoCut} disabled={running || !t.session_id} title={t.session_id ? 'Claude edits the takes to the swipe’s pacing' : 'This timeline has no filming session'}>
           <Sparkles size={14} /> {running ? `${autocut?.step ?? 'AutoCut'}…` : 'AutoCut'}
         </Button>}
@@ -338,7 +378,6 @@ export function TimelineEditor({ timelineId }: { timelineId: string }) {
           )}
         </div>
       )}
-      <CommandBar timelineId={timelineId} />
       {err && <p className="rounded-[6px] border border-rec/50 bg-rec/10 px-2 py-1 text-[12px] text-rec">{err}</p>}
       {report && <ReportBar r={report} onClose={() => setReport(null)} />}
 
@@ -384,6 +423,34 @@ export function TimelineEditor({ timelineId }: { timelineId: string }) {
       <div className="flex shrink-0 flex-col" style={{ height: lanesH }}>
         <Lanes />
       </div>
+    </div>
+      {chat.open && (
+        <div className="relative flex shrink-0" style={{ width: chat.w }}>
+          <div
+            className="absolute -left-1.5 bottom-0 top-0 z-10 w-2 cursor-col-resize rounded hover:bg-gold/40"
+            title="Drag to resize the chat"
+            onPointerDown={(ev) => {
+              const x0 = ev.clientX;
+              const w0 = chat.w;
+              let w = w0;
+              const move = (m: PointerEvent) => {
+                w = Math.max(280, Math.min(Math.round(window.innerWidth * 0.45), w0 - (m.clientX - x0)));
+                setChat((c) => ({ ...c, w }));
+              };
+              const up = () => {
+                window.removeEventListener('pointermove', move);
+                window.removeEventListener('pointerup', up);
+                setChatSaved({ open: true, w });
+              };
+              window.addEventListener('pointermove', move);
+              window.addEventListener('pointerup', up);
+            }}
+          />
+          <div className="min-w-0 flex-1">
+            <ChatPanel timelineId={timelineId} onClose={() => setChatSaved({ ...chat, open: false })} />
+          </div>
+        </div>
+      )}
     </div>
   );
 }
