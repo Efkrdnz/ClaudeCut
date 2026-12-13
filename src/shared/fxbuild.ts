@@ -2,6 +2,7 @@
  * AI edit commands: the plan Claude returns, how triggers resolve to moments, and how a plan +
  * the moments you approved become clips (one group, one undo step).
  */
+import type { Mg } from './mg';
 import { findOccurrences, type TWord } from './align';
 import { newId, OVERLAY_LANES, r3, RAMP_PRESETS, setRamp, setSpeed, splitAt, type Clip, type Ramp } from './edl';
 export type { Clip };
@@ -13,7 +14,7 @@ import { clipEnd, type Edl } from './edl';
 import { prevOnLane, TRANS_IDS } from './transitions';
 
 export type TriggerKind = 'phrase' | 'visual' | 'visible' | 'audio' | 'markers' | 'times' | 'playhead' | 'selection' | 'every' | 'cuts';
-export type ActionType = 'sticker' | 'text' | 'counter' | 'sfx' | 'flash' | 'highlight' | 'zoom' | 'shake' | 'animate' | 'transition' | 'crop' | 'adjust' | 'cut' | 'marker' | 'speed' | 'effect' | 'overlay' | 'key';
+export type ActionType = 'sticker' | 'text' | 'counter' | 'sfx' | 'flash' | 'highlight' | 'zoom' | 'shake' | 'animate' | 'transition' | 'crop' | 'adjust' | 'cut' | 'marker' | 'speed' | 'effect' | 'overlay' | 'key' | 'graphic';
 /** Which clips an action changes: the clip at each moment (default), every picture clip, the selected ones, or every clip cut from the same video. */
 export type Scope = 'at_moments' | 'all' | 'selected' | 'same_source';
 
@@ -82,6 +83,9 @@ export interface EditAction {
   save_as?: string; // also save the transition as a preset with this name
   custom?: TransDef; // a custom transition (filled in by the server)
   preset?: string; // id of the preset it came from
+  settings?: Record<string, string>; // graphic: values for its {{settings}} (text, numbers, colours)
+  mg?: Mg; // graphic: the motion graphic (filled in by the server: a template, a saved one, or designed)
+  mg_duration?: number;
   // which clips (animate / crop / adjust)
   scope?: Scope;
   // crop: fractions to cut off, or detect the bars (taskbar, title bar, black bars) automatically
@@ -184,7 +188,7 @@ export function resolveTrigger(trig: EditPlan['trigger'], ctx: TriggerContext): 
   }
 }
 
-const DEFAULT_DUR: Record<ActionType, number> = { sticker: 1.2, text: 1.5, counter: 0, sfx: 0, flash: 0.8, highlight: 1.5, zoom: 0.8, shake: 0.5, animate: 1, transition: 0.5, crop: 0, adjust: 0, cut: 0, marker: 0, speed: 0, effect: 0.8, overlay: 2, key: 0 };
+const DEFAULT_DUR: Record<ActionType, number> = { sticker: 1.2, text: 1.5, counter: 0, sfx: 0, flash: 0.8, highlight: 1.5, zoom: 0.8, shake: 0.5, animate: 1, transition: 0.5, crop: 0, adjust: 0, cut: 0, marker: 0, speed: 0, effect: 0.8, overlay: 2, key: 0, graphic: 3 };
 const SFX_LEN: Record<string, number> = { whoosh: 0.6, pop: 0.09, hit: 0.5, riser: 1.2, bing: 0.6, ding: 0.9, coin: 0.43, boom: 0.9 };
 
 export interface BuildContext {
@@ -236,6 +240,17 @@ export function buildFxClips(plan: EditPlan, input: (number | { t: number; dur?:
 
   for (const a of plan.actions) {
     const off = a.offset ?? 0;
+    // a motion graphic on the Graphics track at each moment (its settings filled in)
+    if (a.type === 'graphic') {
+      if (!a.mg) {
+        warnings.push(`Graphic “${a.preset_name ?? a.design ?? '?'}” could not be made.`);
+        continue;
+      }
+      const mg: Mg = { ...a.mg, params: { ...a.mg.params, ...a.settings } };
+      for (const m of moments)
+        clips.push({ id: newId(), lane: 'G1', start: r3(Math.max(0, m.t + off)), duration: r3(Math.max(0.3, a.duration ?? a.mg_duration ?? DEFAULT_DUR.graphic)), mg: structuredClone(mg), name: mg.name ?? 'Graphic', group });
+      continue;
+    }
     // an imported overlay: over the whole video (scope all) or at each moment; short videos repeat to fill.
     // Each overlay action gets its own overlay track (O1, O2, O3).
     if (a.type === 'overlay') {

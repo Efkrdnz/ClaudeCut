@@ -131,7 +131,8 @@
               "speed",
               "effect",
               "overlay",
-              "key"
+              "key",
+              "graphic"
             ]
           },
           "offset": {
@@ -437,6 +438,12 @@
           },
           "spill": {
             "type": "number"
+          },
+          "settings": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
           }
         },
         "required": [

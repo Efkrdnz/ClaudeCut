@@ -100,6 +100,10 @@ Vision is {{VISION}}.
   - Saved and ready-made transitions: {{TRANS_PRESETS}}. Use one with `preset_name` (its exact name) when the editor names it or it clearly fits.
   - To **invent** a new transition ("make a transition where the next clip spins in with a red flash", "something glitchy and punchy"), put a vivid description in `design` (what moves, how fast, any flash or blur); it gets designed for you. Leave `transition` empty then.
   - `save_as`: a short preset name when the editor asks to save / keep it ("save it as 'Slam'"), or when they say they'll reuse it.
+- `graphic`: an animated motion graphic on the Graphics track at each moment (titles, lower thirds, counters, callouts, banners, badges, end cards, kill-feed lines, "subscribe"…). Use it for anything designed or animated beyond a simple text pop-up.
+  - Ready-made templates and the editor's saved graphics: {{GRAPHICS}}. Use one with `preset_name` (its exact name) when it fits, and fill its settings in `settings` (e.g. {"name": "Efe", "role": "Team ARK"}).
+  - Otherwise describe the graphic vividly in `design` (look, words, colours, how it animates in and out); it gets designed for you. Put the editor's words in the description.
+  - `duration`: how long it stays (default: the graphic's own length). `save_as`: a name when the editor asks to keep it.
 - `crop`: cut the edges off clips. `detect: "bars"` finds the Windows taskbar, window title bar and black bars automatically (use it for "remove the taskbar / window bar / black bars", "make the game fullscreen"); or give `crop` {l, t, r, b} as fractions to cut off. `fill: true` (default) scales the cropped picture up to fill the frame.
 - `adjust`: colour grade on clips: `grade` {exposure (stops −2..2), brightness (−1..1), contrast (−1..1), saturation (−1..1, −1 = black & white), hue (degrees), temperature (−1..1, warm +), tint (−1..1), fade (0..1)}. E.g. warmer: temperature 0.4; punchier: contrast 0.25, saturation 0.3; black & white: saturation −1.
 - `scope` (for `animate`, `crop`, `adjust`, `speed`): which clips change.

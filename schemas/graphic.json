@@ -1,0 +1,11 @@
+{
+  "type": "object",
+  "properties": {
+    "name": { "type": "string" },
+    "explanation": { "type": "string" },
+    "duration": { "type": "number" },
+    "params": { "type": "object", "additionalProperties": { "type": "string" } },
+    "layers": { "type": "array", "items": { "type": "object" } }
+  },
+  "required": ["name", "explanation", "duration", "params", "layers"]
+}

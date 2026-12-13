@@ -4,9 +4,10 @@
  * never depends on a preset still existing.
  */
 import { z } from 'zod';
+import { MgSchema } from './mg';
 import { CurvesSchema, ColorAdjustSchema, HslSchema, LutRefSchema, TransDefSchema, VignetteSchema, WheelsSchema, type Curve, type TransDef, type TransSide } from './fx';
 
-export const PRESET_KINDS = ['transition', 'look', 'text', 'recipe'] as const;
+export const PRESET_KINDS = ['transition', 'look', 'text', 'recipe', 'graphic'] as const;
 export type PresetKind = (typeof PRESET_KINDS)[number];
 
 export const PresetDataSchemas = {
@@ -16,6 +17,7 @@ export const PresetDataSchemas = {
   }),
   text: z.object({ textStyle: z.record(z.string(), z.unknown()) }),
   recipe: z.object({ command: z.string().max(1000), plan: z.record(z.string(), z.unknown()) }),
+  graphic: z.object({ mg: MgSchema, duration: z.number().min(0.3).max(600).default(4) }),
 } satisfies Record<PresetKind, z.ZodTypeAny>;
 
 export interface Preset<K extends PresetKind = PresetKind> {

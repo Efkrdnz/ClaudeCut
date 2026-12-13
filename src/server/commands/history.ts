@@ -19,7 +19,7 @@ export function historyText(h: ChatTurn[] = []): string {
       // only the latest plans in full: older ones by their summary
       const recent = i >= turns.length - 4;
       const p = t.plan as EditPlan | undefined;
-      const plan = p && !p.ask ? (recent ? ` Plan: ${JSON.stringify({ understood: p.understood, trigger: p.trigger, actions: p.actions, operation: p.operation, target_object: p.target_object }).slice(0, 2500)}` : ` Plan: ${p.understood}`) : '';
+      const plan = p && !p.ask ? (recent ? ` Plan: ${JSON.stringify({ understood: p.understood, trigger: p.trigger, actions: p.actions?.map(({ mg, custom, ...a }) => ({ ...a, ...(mg ? { graphic: mg.name ?? 'designed' } : {}), ...(custom ? { custom_transition: custom.name } : {}) })), operation: p.operation, target_object: p.target_object }).slice(0, 2500)}` : ` Plan: ${p.understood}`) : '';
       return `You: "${t.text.slice(0, 600).replace(/"/g, '“')}" [${st}]${plan}`;
     })
     .join('\n');

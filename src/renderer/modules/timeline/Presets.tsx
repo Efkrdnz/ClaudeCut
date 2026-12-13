@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Bookmark, Check, Pencil, Sparkles, Trash2, Wand2, X } from 'lucide-react';
 import type { Preset, PresetKind } from '@shared/presets';
+import { addGraphic } from './Graphics';
 import type { TransDef } from '@shared/fx';
 import { curveAt, easeP, RGB_MAX, transLook, TRANS_STYLES, TRANS_BLUR } from '@shared/transitions';
 import { applyGlitch } from '../../lib/glFx';
@@ -433,7 +434,7 @@ export function TextPresets({ c }: { c: Clip }) {
 }
 
 // ── Library panel ────────────────────────────────────────────────────────────
-const KIND_LABEL: Record<PresetKind, string> = { transition: 'Transitions', look: 'Colour looks', text: 'Text styles', recipe: 'AI recipes' };
+const KIND_LABEL: Record<PresetKind, string> = { transition: 'Transitions', look: 'Colour looks', text: 'Text styles', recipe: 'AI recipes', graphic: 'Graphics' };
 
 /** Everything saved, in one place: rename, delete, and apply to the selected clips. */
 export function PresetsPanel() {
@@ -461,11 +462,14 @@ export function PresetsPanel() {
         `Transition: ${p.name}${ids.length ? '' : ' on every cut'}`,
       );
     } else if (p.kind === 'look') apply((e) => ({ ...e, clips: e.clips.map((c) => (ids.includes(c.id) ? withGrade(c, (p.data as Preset<'look'>['data']).grade as Grade) : c)) }), `Look: ${p.name}`);
-    else if (p.kind === 'text') apply((e) => ({ ...e, clips: e.clips.map((c) => (ids.includes(c.id) && c.text != null ? { ...c, textStyle: { ...TEXT_DEFAULT, ...((p.data as Preset<'text'>['data']).textStyle as object) } } : c)) }), `Text style: ${p.name}`);
+    else if (p.kind === 'graphic') {
+      const d = p.data as Preset<'graphic'>['data'];
+      addGraphic({ name: p.name, duration: d.duration, mg: { ...d.mg, name: p.name } });
+    } else if (p.kind === 'text') apply((e) => ({ ...e, clips: e.clips.map((c) => (ids.includes(c.id) && c.text != null ? { ...c, textStyle: { ...TEXT_DEFAULT, ...((p.data as Preset<'text'>['data']).textStyle as object) } } : c)) }), `Text style: ${p.name}`);
   };
   return (
     <div className="space-y-3 p-2" data-testid="presets-panel">
-      {!all.length && <p className="text-[12px] text-ink-3">Nothing saved yet. Save transitions, colour looks and text styles from the Inspector, or let the AI make transitions and recipes for you.</p>}
+      {!all.length && <p className="text-[12px] text-ink-3">Nothing saved yet. Save transitions, colour looks and text styles from the Inspector, or let the AI make transitions, graphics and recipes for you.</p>}
       {(Object.keys(KIND_LABEL) as PresetKind[]).map((k) => {
         const list = all.filter((p) => p.kind === k);
         if (!list.length) return null;
@@ -502,11 +506,11 @@ export function PresetsPanel() {
                 {p.kind !== 'recipe' && (
                   <button
                     onClick={() => applyTo(p)}
-                    disabled={p.kind !== 'transition' && !sel.length}
+                    disabled={p.kind !== 'transition' && p.kind !== 'graphic' && !sel.length}
                     className="rounded-[5px] bg-raised px-1.5 py-0.5 text-[10px] text-ink-2 hover:text-gold disabled:opacity-30"
                     title={p.kind === 'transition' ? (sel.length ? 'Put on the selected clips’ cuts' : 'Put on every cut of the main video') : 'Apply to the selected clips'}
                   >
-                    {p.kind === 'transition' && !sel.length ? 'Every cut' : 'Apply'}
+                    {p.kind === 'transition' && !sel.length ? 'Every cut' : p.kind === 'graphic' ? 'Add' : 'Apply'}
                   </button>
                 )}
                 <button onClick={() => setRenaming(p.id)} className="hidden text-ink-3 hover:text-ink group-hover:block" title="Rename">

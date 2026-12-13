@@ -25,6 +25,9 @@ import { peaks } from '../media/peaks';
 import type { SourceInfo } from '../../shared/cleanup';
 import { packReady, packTrack } from '../vision/pack';
 import { designTransition } from '../ai/transitions';
+import { designGraphic } from '../ai/graphics';
+import { MG_TEMPLATES } from '../../shared/mgTemplates';
+import type { Mg } from '../../shared/mg';
 import { savePreset } from '../routes/presets';
 import { TRANS_STYLES } from '../../shared/transitions';
 import { audioAnalysis } from '../media/audio';
@@ -253,6 +256,7 @@ export async function runCommand(inp: CommandInput, ctx: JobCtx): Promise<Comman
   const tracks = await audioTracks(inp.edl, ctx);
   ctx.step('Looking at where you are', 0.25);
   const where = inp.plan ? '' : await playheadContext(inp, vision);
+  const graphicPresets = (db.prepare("SELECT id, name, data_json FROM presets WHERE kind='graphic' ORDER BY created_at DESC LIMIT 40").all() as any[]).map((r) => ({ id: r.id as string, name: r.name as string, data: JSON.parse(r.data_json) as { mg: Mg; duration: number } }));
   const transPresets = (db.prepare("SELECT id, name, data_json FROM presets WHERE kind='transition' ORDER BY created_at DESC LIMIT 40").all() as any[]).map((r) => ({ id: r.id as string, name: r.name as string, data: JSON.parse(r.data_json) }));
   // Transcript as short timestamped lines (kept compact).
   const lines: string[] = [];
@@ -279,6 +283,13 @@ export async function runCommand(inp: CommandInput, ctx: JobCtx): Promise<Comman
     .replace('{{WHERE}}', where)
     .replace('{{AUDIO}}', audioSummary(tracks, duration))
     .replace('{{OVERLAYS}}', overlays.length ? overlays.map((a) => `${a.id} = "${a.name}"${a.note ? ` (${a.note})` : ''}${a.duration ? `, ${a.duration.toFixed(1)} s` : ', image'}`).join('; ') : 'none imported')
+    .replace(
+      '{{GRAPHICS}}',
+      [
+        ...graphicPresets.map((p) => `"${p.name}" (saved; settings: ${Object.keys(p.data.mg.params ?? {}).join(', ') || 'none'})`),
+        ...MG_TEMPLATES.map((t) => `"${t.name}" (${t.hint}; settings: ${Object.keys(t.mg.params ?? {}).join(', ') || 'none'})`),
+      ].join('; '),
+    )
     .replace('{{TRANS_PRESETS}}', [...transPresets.map((p) => `"${p.name}" (saved)`), ...TRANS_STYLES.map((t) => `"${t.def.name}"`)].join(', '))
     .replace('{{VISION}}', visionProvider() ? 'ON: you can use `visual` triggers and `target_object`' : 'OFF (no Gemini key): use markers for visual moments and needs_region for on-screen targets');
 
@@ -331,6 +342,33 @@ export async function runCommand(inp: CommandInput, ctx: JobCtx): Promise<Comman
       const saved = savePreset('transition', a.save_as.trim(), { def: a.custom, duration: a.duration ?? 0.5 }, 'ai');
       a.preset = saved.id;
       plan.notes.push(`Saved as “${saved.name}” in your transitions.`);
+    }
+  }
+
+  // Graphics: templates and saved ones by name, new ones designed by Claude (and saved when asked)
+  for (const a of plan.actions.filter((x) => x.type === 'graphic')) {
+    if (a.mg) continue; // a recipe that already carries its graphic
+    const want = (a.preset_name ?? '').trim().toLowerCase();
+    const p = want ? (graphicPresets.find((x) => x.name.toLowerCase() === want) ?? graphicPresets.find((x) => x.name.toLowerCase().includes(want))) : undefined;
+    const t = want && !p ? MG_TEMPLATES.find((x) => x.name.toLowerCase() === want || x.id === want) ?? MG_TEMPLATES.find((x) => x.name.toLowerCase().includes(want)) : undefined;
+    if (p) {
+      a.mg = { ...p.data.mg, name: p.name };
+      a.mg_duration = p.data.duration;
+      a.preset = p.id;
+    } else if (t) {
+      a.mg = { ...t.mg, name: t.name };
+      a.mg_duration = t.duration;
+    } else if (a.design?.trim() || want) {
+      ctx.step('Designing the graphic', 0.45);
+      const g = await designGraphic(a.design?.trim() || a.preset_name!, { w: inp.edl.width, h: inp.edl.height });
+      a.mg = g.mg;
+      a.mg_duration = g.duration;
+      plan.notes.push(`New graphic “${g.name}”: ${g.explanation}`);
+    }
+    if (a.mg && a.save_as?.trim() && !a.preset) {
+      const saved = savePreset('graphic', a.save_as.trim(), { mg: { ...a.mg, params: { ...a.mg.params, ...a.settings } }, duration: a.duration ?? a.mg_duration ?? 4 }, 'ai');
+      a.preset = saved.id;
+      plan.notes.push(`Saved as “${saved.name}” in My graphics.`);
     }
   }
 

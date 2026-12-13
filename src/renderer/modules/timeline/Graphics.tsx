@@ -3,10 +3,14 @@
  * the Inspector section that edits a graphic's settings and layers.
  */
 import { useEffect, useRef, useState } from 'react';
-import { Shapes } from 'lucide-react';
+import { Shapes, Sparkles } from 'lucide-react';
+import type { Job } from '@shared/types';
+import { api } from '../../lib/api';
+import { useJob } from '../../lib/useJob';
+import { SaveAs, useInvalidatePresets, usePresets } from './Presets';
 import { addClips, newId, updateClip, type Clip, type Edl } from '@shared/edl';
 import { drawMg, mgBounds, MG_ANIM_LABEL, MG_ANIMS, MG_FONT_FILES, MG_LOOPS, MgSchema, mgParams, mgSettled, type Mg, type MgLayer } from '@shared/mg';
-import { MG_TEMPLATES, type MgTemplate } from '@shared/mgTemplates';
+import { MG_TEMPLATES } from '@shared/mgTemplates';
 import { apply, preview, select, setPlaying, useEdl } from '../../lib/edlStore';
 import { cx } from '../../ui';
 
@@ -20,7 +24,7 @@ function loadFonts(mg: Mg, redraw: () => void) {
 }
 
 /** A template drawn live: the settled frame, or playing on a loop while hovered. */
-function MgThumb({ t, w, h, playing }: { t: MgTemplate; w: number; h: number; playing: boolean }) {
+function MgThumb({ t, w, h, playing }: { t: { id: string; duration: number; mg: Mg }; w: number; h: number; playing: boolean }) {
   const ref = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
     const cv = ref.current;
@@ -57,7 +61,7 @@ function MgThumb({ t, w, h, playing }: { t: MgTemplate; w: number; h: number; pl
 }
 
 /** Put a template on the Graphics track at the playhead, sized for this timeline, and select it. */
-export function addGraphic(t: MgTemplate) {
+export function addGraphic(t: { name: string; duration: number; mg: Mg }) {
   const s = useEdl.getState();
   if (!s.live) return;
   const id = newId();
@@ -66,43 +70,151 @@ export function addGraphic(t: MgTemplate) {
   select([id]);
 }
 
+export interface DesignedGraphic {
+  mg: Mg;
+  duration: number;
+  name: string;
+  explanation: string;
+}
+
+/** Ask Claude for a graphic (new, or a change of `base`); resolves when it's designed. */
+export function useGraphicDesigner(onDone: (g: DesignedGraphic) => void) {
+  const [started, setStarted] = useState<Job | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const job = useJob(started, [['usage'], ['presets']]);
+  const done = useRef(onDone);
+  done.current = onDone;
+  useEffect(() => {
+    if (job?.status === 'done') {
+      done.current(job.result as DesignedGraphic);
+      setStarted(null);
+    }
+    if (job?.status === 'error') {
+      setErr(job.error ?? 'Couldn’t design that graphic');
+      setStarted(null);
+    }
+  }, [job?.status]); // eslint-disable-line react-hooks/exhaustive-deps
+  const run = async (description: string, base?: { mg: Mg; duration: number }, save = !base) => {
+    const live = useEdl.getState().live;
+    setErr(null);
+    try {
+      setStarted((await api.aiGraphic({ description, base: base ?? null, w: live?.width ?? 1920, h: live?.height ?? 1080, save })).job);
+    } catch (x) {
+      setErr((x as Error).message);
+    }
+  };
+  return { run, busy: job?.status === 'running', step: job?.step, err };
+}
+
+const IDEAS = ['a neon “GAME OVER” that glitches in', 'a kill feed line: “you eliminated Bot_42”', 'a big gold “VICTORY” with confetti shapes', 'a sleek end card: “thanks for watching” + subscribe'];
+
 export function GraphicsMenu() {
   const [open, setOpen] = useState(false);
   const [hover, setHover] = useState<string | null>(null);
+  const [desc, setDesc] = useState('');
+  const box = useRef<HTMLDivElement>(null);
   const live = useEdl((s) => s.live);
+  const mine = usePresets('graphic');
+  const invalidate = useInvalidatePresets();
+  const ai = useGraphicDesigner((g) => {
+    addGraphic({ name: g.name, duration: g.duration, mg: g.mg });
+    setDesc('');
+    setOpen(false);
+  });
+  // closes on a click outside (not while Claude is working)
+  useEffect(() => {
+    if (!open) return;
+    const off = (e: MouseEvent) => !ai.busy && box.current && !box.current.contains(e.target as Node) && setOpen(false);
+    window.addEventListener('mousedown', off);
+    return () => window.removeEventListener('mousedown', off);
+  }, [open, ai.busy]);
   const asp = live ? live.width / live.height : 16 / 9;
   // thumbnails in the timeline's shape
   const tw = asp >= 1 ? 132 : 64;
   const th = Math.round(tw / asp);
+  const tile = (t: { id: string; name: string; hint: string; duration: number; mg: Mg }, onDelete?: () => void) => (
+    <div key={t.id} className="group relative">
+      <button
+        onMouseEnter={() => setHover(t.id)}
+        onMouseLeave={() => setHover(null)}
+        onClick={() => {
+          addGraphic(t);
+          setOpen(false);
+        }}
+        className="w-full rounded-[7px] p-1 text-left hover:bg-raised"
+        data-testid={`mg-${t.id}`}
+      >
+        <div className="grid place-items-center" style={{ height: Math.max(th, 74) }}>
+          <MgThumb t={t} w={tw} h={th} playing={hover === t.id} />
+        </div>
+        <div className="mt-1 truncate text-[12px] font-semibold text-ink">{t.name}</div>
+        <div className="truncate text-[10px] leading-tight text-ink-3">{t.hint}</div>
+      </button>
+      {onDelete && (
+        <button onClick={onDelete} className="absolute right-1 top-1 hidden h-5 w-5 place-items-center rounded-full bg-black/70 text-[11px] text-ink-2 hover:text-rec group-hover:grid" title="Delete from My graphics">
+          ×
+        </button>
+      )}
+    </div>
+  );
   return (
-    <div className="relative">
+    <div className="relative" ref={box}>
       <button title="Motion graphics: lower thirds, counters, callouts, titles…" onClick={() => setOpen(!open)} className="flex h-8 items-center gap-1 rounded-[7px] px-2 text-[12px] font-semibold text-ink-2 hover:bg-raised" aria-label="Add motion graphic" data-testid="graphics-menu">
         <Shapes size={15} /> Graphics
       </button>
       {open && (
-        <div className="absolute bottom-9 left-0 z-40 max-h-[460px] w-[600px] overflow-y-auto rounded-[8px] border border-line bg-panel-2 p-2 shadow-2xl" onMouseLeave={() => setOpen(false)}>
-          <div className="mb-1.5 text-[11px] text-ink-3">Click to add at the playhead (Graphics track). Hover to play.</div>
-          <div className="grid grid-cols-4 gap-2">
-            {MG_TEMPLATES.map((t) => (
-              <button
-                key={t.id}
-                onMouseEnter={() => setHover(t.id)}
-                onMouseLeave={() => setHover(null)}
-                onClick={() => {
-                  addGraphic(t);
-                  setOpen(false);
-                }}
-                className="rounded-[7px] p-1 text-left hover:bg-raised"
-                data-testid={`mg-${t.id}`}
-              >
-                <div className="grid place-items-center" style={{ height: Math.max(th, 74) }}>
-                  <MgThumb t={t} w={tw} h={th} playing={hover === t.id} />
-                </div>
-                <div className="mt-1 text-[12px] font-semibold text-ink">{t.name}</div>
-                <div className="text-[10px] leading-tight text-ink-3">{t.hint}</div>
+        <div className="absolute bottom-9 left-0 z-40 max-h-[520px] w-[600px] overflow-y-auto rounded-[8px] border border-line bg-panel-2 p-2 shadow-2xl">
+          <form
+            className="mb-2 space-y-1 rounded-[7px] border border-gold/40 bg-gold/5 p-2"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (desc.trim().length >= 3 && !ai.busy) ai.run(desc.trim());
+            }}
+          >
+            <div className="flex items-center gap-1.5">
+              <Sparkles size={14} className="shrink-0 text-gold" />
+              <input
+                value={desc}
+                onChange={(e) => setDesc(e.target.value)}
+                onKeyDown={(e) => e.stopPropagation()}
+                disabled={ai.busy}
+                placeholder="Describe a graphic, e.g. a neon “GAME OVER” that glitches in"
+                className="field h-8 min-w-0 flex-1 px-2 text-[12px]"
+                aria-label="Describe a graphic"
+                data-testid="mg-ai-input"
+              />
+              <button disabled={ai.busy || desc.trim().length < 3} className="btn-gold h-8 shrink-0 rounded-[7px] px-3 text-[12px] font-semibold disabled:opacity-50" data-testid="mg-ai-create">
+                {ai.busy ? `${ai.step ?? 'Designing'}…` : 'Create'}
               </button>
-            ))}
-          </div>
+            </div>
+            {ai.err && <p className="text-[11px] text-rec">{ai.err}</p>}
+            {!ai.busy && !desc && (
+              <div className="flex flex-wrap gap-1">
+                {IDEAS.map((x) => (
+                  <button type="button" key={x} onClick={() => setDesc(x)} className="rounded-[5px] bg-panel px-1.5 py-0.5 text-[10px] text-ink-3 hover:text-gold">
+                    {x}
+                  </button>
+                ))}
+              </div>
+            )}
+            <div className="text-[10px] text-ink-3">Claude designs it, puts it at the playhead and saves it in My graphics.</div>
+          </form>
+          {mine.length > 0 && (
+            <>
+              <div className="mb-1 text-[11px] font-bold uppercase tracking-wide text-ink-3">My graphics</div>
+              <div className="mb-2 grid grid-cols-4 gap-2" data-testid="my-graphics">
+                {mine.map((p) =>
+                  tile({ id: p.id, name: p.name, hint: p.source === 'ai' ? 'made with AI' : 'saved', duration: p.data.duration, mg: { ...p.data.mg, name: p.name } }, async () => {
+                    if (!confirm(`Delete “${p.name}” from My graphics? Graphics already on timelines stay.`)) return;
+                    await api.deletePreset(p.id);
+                    invalidate('graphic');
+                  }),
+                )}
+              </div>
+            </>
+          )}
+          <div className="mb-1 text-[11px] font-bold uppercase tracking-wide text-ink-3">Templates · click to add at the playhead, hover to play</div>
+          <div className="grid grid-cols-4 gap-2">{MG_TEMPLATES.map((t) => tile(t))}</div>
         </div>
       )}
     </div>
@@ -281,6 +393,17 @@ const LAYER_ICON: Record<MgLayer['type'], string> = { text: 'T', rect: '▭', el
 export function MgSection({ c }: { c: Clip }) {
   const mg = c.mg!;
   const [open, setOpen] = useState<number | null>(null);
+  const [change, setChange] = useState('');
+  const invalidate = useInvalidatePresets();
+  const ai = useGraphicDesigner((g) => {
+    // one undo step; the clip keeps its place, and takes the new length if Claude changed it
+    apply((e) => {
+      const cur = e.clips.find((x) => x.id === c.id);
+      if (!cur) return e;
+      return updateClip(e, c.id, { mg: { ...g.mg, name: cur.mg?.name ?? g.name }, ...(Math.abs(g.duration - cur.duration) > 0.05 && g.duration !== c.duration ? { duration: g.duration } : {}) });
+    }, 'Change graphic with AI');
+    setChange('');
+  });
   const params = mgParams(mg);
   const setParam = (k: string, v: string, live = false) => (live ? preview : (f: (e: Edl) => Edl) => apply(f, 'Graphic setting'))(editMg(c.id, (m) => ({ ...m, params: { ...m.params, [k]: v } })));
   const addLayer = (type: 'text' | 'rect' | 'ellipse') => {
@@ -303,7 +426,40 @@ export function MgSection({ c }: { c: Clip }) {
     <div className="space-y-1.5 rounded-[8px] border border-line bg-panel p-2" data-testid="mg-section">
       <div className="flex items-center justify-between">
         <span className="text-[11px] font-bold uppercase tracking-wide text-ink-3">Motion graphic{mg.name ? ` · ${mg.name}` : ''}</span>
+        <SaveAs
+          label="Save"
+          placeholder="Graphic name"
+          initial={mg.name ?? c.name ?? 'My graphic'}
+          testId="mg-save"
+          onSave={async (name) => {
+            await api.savePreset({ kind: 'graphic', name, data: { mg: { ...mg, name }, duration: c.duration } });
+            invalidate('graphic');
+          }}
+        />
       </div>
+      <form
+        className="flex items-center gap-1"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (change.trim().length >= 3 && !ai.busy) ai.run(change.trim(), { mg, duration: c.duration });
+        }}
+      >
+        <Sparkles size={13} className="shrink-0 text-gold" />
+        <input
+          value={change}
+          onChange={(e) => setChange(e.target.value)}
+          onKeyDown={(e) => e.stopPropagation()}
+          disabled={ai.busy}
+          placeholder={ai.busy ? `${ai.step ?? 'Changing'}…` : 'Change with AI: “red, slide in from the right”'}
+          className="field h-7 min-w-0 flex-1 px-1.5 text-[11px]"
+          aria-label="Change the graphic with AI"
+          data-testid="mg-ai-change"
+        />
+        <button disabled={ai.busy || change.trim().length < 3} className="btn-dark h-7 shrink-0 rounded-[6px] px-2 text-[11px] font-semibold disabled:opacity-40" data-testid="mg-ai-change-go">
+          {ai.busy ? '…' : 'Change'}
+        </button>
+      </form>
+      {ai.err && <p className="text-[11px] text-rec">{ai.err}</p>}
       {params.length > 0 && (
         <div className="space-y-1">
           {params.map((p) => (

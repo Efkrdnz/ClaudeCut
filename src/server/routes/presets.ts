@@ -4,6 +4,8 @@ import { z } from 'zod';
 import { db } from '../db';
 import { startJob } from '../jobs';
 import { designTransition } from '../ai/transitions';
+import { designGraphic } from '../ai/graphics';
+import { MgSchema } from '../../shared/mg';
 import { PRESET_KINDS, PresetDataSchemas, sanitizeTransDef, type Preset, type PresetKind } from '../../shared/presets';
 import { TransDefSchema } from '../../shared/fx';
 
@@ -43,6 +45,26 @@ export async function presetRoutes(app: FastifyInstance) {
   app.delete<{ Params: { id: string } }>('/api/presets/:id', (req) => {
     db.prepare('DELETE FROM presets WHERE id=?').run(req.params.id);
     return { ok: true };
+  });
+  // Claude designs a motion graphic (or changes one); saved in My graphics unless save=false
+  app.post('/api/ai/graphic', (req) => {
+    const b = z
+      .object({
+        description: z.string().min(3).max(1000),
+        base: z.object({ mg: MgSchema, duration: z.number() }).nullable().default(null),
+        w: z.number().int().min(16).max(8192).default(1920),
+        h: z.number().int().min(16).max(8192).default(1080),
+        save: z.boolean().default(true),
+      })
+      .parse(req.body);
+    return {
+      job: startJob('ai-graphic', async (ctx) => {
+        ctx.step(b.base ? 'Claude is changing the graphic' : 'Claude is designing the graphic', 0.2);
+        const g = await designGraphic(b.description, { base: b.base, w: b.w, h: b.h });
+        const preset = b.save ? savePreset('graphic', g.name, { mg: g.mg, duration: g.duration }, 'ai') : null;
+        return { ...g, preset };
+      }),
+    };
   });
   // Claude designs a transition (optionally changing one); saved as a preset right away unless save=false
   app.post('/api/ai/transition', (req) => {

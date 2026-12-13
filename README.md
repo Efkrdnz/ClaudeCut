@@ -355,6 +355,13 @@ Timelines can now be **9:16, 16:9, 1:1 or 4:5** (16:9 for gameplay). Drag any vi
 Toolbar → **Graphics** opens a gallery of animated templates. Hover a template to play it, and click to add it at the playhead on the Graphics track. The templates are:
 - Lower third, Title punch, Kill counter, Subscribe, Callout arrow, Clutch banner, Stat card, Chapter title, Countdown 3-2-1, Achievement toast and Follow handle.
 
+**AI graphic designer:**
+- **Create** at the top of the gallery: describe a graphic ("a neon GAME OVER that glitches in letter by letter", "a kill feed line: you eliminated Bot_42"). Claude designs it from the same layers and animations as the templates, puts it at the playhead and saves it in **My graphics**. It takes 15–100 s depending on how elaborate it is.
+- **Change with AI** in the Inspector edits the selected graphic ("gold instead of pink, slide in from the left", "make it last 6 seconds"). Everything you didn't mention stays, and it's one undo step.
+- **Save** in the Inspector keeps any graphic, edited or not, in **My graphics**. My graphics appear at the top of the gallery (× deletes one) and in Presets, where **Add** puts one at the playhead.
+- **From the AI editor chat:** "put a lower third here saying Efe, pro player" uses the template and fills in its settings; "add a big gold VICTORY banner at 6 s and save it as Victory" designs a new one and saves it. Graphics can go at moments like any effect: markers, phrases, beats.
+- Claude's graphics are checked before they're used: unknown fonts become a bundled one, values are kept in range and broken layers are dropped.
+
 **Editing a graphic** (Inspector → Motion graphic):
 - **Settings:** the template's text, numbers and colours. Panels and pills resize to fit what you type, in 16:9 and 9:16.
 - **Layers:** text, boxes, circles and shapes, in front-to-back order. Each layer has:
