@@ -57,20 +57,50 @@ export async function speak(text: string, voice: string, style?: string): Promis
   const v = TTS_VOICES.find((x) => x.id.toLowerCase() === voice.toLowerCase())?.id ?? 'Puck';
   const direction = TTS_STYLES.find((s) => s.id === style)?.prompt ?? (style?.trim() ? style.trim() : '');
   const model = await pickTtsModel();
-  const res = await ai().models.generateContent({
-    model,
-    contents: [{ role: 'user', parts: [{ text: direction ? `${direction}\n\n${text}` : text }] }],
-    config: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: v } } } },
-  });
-  const part = res.candidates?.[0]?.content?.parts?.find((p) => p.inlineData?.data);
-  if (!part?.inlineData?.data) throw new Error(`Gemini returned no audio${res.candidates?.[0]?.finishReason ? ` (${res.candidates[0].finishReason})` : ''}.`);
-  const rate = Number(part.inlineData.mimeType?.match(/rate=(\d+)/)?.[1] ?? 24000);
-  const pcm = Buffer.from(part.inlineData.data, 'base64');
+  const run = async (prompt: string) => {
+    const res = await ai().models.generateContent({
+      model,
+      contents: [{ role: 'user', parts: [{ text: prompt }] }],
+      config: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: v } } } },
+    });
+    const u = res.usageMetadata;
+    recordUsage({ provider: 'gemini', model, task: 'tts', input: u?.promptTokenCount ?? 0, output: u?.candidatesTokenCount ?? 0 });
+    const part = res.candidates?.[0]?.content?.parts?.find((p) => p.inlineData?.data);
+    if (!part?.inlineData?.data) throw new Error(`Gemini returned no audio${res.candidates?.[0]?.finishReason ? ` (${res.candidates[0].finishReason})` : ''}.`);
+    const rate = Number(part.inlineData.mimeType?.match(/rate=(\d+)/)?.[1] ?? 24000);
+    return { pcm: Buffer.from(part.inlineData.data, 'base64'), rate };
+  };
+  let out = await run(ttsPrompt(text, direction));
+  // If the reading direction got read out too, the audio runs far longer than the script: redo it with the words alone.
+  if (direction && spokeTooLong(text, out.pcm.length / (out.rate * 2))) out = await run(ttsPrompt(text, ''));
+  const { pcm, rate } = out;
   const dir = path.join(config.mediaDir, 'assets');
   fs.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, `${nanoid(10)}.wav`);
   fs.writeFileSync(file, wav(pcm, rate));
-  const u = res.usageMetadata;
-  recordUsage({ provider: 'gemini', model, task: 'tts', input: u?.promptTokenCount ?? 0, output: u?.candidatesTokenCount ?? 0 });
   return { file, duration: pcm.length / (rate * 2), voice: v, model };
+}
+
+/**
+ * The prompt Gemini TTS gets. Direction and words are kept in clearly marked parts (the layout Google's
+ * speech guide uses), so the model performs the notes instead of reading them aloud.
+ */
+export function ttsPrompt(text: string, direction: string): string {
+  const words = text.trim();
+  if (!direction) return words; // nothing to misread: just the words
+  return [
+    '### DIRECTOR\'S NOTES (how to perform it; never say these out loud)',
+    direction,
+    '',
+    'Speak only the words under TRANSCRIPT, word for word. Say nothing else.',
+    '',
+    '#### TRANSCRIPT',
+    words,
+  ].join('\n');
+}
+
+/** True when audio is much longer than the script could take: the notes were probably spoken too. */
+export function spokeTooLong(text: string, seconds: number): boolean {
+  const words = text.trim().split(/\s+/).filter(Boolean).length;
+  return seconds > (words / 2.6) * 1.6 + 2;
 }

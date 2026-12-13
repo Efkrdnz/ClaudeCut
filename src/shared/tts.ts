@@ -32,9 +32,9 @@ export const TTS_VOICES: { id: string; style: string; tone: 'bright' | 'deep' | 
   { id: 'Achernar', style: 'Soft', tone: 'bright' },
 ];
 export const TTS_STYLES = [
-  { id: 'hype', label: 'Hype YouTuber', prompt: 'Read this like an energetic gaming YouTuber hyping up a new Minecraft mod: fast, excited, punchy.' },
-  { id: 'trailer', label: 'Movie trailer', prompt: 'Read this like an epic movie trailer narrator: deep, dramatic, with weight on every line.' },
-  { id: 'friendly', label: 'Friendly guide', prompt: 'Read this like a friendly, clear tutorial host: warm, relaxed, easy to follow.' },
-  { id: 'calm', label: 'Calm', prompt: 'Read this calmly and naturally.' },
+  { id: 'hype', label: 'Hype YouTuber', prompt: 'An energetic gaming YouTuber hyping up a new Minecraft mod: fast, excited, punchy.' },
+  { id: 'trailer', label: 'Movie trailer', prompt: 'An epic movie trailer narrator: deep, dramatic, with weight on every line.' },
+  { id: 'friendly', label: 'Friendly guide', prompt: 'A friendly, clear tutorial host: warm, relaxed, easy to follow.' },
+  { id: 'calm', label: 'Calm', prompt: 'Calm and natural.' },
 ] as const;
 export type TtsStyle = (typeof TTS_STYLES)[number]['id'];

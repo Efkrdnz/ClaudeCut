@@ -108,3 +108,18 @@ describe('reading a project', () => {
     expect(files.get('README.md')!.toString()).toBe('# Hi');
   });
 });
+
+import { ttsPrompt, spokeTooLong } from '../src/server/ai/tts';
+describe('tts prompt', () => {
+  it('keeps the direction apart from the words, and sends bare words without one', () => {
+    const p = ttsPrompt('Welcome to the mod.', 'Calm and natural.');
+    expect(p.endsWith('#### TRANSCRIPT\nWelcome to the mod.')).toBe(true);
+    expect(p.indexOf('Calm and natural.')).toBeLessThan(p.indexOf('#### TRANSCRIPT'));
+    expect(ttsPrompt('Welcome to the mod.', '')).toBe('Welcome to the mod.');
+  });
+  it('spots audio far longer than the script', () => {
+    const text = 'one two three four five six seven eight nine ten eleven twelve thirteen';
+    expect(spokeTooLong(text, 5)).toBe(false);
+    expect(spokeTooLong(text, 14)).toBe(true);
+  });
+});
