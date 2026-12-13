@@ -1,3 +1,4 @@
+import { MgSection } from './Graphics';
 import { useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Bot, Film, Image as ImageIcon, Layers, Music, Plus, Trash2, Upload, Wand2 } from 'lucide-react';
@@ -449,7 +450,8 @@ function Inspector() {
           {c.shot ? ` · shot ${c.shot}` : ''}
         </span>
       </div>
-      {(c.lane === 'T2' || c.lane === 'G1') && <TextSection c={c} />}
+      {(c.lane === 'T2' || c.lane === 'G1') && !c.mg && <TextSection c={c} />}
+      {c.mg && <MgSection c={c} />}
       {((info.kind === 'video' && (c.src || c.lane === 'V1')) || c.lane === 'T2' || c.lane === 'G1') && (
         <TransformSection c={c} partner={c.linkId ? live.clips.find((x) => x.linkId === c.linkId && x.lane === 'A1') : undefined} />
       )}

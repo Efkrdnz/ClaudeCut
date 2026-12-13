@@ -4,6 +4,8 @@
  * captions with the active word highlighted). Media elements are pooled by source and kept in
  * sync with the playhead; audio plays from the A lanes.
  */
+import { drawMgClip } from '@shared/mgClip';
+import { mgBounds } from '@shared/mg';
 import { useEffect, useRef, useState } from 'react';
 import { setRegion, stopDrawing, stopCrop, useCropUi, useFxUi } from '../../lib/fxUi';
 import { BLEND_IMPL, PICTURE_LANES, isPicture, clipEnd, cropOf, edlDuration, flowClip, pictureFit, spdAt, srcAt, type Clip, type Edl } from '@shared/edl';
@@ -896,6 +898,20 @@ export function render(out: CanvasRenderingContext2D, e: Edl, t: number, playing
     }
   }
 
+  // Motion graphics (the same drawing code the export runs)
+  for (const c of at('G1')) {
+    if (!c.mg) continue;
+    for (const l of c.mg.layers)
+      if (l.type === 'text' && l.font && !fontLoads.has(l.font)) {
+        fontLoads.add(l.font);
+        document.fonts.load(`40px "${l.font}"`).catch(() => {});
+      }
+    drawMgClip(g, c, t - c.start, CW, CH, (src) => {
+      const im = imageFor(src);
+      return im.complete && im.naturalWidth ? im : null;
+    });
+  }
+
   // Titles / graphics / captions
   for (const c of [...at('T2'), ...at('G1')]) {
     if (!c.text) continue;
@@ -1141,6 +1157,15 @@ function layerBox(c: Clip, rel: number, e: Edl) {
     const w = f ? f.w / e.width : 1;
     const h = f ? f.h / e.height : 1;
     return { cx: 0.5 + tr.x, cy: 0.5 + tr.y, w: w * tr.scale, h: h * tr.scale, rot: tr.rotation };
+  }
+  if (c.lane === 'G1' && c.mg) {
+    measureCtx ??= document.createElement('canvas').getContext('2d');
+    const b = mgBounds(measureCtx!, c.mg, e.width, e.height);
+    if (!b) return null;
+    // the clip's transform scales / moves the graphic about the frame centre
+    const bx = (b.x0 + b.x1) / 2 / e.width;
+    const by = (b.y0 + b.y1) / 2 / e.height;
+    return { cx: 0.5 + tr.x + (bx - 0.5) * tr.scale, cy: 0.5 + tr.y + (by - 0.5) * tr.scale, w: ((b.x1 - b.x0) / e.width) * tr.scale + 0.02, h: ((b.y1 - b.y0) / e.height) * tr.scale + 0.02, rot: tr.rotation };
   }
   if ((c.lane === 'T2' || c.lane === 'G1') && c.text) {
     const ts = textStyleOf(c);

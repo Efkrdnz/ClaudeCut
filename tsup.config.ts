@@ -8,7 +8,7 @@ export default defineConfig({
   outExtension: () => ({ js: '.cjs' }),
   platform: 'node',
   target: 'node22',
-  external: ['electron', 'electron-updater', 'ffmpeg-static', 'ffprobe-static'],
+  external: ['electron', 'electron-updater', 'ffmpeg-static', 'ffprobe-static', '@napi-rs/canvas'],
   shims: true,
   removeNodeProtocol: false, // node:sqlite only exists with the prefix
   clean: true,

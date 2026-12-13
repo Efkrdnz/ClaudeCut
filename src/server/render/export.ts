@@ -4,6 +4,7 @@ import { nanoid } from 'nanoid';
 import { config } from '../config';
 import { db } from '../db';
 import { ffmpegPath, probe, run } from '../media/ffmpeg';
+import { renderMgClip } from './mg';
 import { encoderArgs, videoEncoder } from '../media/encoder';
 import { mediaPath } from '../media/paths';
 import { mediaUrl } from '../swipe/repo';
@@ -54,7 +55,7 @@ export function sourceMatrix(p: { height: number; colorSpace: string | null } | 
   return p.height >= 720 ? 'bt709' : 'bt601';
 }
 
-export function buildRender(e: Edl, opts: { assName: string; fontsDir: string; encoder: string[]; out: string; dims?: Map<string, { w: number; h: number }>; matrix?: Map<string, 'bt709' | 'bt601'> }) {
+export function buildRender(e: Edl, opts: { assName: string; fontsDir: string; encoder: string[]; out: string; dims?: Map<string, { w: number; h: number }>; matrix?: Map<string, 'bt709' | 'bt601'>; mgFiles?: Map<string, string> }) {
   /** Extra files the graph reads (curve LUTs, colour keyframe commands), written next to it. */
   const files: Record<string, string | Uint8Array> = {};
   let fileN = 0;
@@ -775,6 +776,15 @@ export function buildRender(e: Edl, opts: { assName: string; fontsDir: string; e
     last = `so${k}`;
   }
 
+  // Motion graphics (rendered beforehand by render/mg.ts with the preview's drawing code; alpha video)
+  for (const c of e.clips.filter((x) => x.lane === 'G1' && x.mg && !hidden.has('G1') && opts.mgFiles?.has(x.id)).sort((a, b) => a.start - b.start)) {
+    inputs.push('-i', opts.mgFiles!.get(c.id)!);
+    const k = n++;
+    graph.push(`[${k}:v]format=rgba,setpts=PTS+${f3(c.start)}/TB[mg${k}]`);
+    graph.push(`[${last}][mg${k}]overlay=eof_action=pass:enable='between(t,${f3(c.start)},${f3(clipEnd(c))})'[mgo${k}]`);
+    last = `mgo${k}`;
+  }
+
   graph.push(`[${last}]ass=${opts.assName}:fontsdir=${opts.fontsDir},scale=in_color_matrix=bt601:out_color_matrix=bt709,format=yuv420p[vout]`);
 
   // Audio
@@ -912,7 +922,14 @@ export async function exportTimeline(timelineId: string, ctx: JobCtx) {
   }
   // smooth slow-mo proxies carry their source's colours
   for (const c of e.clips) if (c.flow && c.src && matrix.has(c.src)) matrix.set(c.flow.src, matrix.get(c.src)!);
-  const { args, graph, duration, files } = buildRender(e, { assName: 'captions.ass', fontsDir: 'fonts', encoder: [...encoderArgs(enc)], out: path.basename(out), dims, matrix });
+  // Motion graphics: drawn frame by frame (same code as the preview) into alpha videos, cached
+  const mgFiles = new Map<string, string>();
+  const mgClips = e.clips.filter((c) => c.lane === 'G1' && c.mg && !e.lanes.find((l) => l.id === 'G1')?.hidden);
+  for (const [i, c] of mgClips.entries()) {
+    ctx.step(`Drawing motion graphics (${i + 1}/${mgClips.length})`, 0.01);
+    mgFiles.set(c.id, path.resolve(await renderMgClip(c, e.width, e.height, 30)));
+  }
+  const { args, graph, duration, files } = buildRender(e, { assName: 'captions.ass', fontsDir: 'fonts', encoder: [...encoderArgs(enc)], out: path.basename(out), dims, matrix, mgFiles });
   fs.writeFileSync(path.join(work, 'graph.txt'), graph);
   for (const [name, content] of Object.entries(files)) fs.writeFileSync(path.join(work, name), content);
   ctx.step('Rendering', 0.02);

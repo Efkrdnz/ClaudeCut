@@ -6,6 +6,7 @@
 import { z } from 'zod';
 import { ColorAdjustSchema, CurvesSchema, FxSchema, HslSchema, LutRefSchema, TransDefSchema, VignetteSchema, WheelsSchema } from './fx';
 const SnapEase = z.enum(['linear', 'ease', 'hold']).optional();
+import { MgSchema } from './mg';
 import { keyframes, mapSnaps, pinSnaps, PROPS, propAt, shiftKeyframes, type Prop } from './anim';
 
 export const LANES = ['X1', 'G1', 'T2', 'T1', 'O6', 'O5', 'O4', 'O3', 'O2', 'O1', 'V2', 'V1', 'A1', 'A2', 'A3'] as const;
@@ -133,6 +134,8 @@ export const ClipSchema = z.object({
       feather: Num.min(0).max(0.2).default(0.01),
     })
     .optional(),
+  // a motion graphic (Graphics track): layers drawn by mg.ts, the same way in the preview and the export
+  mg: MgSchema.optional(),
   // how a picture clip mixes with what's under it (overlays: light leaks / film burns / dust on black → screen)
   blend: z.enum(['normal', 'screen', 'add', 'multiply', 'overlay', 'lighten', 'darken']).optional(),
   // speed ramp: [seconds into the clip (timeline), speed] points, straight lines between, held at the ends (replaces `speed`)

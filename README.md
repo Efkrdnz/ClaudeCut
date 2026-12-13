@@ -332,6 +332,27 @@ Timelines can now be **9:16, 16:9, 1:1 or 4:5** (16:9 for gameplay). Add any vid
 - New actions: **cut** (razor the music / the picture / everything / the selected clips at every moment) and **marker**.
 - The review card has **every bar / every 2 beats / every beat / every ½ beat** in case the beat feels twice too fast or slow.
 
+## Motion graphics
+
+Toolbar → **Graphics** opens a gallery of animated templates. Hover a template to play it, and click to add it at the playhead on the Graphics track. The templates are:
+- Lower third, Title punch, Kill counter, Subscribe, Callout arrow, Clutch banner, Stat card, Chapter title, Countdown 3-2-1, Achievement toast and Follow handle.
+
+**Editing a graphic** (Inspector → Motion graphic):
+- **Settings:** the template's text, numbers and colours. Panels and pills resize to fit what you type, in 16:9 and 9:16.
+- **Layers:** text, boxes, circles and shapes, in front-to-back order. Each layer has:
+  - text, font, size, colour, position, scale, rotation and opacity;
+  - how it **comes in** and **goes out**: fade, pop, slide, grow, wipe, typewriter, drop + bounce, spin or zoom, as a whole, word by word or letter by letter with a stagger;
+  - what it does **while on**: pulse, float, shake, spin, blink or wiggle;
+  - when it starts, and whether it leaves early.
+- Add layers with **+ Text / + Box / + Circle**. Trim the clip to change how long the graphic stays on screen.
+- The clip's **Transform** (and its keyframes) moves, scales or turns the whole graphic.
+
+**How it's drawn:**
+- A graphic is plain data: layers with animations, stored in the timeline (see `src/shared/mg.ts`).
+- One drawing function renders it with the Canvas 2D API. The preview runs it in the app. The export runs the same code in Node on Skia (`@napi-rs/canvas`, the engine Chrome uses), with the same bundled fonts.
+- So the preview and the export can't drift apart. Export frames are encoded to an alpha video, cached, and laid over the picture under the captions.
+- Sizes are fractions of the frame height, so graphics look the same at any resolution and shape.
+
 ## Overlays and blend modes
 
 - **Importing:** import any video or image as **Overlay** (Media → Import as → Overlay), e.g. stock light leaks, film burns, flares, dust, scratches, bokeh or paper textures. **+** puts it at the playhead, full length, mixed in with **Screen** (black disappears). A transparent PNG is added with Normal blend.

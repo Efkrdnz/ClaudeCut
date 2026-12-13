@@ -54,6 +54,7 @@ import {
 import { useJob } from '../../lib/useJob';
 import { Button, cx, Empty } from '../../ui';
 import { Preview } from './Preview';
+import { GraphicsMenu } from './Graphics';
 import { Lanes } from './Lanes';
 import { SidePanel } from './SidePanel';
 import { LivePanel } from './LivePanel';
@@ -503,6 +504,7 @@ function Toolbar() {
         <SlidersHorizontal size={15} /> Adjust
       </button>
       <EffectsMenu />
+      <GraphicsMenu />
       <select
         value={live.captionStyle}
         onChange={(e) => apply((x) => ({ ...x, captionStyle: e.target.value }), 'Caption style')}
