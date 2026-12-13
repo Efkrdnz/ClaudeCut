@@ -4,7 +4,8 @@ import { z } from 'zod';
 import { db } from '../db';
 import { startJob } from '../jobs';
 import { autoCut } from '../autocut';
-import { runCommand, cleanupSources, timelineWords } from '../commands';
+import { runCommand, cleanupSources, timelineWords, timelineAudioEvents } from '../commands';
+import { followForGraphic } from '../render/follow';
 import type { EditPlan } from '../../shared/fxbuild';
 import { exportTimeline } from '../render/export';
 import { mediaUrl } from '../swipe/repo';
@@ -134,6 +135,19 @@ export async function commandRoutes(app: FastifyInstance) {
         runCommand({ command: b.command, edl, playhead: b.playhead, selection: b.selection, selectedIds: b.selectedIds, plan: b.plan as unknown as EditPlan | undefined, history: b.history }, ctx),
       ),
     };
+  });
+  // Beats / bars / hits / drops between two times (for graphics that react to the music, counters on beats)
+  app.post('/api/timelines/audio-events', (req) => {
+    const b = z.object({ edl: z.unknown(), event: z.enum(['beat', 'downbeat', 'hit', 'drop']), from: z.number().min(0), to: z.number().positive() }).parse(req.body);
+    const edl = normaliseEdl(b.edl);
+    return { job: startJob('audio-events', (ctx) => timelineAudioEvents(edl, b.event, b.from, b.to, ctx)) };
+  });
+  // A graphic that follows something: track the box drawn on the output frame through the footage
+  app.post('/api/mg/follow', (req) => {
+    const r = z.object({ x: z.number(), y: z.number(), w: z.number().positive(), h: z.number().positive() });
+    const b = z.object({ edl: z.unknown(), from: z.number().min(0), to: z.number().positive(), at: z.number().min(0), box: r }).parse(req.body);
+    const edl = normaliseEdl(b.edl);
+    return { job: startJob('mg-follow', (ctx) => followForGraphic(edl, b.from, b.to, b.at, b.box, ctx)) };
   });
   // The AI chat of a timeline (kept with it)
   app.get<{ Params: { id: string } }>('/api/timelines/:id/chat', (req) => {

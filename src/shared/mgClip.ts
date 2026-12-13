@@ -1,7 +1,7 @@
 /** A Graphics-track clip's motion graphic, with the clip's own transform / opacity (keyframes too) on top. */
 import { transformAt } from './anim';
 import type { Clip } from './edl';
-import { drawMg, type MgCtx, type MgImages } from './mg';
+import { drawMg, mgLocal, type MgCtx, type MgImages } from './mg';
 
 export function drawMgClip(g: MgCtx, c: Clip, rel: number, W: number, H: number, images?: MgImages) {
   if (!c.mg) return;
@@ -14,6 +14,7 @@ export function drawMgClip(g: MgCtx, c: Clip, rel: number, W: number, H: number,
   if (tr.rotation) g.rotate((tr.rotation * Math.PI) / 180);
   if (tr.scale !== 1) g.scale(tr.scale, tr.scale);
   g.translate(-W / 2, -H / 2);
-  drawMg(g, c.mg, rel, c.duration, W, H, images);
+  // linked times (beats, steps, following) are on the timeline: into clip time
+  drawMg(g, mgLocal(c.mg, c.start), rel, c.duration, W, H, images);
   g.restore();
 }

@@ -5,7 +5,7 @@
  * sync with the playhead; audio plays from the A lanes.
  */
 import { drawMgClip } from '@shared/mgClip';
-import { mgBounds } from '@shared/mg';
+import { mgBounds, mgFollowOffset } from '@shared/mg';
 import { useEffect, useRef, useState } from 'react';
 import { setRegion, stopDrawing, stopCrop, useCropUi, useFxUi } from '../../lib/fxUi';
 import { BLEND_IMPL, PICTURE_LANES, isPicture, clipEnd, cropOf, edlDuration, flowClip, pictureFit, spdAt, srcAt, type Clip, type Edl } from '@shared/edl';
@@ -1163,8 +1163,9 @@ function layerBox(c: Clip, rel: number, e: Edl) {
     const b = mgBounds(measureCtx!, c.mg, e.width, e.height);
     if (!b) return null;
     // the clip's transform scales / moves the graphic about the frame centre
-    const bx = (b.x0 + b.x1) / 2 / e.width;
-    const by = (b.y0 + b.y1) / 2 / e.height;
+    const fo = mgFollowOffset(c.mg, c.start, rel); // following something: the box goes with it
+    const bx = (b.x0 + b.x1) / 2 / e.width + fo.dx;
+    const by = (b.y0 + b.y1) / 2 / e.height + fo.dy;
     return { cx: 0.5 + tr.x + (bx - 0.5) * tr.scale, cy: 0.5 + tr.y + (by - 0.5) * tr.scale, w: ((b.x1 - b.x0) / e.width) * tr.scale + 0.02, h: ((b.y1 - b.y0) / e.height) * tr.scale + 0.02, rot: tr.rotation };
   }
   if ((c.lane === 'T2' || c.lane === 'G1') && c.text) {

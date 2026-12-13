@@ -365,8 +365,20 @@ export async function runCommand(inp: CommandInput, ctx: JobCtx): Promise<Comman
       a.mg_duration = g.duration;
       plan.notes.push(`New graphic “${g.name}”: ${g.explanation}`);
     }
+    // links: kicks on the music, a counter stepping at the markers (timeline times, so they hold wherever it lands)
+    if (a.mg && a.beat) {
+      ctx.step('Listening to the music', 0.5);
+      const r = await timelineAudioEvents(inp.edl, a.beat, 0, edlDuration(inp.edl), ctx);
+      if (r.times.length) a.mg = { ...a.mg, link: { ...a.mg.link, beat: { event: a.beat, type: a.beat_type ?? 'pulse', amount: 0.12, times: r.times.map((t) => +t.toFixed(3)), bpm: r.bpm } } };
+      else plan.notes.push(`No ${a.beat === 'downbeat' ? 'bars' : a.beat + 's'} found in the music, so the graphic doesn't react to it.`);
+    }
+    if (a.mg && a.count_markers) {
+      const at = inp.edl.markers.map((m) => +m.t.toFixed(3)).sort((x, y) => x - y);
+      if (!at.length) plan.notes.push('There are no markers for the counter to count: press M on the timeline at each kill, then pick “+1 at each marker” in the Inspector.');
+      else a.mg = { ...a.mg, layers: a.mg.layers.map((l) => (l.count ? { ...l, count: { ...l.count, at, by: l.count.by ?? 1, source: 'markers' as const } } : l)) };
+    }
     if (a.mg && a.save_as?.trim() && !a.preset) {
-      const saved = savePreset('graphic', a.save_as.trim(), { mg: { ...a.mg, params: { ...a.mg.params, ...a.settings } }, duration: a.duration ?? a.mg_duration ?? 4 }, 'ai');
+      const saved = savePreset('graphic', a.save_as.trim(), { mg: { ...a.mg, params: { ...a.mg.params, ...a.settings }, link: undefined, layers: a.mg.layers.map((l) => (l.count?.at ? { ...l, count: { ...l.count, at: undefined, source: undefined } } : l)) }, duration: a.duration ?? a.mg_duration ?? 4 }, 'ai');
       a.preset = saved.id;
       plan.notes.push(`Saved as “${saved.name}” in My graphics.`);
     }
@@ -747,6 +759,13 @@ interface AudioTrack {
 }
 
 /** Audible clips and their analysis (music lane, voice lane, video sound without a separate voice). */
+/** Beats / bars / hits / drops of the timeline's music (else its video sound) between from and to, in timeline seconds. */
+export async function timelineAudioEvents(e: Edl, event: 'beat' | 'downbeat' | 'hit' | 'drop', from: number, to: number, ctx?: JobCtx) {
+  const tracks = await audioTracks(e, ctx);
+  const r = audioMoments(tracks, { kind: 'audio', audio_event: event === 'hit' ? 'onset' : event, from, to } as EditPlan['trigger'], edlDuration(e));
+  return { times: r.moments.map((m) => m.t), bpm: r.grid?.bpm ?? null, notes: r.notes };
+}
+
 async function audioTracks(e: Edl, ctx?: JobCtx): Promise<AudioTrack[]> {
   const mutedLanes = new Set(e.lanes.filter((l) => l.muted).map((l) => l.id));
   const clips = e.clips

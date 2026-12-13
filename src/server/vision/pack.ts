@@ -274,7 +274,7 @@ export interface TrackPlan {
 
 /** Follow the sightings through [start, end] of a source file, frame by frame (and cut out the shapes). */
 export async function packTrack(file: string, start: number, end: number, plan: TrackPlan, masks: boolean, fps = 15): Promise<PackTrack> {
-  const key = crypto.createHash('sha1').update(JSON.stringify([3, file, fs.statSync(file).mtimeMs, start.toFixed(3), end.toFixed(3), plan, masks, fps])).digest('hex').slice(0, 16);
+  const key = crypto.createHash('sha1').update(JSON.stringify([4, file, fs.statSync(file).mtimeMs, start.toFixed(3), end.toFixed(3), plan, masks, fps])).digest('hex').slice(0, 16);
   const out = path.join(config.mediaDir, 'cache', 'vision', key);
   const done = path.join(out, 'track.json');
   if (!fs.existsSync(done)) {

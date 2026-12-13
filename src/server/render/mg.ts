@@ -77,7 +77,9 @@ export async function renderMgClip(c: Clip, W: number, H: number, fps: number, o
   const { createCanvas } = await canvasLib();
   const mg = c.mg!;
   const D = c.duration;
-  const key = crypto.createHash('sha1').update(JSON.stringify([2, { ...c, id: '', start: 0, lane: 'G1', name: '' }, W, H, fps])).digest('hex').slice(0, 20);
+  const linked = !!c.mg?.link || !!c.mg?.layers.some((l) => l.count?.at?.length);
+  // linked graphics depend on where the clip sits (beats, markers, footage); others don't
+  const key = crypto.createHash('sha1').update(JSON.stringify([2, { ...c, id: '', start: linked ? c.start : 0, lane: 'G1', name: '' }, W, H, fps])).digest('hex').slice(0, 20);
   const dir = path.join(config.mediaDir, 'cache', 'mg');
   fs.mkdirSync(dir, { recursive: true });
   const out = path.join(dir, `${key}.mov`);

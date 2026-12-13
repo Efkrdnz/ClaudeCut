@@ -196,6 +196,8 @@ export const api = {
   savePreset: (b: { kind: PresetKind; name: string; data: unknown; source?: 'user' | 'ai' }) => req<Preset>('POST', '/api/presets', b),
   patchPreset: (id: string, b: { name?: string; data?: unknown }) => req<Preset>('PATCH', `/api/presets/${id}`, b),
   deletePreset: (id: string) => req('DELETE', `/api/presets/${id}`),
+  audioEvents: (b: { edl: unknown; event: 'beat' | 'downbeat' | 'hit' | 'drop'; from: number; to: number }) => req<{ job: Job }>('POST', '/api/timelines/audio-events', b),
+  mgFollow: (b: { edl: unknown; from: number; to: number; at: number; box: { x: number; y: number; w: number; h: number } }) => req<{ job: Job }>('POST', '/api/mg/follow', b),
   aiGraphic: (b: { description: string; base?: { mg: unknown; duration: number } | null; w: number; h: number; save?: boolean }) => req<{ job: Job }>('POST', '/api/ai/graphic', b),
   aiTransition: (b: { description: string; base?: { def: unknown; duration: number } | null; save?: boolean }) => req<{ job: Job }>('POST', '/api/ai/transition', b),
   cleanupSources: (edl: unknown, words = true) => req<{ job: Job }>('POST', '/api/timelines/cleanup-sources', { edl, words }),

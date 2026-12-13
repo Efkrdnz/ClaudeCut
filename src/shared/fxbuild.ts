@@ -86,6 +86,9 @@ export interface EditAction {
   settings?: Record<string, string>; // graphic: values for its {{settings}} (text, numbers, colours)
   mg?: Mg; // graphic: the motion graphic (filled in by the server: a template, a saved one, or designed)
   mg_duration?: number;
+  beat?: 'beat' | 'downbeat' | 'hit' | 'drop'; // graphic: kick on the music
+  beat_type?: 'pulse' | 'jump' | 'shake' | 'tilt';
+  count_markers?: boolean; // graphic: its counter steps +1 at each marker
   // which clips (animate / crop / adjust)
   scope?: Scope;
   // crop: fractions to cut off, or detect the bars (taskbar, title bar, black bars) automatically
@@ -247,8 +250,25 @@ export function buildFxClips(plan: EditPlan, input: (number | { t: number; dur?:
         continue;
       }
       const mg: Mg = { ...a.mg, params: { ...a.mg.params, ...a.settings } };
-      for (const m of moments)
-        clips.push({ id: newId(), lane: 'G1', start: r3(Math.max(0, m.t + off)), duration: r3(Math.max(0.3, a.duration ?? a.mg_duration ?? DEFAULT_DUR.graphic)), mg: structuredClone(mg), name: mg.name ?? 'Graphic', group });
+      for (const m of moments) {
+        const start = r3(Math.max(0, m.t + off));
+        const c: Clip = { id: newId(), lane: 'G1', start, duration: r3(Math.max(0.3, a.duration ?? a.mg_duration ?? DEFAULT_DUR.graphic)), mg: structuredClone(mg), name: mg.name ?? 'Graphic', group };
+        // on the located thing: the graphic sits just above it and follows it
+        const tr = a.at_region ? trackOf(m.t) : undefined;
+        const keys = (tr ?? []).filter((k) => k.boxes[0]).map((k) => ({ t: m.t + k.t, b: k.boxes[0] }));
+        const box0 = keys.length ? keys.reduce((p, q) => (Math.abs(q.t - start) < Math.abs(p.t - start) ? q : p)).b : b.region;
+        if (box0) {
+          const ls = c.mg!.layers;
+          const gx = ls.reduce((s2, l) => s2 + l.x, 0) / Math.max(1, ls.length);
+          const gy = Math.max(...ls.map((l) => l.y));
+          c.tf = { x: r3(box0.x + box0.w / 2 - gx), y: r3(Math.max(0.06, box0.y - 0.04) - gy) };
+        }
+        if (keys.length > 1) {
+          const a0 = Math.max(1e-6, keys[0].b.w * keys[0].b.h);
+          c.mg!.link = { ...c.mg!.link, follow: { keys: keys.map((k) => ({ t: r3(k.t), x: +(k.b.x + k.b.w / 2).toFixed(5), y: +(k.b.y + k.b.h / 2).toFixed(5), s: +Math.sqrt((k.b.w * k.b.h) / a0).toFixed(4) })), scale: false, ref: start } };
+        }
+        clips.push(c);
+      }
       continue;
     }
     // an imported overlay: over the whole video (scope all) or at each moment; short videos repeat to fill.

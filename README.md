@@ -372,6 +372,13 @@ Toolbar → **Graphics** opens a gallery of animated templates. Hover a template
 - Add layers with **+ Text / + Box / + Circle**. Trim the clip to change how long the graphic stays on screen.
 - The clip's **Transform** (and its keyframes) moves, scales or turns the whole graphic.
 
+**Linked graphics** (Inspector → Motion graphic → Links):
+- **Music:** the graphic kicks on every beat, every bar, on hits or on drops: it **pulses**, **jumps**, **shakes** or **tilts**, with a strength slider. It shows how many hits it found and the tempo. ↻ reads the music again after you move the graphic or the song.
+- **Follow:** put the playhead where the graphic sits right next to the thing, click **Follow something** and drag a box around it on the preview. The vision pack (Lite is enough) tracks it through the footage under the graphic, forwards and backwards, and the graphic keeps its place next to it. Tick **also grows and shrinks with it** for things that come towards or move away from the camera. It tracks the top video under the box, through that clip's crop, fit and transform.
+- **Counters** (layers with a number, like the Kill counter): instead of counting smoothly, step **+1 at each marker**, beat, bar or hit, with a pop on each step. Press **M** on the timeline to drop markers at your kills.
+- **From the chat:** "add a kill counter that goes up at each of my markers and pulses on the beat", or "put a callout over the boss and follow him" (with AI vision on).
+- Links are stored as timeline times, so they stay on the beat and on the footage. They're dropped when a graphic is saved to My graphics, and kept when you change a graphic with AI.
+
 **How it's drawn:**
 - A graphic is plain data: layers with animations, stored in the timeline (see `src/shared/mg.ts`).
 - One drawing function renders it with the Canvas 2D API. The preview runs it in the app. The export runs the same code in Node on Skia (`@napi-rs/canvas`, the engine Chrome uses), with the same bundled fonts.

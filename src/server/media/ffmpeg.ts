@@ -92,7 +92,7 @@ export interface RunResult {
 
 export function run(cmd: string, args: string[], opts: { timeoutMs?: number; onStderr?: (s: string) => void; cwd?: string; env?: NodeJS.ProcessEnv } = {}): Promise<RunResult> {
   return new Promise((resolve, reject) => {
-    const child = spawn(cmd, args, { windowsHide: true, cwd: opts.cwd, env: opts.env });
+    const child = spawn(cmd, args, { windowsHide: true, cwd: opts.cwd, env: opts.env, stdio: ['ignore', 'pipe', 'pipe'] }); // no stdin: ffmpeg can wait on an open one
     let stdout = '';
     let stderr = '';
     const t = opts.timeoutMs ? setTimeout(() => child.kill(), opts.timeoutMs) : null;

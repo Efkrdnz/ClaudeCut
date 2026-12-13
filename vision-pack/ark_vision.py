@@ -255,6 +255,7 @@ def track_opencv(frames, keys, want_masks):
     trackers = [None] * n
     sizes = [None] * n  # with keys.fixed: the box keeps the size it was given (trackers' sizes drift)
     good = {}  # obj j -> (last good shape inside its box, box)
+    last = [None] * n  # obj j -> its box on the previous frame
     kind = "csrt"
     out_boxes, out_masks = [], []
     for i, f in enumerate(frames):
@@ -288,12 +289,18 @@ def track_opencv(frames, keys, want_masks):
                 cur.append(None)
                 continue
             g = keys.guess(j, t)
-            if g is not None:
+            prev, nxt = keys.bracket(t)
+            between = prev is not None and nxt is not None and prev is not nxt and len(prev["boxes"]) > j and len(nxt["boxes"]) > j
+            if r is None and not between and last[j] is not None:
+                r = last[j]  # lost it after the last sighting: hold where it was last seen (not back at the sighting)
+            elif g is not None and (between or r is None):
                 gp = to_px(g, W, H)
-                # drifted far from where the sightings say it is? trust the sightings
+                # between two sightings and drifted far from the line joining them? trust the sightings
                 if r is None or abs((r[0] + r[2] / 2) - (gp[0] + gp[2] / 2)) > 1.5 * max(gp[2], 8) or abs((r[1] + r[3] / 2) - (gp[1] + gp[3] / 2)) > 1.5 * max(gp[3], 8):
                     r = gp
             cur.append(r)
+            if r is not None:
+                last[j] = r
         out_boxes.append(cur)
         if want_masks:
             m = np.zeros((H, W), np.uint8)

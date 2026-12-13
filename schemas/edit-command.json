@@ -358,6 +358,17 @@
           "save_as": {
             "type": "string"
           },
+          "beat": {
+            "type": "string",
+            "enum": ["beat", "downbeat", "hit", "drop"]
+          },
+          "beat_type": {
+            "type": "string",
+            "enum": ["pulse", "jump", "shake", "tilt"]
+          },
+          "count_markers": {
+            "type": "boolean"
+          },
           "speed": {
             "type": "number"
           },

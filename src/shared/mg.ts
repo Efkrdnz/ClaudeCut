@@ -92,16 +92,44 @@ export const MgLayerSchema = z.object({
   in: AnimSchema.optional(),
   out: AnimSchema.optional(),
   loop: z.object({ type: z.enum(MG_LOOPS), speed: Num.min(0).max(20).default(1), amount: Num.min(0).max(2).default(0.05) }).optional(),
-  count: z.object({ from: Num, to: Num, dur: Num.min(0).max(60).default(1), decimals: z.number().int().min(0).max(3).default(0), delay: Num.min(0).max(60).default(0), param: z.string().max(40).optional() }).optional(), // text: {n} counts from → to (or → the setting `param`)
+  count: z
+    .object({
+      from: Num,
+      to: Num,
+      dur: Num.min(0).max(60).default(1),
+      decimals: z.number().int().min(0).max(3).default(0),
+      delay: Num.min(0).max(60).default(0),
+      param: z.string().max(40).optional(),
+      // steps instead: +`by` at each of these TIMELINE times (markers, beats…), with a pop
+      at: z.array(Num).max(2000).optional(),
+      by: Num.optional(),
+      source: z.enum(['markers', 'beats', 'downbeats', 'hits']).optional(),
+    })
+    .optional(), // text: {n} counts from → to (or → the setting `param`)
   kf: z.record(z.enum(MG_PROPS), z.array(KeySchema).max(200)).optional(),
 });
 export type MgLayer = z.infer<typeof MgLayerSchema>;
+
+export const MG_BEAT_EVENTS = ['beat', 'downbeat', 'hit', 'drop'] as const;
+export const MG_BEAT_TYPES = ['pulse', 'jump', 'shake', 'tilt'] as const;
+/**
+ * Links to the rest of the timeline. Times are TIMELINE seconds (so they stay on the music / footage when the
+ * clip is moved); `mgLocal` turns them into clip time for drawing.
+ */
+export const MgLinkSchema = z.object({
+  // reacts to the music: a kick on each beat / bar / hit / drop
+  beat: z.object({ event: z.enum(MG_BEAT_EVENTS), type: z.enum(MG_BEAT_TYPES), amount: Num.min(0).max(1).default(0.12), times: z.array(Num).max(4000), bpm: Num.nullable().optional() }).optional(),
+  // follows something in the footage: its centre (frame fractions) and size (relative) over time
+  follow: z.object({ keys: z.array(z.object({ t: Num, x: Num, y: Num, s: Num.optional() })).max(20000), scale: z.boolean().default(false), what: z.string().max(80).optional(), ref: Num.optional() }).optional(),
+});
+export type MgLink = z.infer<typeof MgLinkSchema>;
 
 export const MgSchema = z.object({
   name: z.string().max(80).optional(),
   template: z.string().max(60).optional(),
   params: z.record(z.string().max(40), z.string().max(200)).optional(),
   layers: z.array(MgLayerSchema).max(40),
+  link: MgLinkSchema.optional(),
 });
 export type Mg = z.infer<typeof MgSchema>;
 
@@ -392,6 +420,72 @@ function shadowOff(g: MgCtx) {
   g.shadowOffsetY = 0;
 }
 
+// ── links: beats, steps, following ───────────────────────────────────────────
+/** Index of the last time ≤ t in a sorted list (−1 if none). */
+function lastAt(ts: number[], t: number): number {
+  let lo = 0;
+  let hi = ts.length - 1;
+  let r = -1;
+  while (lo <= hi) {
+    const m = (lo + hi) >> 1;
+    if (ts[m] <= t + 1e-6) {
+      r = m;
+      lo = m + 1;
+    } else hi = m - 1;
+  }
+  return r;
+}
+/** A kick at each time: rises in 30 ms, dies away over ~0.2 s. 0 between kicks. */
+export function kickAt(ts: number[], t: number): { k: number; i: number } {
+  const i = lastAt(ts, t);
+  if (i < 0) return { k: 0, i };
+  const dt = t - ts[i];
+  return { k: dt < 0.03 ? dt / 0.03 : Math.exp(-(dt - 0.03) / 0.13), i };
+}
+/** How many steps have happened by t (each rolls over in 0.18 s). */
+export function stepsAt(ts: number[], t: number): number {
+  const i = lastAt(ts, t);
+  if (i < 0) return 0;
+  return i + ease('out', (t - ts[i]) / 0.18);
+}
+/** Where a followed thing is at time t (interpolated; held before / after). */
+export function followAt(keys: { t: number; x: number; y: number; s?: number }[], t: number): { x: number; y: number; s: number } {
+  const i = lastAt(
+    keys.map((k) => k.t),
+    t,
+  );
+  const a = keys[Math.max(0, i)];
+  const b = keys[Math.min(keys.length - 1, i + 1)];
+  const p = i < 0 || b === a ? 0 : cl((t - a.t) / (b.t - a.t || 1));
+  return { x: a.x + (b.x - a.x) * p, y: a.y + (b.y - a.y) * p, s: (a.s ?? 1) + ((b.s ?? 1) - (a.s ?? 1)) * p };
+}
+/** How far a following graphic has moved at clip time `rel` (frame fractions), for the selection box. */
+export function mgFollowOffset(mg: Mg, start: number, rel: number): { dx: number; dy: number } {
+  const f = mgLocal(mg, start).link?.follow;
+  if (!f?.keys.length) return { dx: 0, dy: 0 };
+  const o = followAt(f.keys, rel);
+  const r = followAt(f.keys, f.ref ?? 0);
+  return { dx: o.x - r.x, dy: o.y - r.y };
+}
+const localCache = new WeakMap<Mg, { start: number; mg: Mg }>();
+/** The graphic with its linked (timeline) times moved into clip time. */
+export function mgLocal(mg: Mg, start: number): Mg {
+  if (!mg.link && !mg.layers.some((l) => l.count?.at?.length)) return mg;
+  const hit = localCache.get(mg);
+  if (hit && hit.start === start) return hit.mg;
+  const sh = (ts: number[]) => ts.map((x) => x - start);
+  const out: Mg = {
+    ...mg,
+    layers: mg.layers.map((l) => (l.count?.at?.length ? { ...l, count: { ...l.count, at: sh(l.count.at) } } : l)),
+    link: mg.link && {
+      beat: mg.link.beat && { ...mg.link.beat, times: sh(mg.link.beat.times) },
+      follow: mg.link.follow && { ...mg.link.follow, keys: mg.link.follow.keys.map((k) => ({ ...k, t: k.t - start })), ref: mg.link.follow.ref == null ? undefined : mg.link.follow.ref - start },
+    },
+  };
+  localCache.set(mg, { start, mg: out });
+  return out;
+}
+
 /** The text a layer shows (params filled, {n} counted, upper-cased). */
 export function layerText(l: MgLayer, t: number, params: Record<string, string> | undefined): string {
   let s = fillParams(l.text, params);
@@ -399,7 +493,7 @@ export function layerText(l: MgLayer, t: number, params: Record<string, string> 
     const c = l.count;
     const p = c.param ? params?.[c.param]?.trim() : '';
     const target = p && Number.isFinite(Number(p)) ? Number(p) : c.to;
-    const v = c.from + (target - c.from) * ease('out', (t - l.start - c.delay) / (c.dur || 1e-9));
+    const v = c.at?.length ? c.from + (c.by ?? 1) * stepsAt(c.at, t) : c.from + (target - c.from) * ease('out', (t - l.start - c.delay) / (c.dur || 1e-9));
     s = s.replace(/\{n\}/g, v.toFixed(c.decimals));
   }
   return l.upper ? s.toUpperCase() : s;
@@ -425,7 +519,7 @@ function widthPx(g: MgCtx, l: MgLayer, params: Record<string, string> | undefine
   if (l.type !== 'text') return l.w * H;
   let s = layerText(l, l.start + 1e6, params);
   if (l.count) {
-    const a = layerText({ ...l, count: { ...l.count, to: l.count.from, param: undefined } }, 1e6, params);
+    const a = layerText({ ...l, count: { ...l.count, to: l.count.from, param: undefined, at: undefined } }, 1e6, params);
     if (a.length > s.length) s = a;
   }
   g.save();
@@ -498,7 +592,10 @@ export function resolveLayout(g: MgCtx, mg: Mg, W: number, H: number): MgLayer[]
 
 /** Draw a graphic at clip time t (clip duration D) into a W×H frame. */
 export function drawMg(g: MgCtx, mg: Mg, t: number, D: number, W: number, H: number, images?: MgImages) {
-  for (const l of resolveLayout(g, mg, W, H)) {
+  const layers = resolveLayout(g, mg, W, H);
+  g.save();
+  linkTransform(g, mg, layers, t, W, H);
+  for (const l of layers) {
     if (!layerOn(l, t, D)) continue;
     const P = layerProps(l, t);
     if (P.opacity <= 0.001) continue;
@@ -506,6 +603,11 @@ export function drawMg(g: MgCtx, mg: Mg, t: number, D: number, W: number, H: num
     g.translate(P.x * W + (l.ox ?? 0) * H, P.y * H);
     if (P.rotation) g.rotate((P.rotation * Math.PI) / 180);
     if (P.scale !== 1) g.scale(P.scale, P.scale);
+    // a stepped counter pops each time it goes up
+    if (l.count?.at?.length) {
+      const k = kickAt(l.count.at, t).k;
+      if (k > 0.001) g.scale(1 + 0.3 * k, 1 + 0.3 * k);
+    }
     const idle = loopState(l, t);
     g.globalAlpha = P.opacity;
     if (l.type === 'text') drawText(g, l, mg.params, t, D, H, idle);
@@ -553,6 +655,46 @@ export function drawMg(g: MgCtx, mg: Mg, t: number, D: number, W: number, H: num
       }
     }
     g.restore();
+  }
+  g.restore();
+}
+
+/** The whole graphic's movement from its links: following something, and kicks on the beat. */
+function linkTransform(g: MgCtx, mg: Mg, layers: MgLayer[], t: number, W: number, H: number) {
+  const f = mg.link?.follow;
+  if (f?.keys.length) {
+    // it moves with the thing, keeping where you put it relative to it at `ref` (when you drew the box)
+    const o = followAt(f.keys, t);
+    const r = followAt(f.keys, f.ref ?? 0);
+    g.translate((o.x - r.x) * W, (o.y - r.y) * H);
+    if (f.scale && r.s > 0) {
+      const k = Math.max(0.2, Math.min(5, o.s / r.s));
+      g.translate(o.x * W, o.y * H);
+      g.scale(k, k);
+      g.translate(-o.x * W, -o.y * H);
+    }
+  }
+  const b = mg.link?.beat;
+  if (b?.times.length) {
+    const { k, i } = kickAt(b.times, t);
+    if (k > 0.001) {
+      const cx = (layers.reduce((s, l) => s + l.x * W + (l.ox ?? 0) * H, 0) / Math.max(1, layers.length)) | 0;
+      const cy = (layers.reduce((s, l) => s + l.y * H, 0) / Math.max(1, layers.length)) | 0;
+      const a = b.amount * k;
+      if (b.type === 'pulse') {
+        g.translate(cx, cy);
+        g.scale(1 + a, 1 + a);
+        g.translate(-cx, -cy);
+      } else if (b.type === 'jump') g.translate(0, -a * 0.35 * H);
+      else if (b.type === 'shake') {
+        const r = (n: number) => Math.sin(n * 12.9898 + i * 78.233 + Math.floor(t * 60) * 3.17) * 0.5;
+        g.translate(r(1) * a * 0.25 * H, r(2) * a * 0.25 * H);
+      } else if (b.type === 'tilt') {
+        g.translate(cx, cy);
+        g.rotate(((i % 2 ? -1 : 1) * a * 40 * Math.PI) / 180);
+        g.translate(-cx, -cy);
+      }
+    }
   }
 }
 

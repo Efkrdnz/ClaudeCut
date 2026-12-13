@@ -13,6 +13,7 @@ import { drawMg, mgBounds, MG_ANIM_LABEL, MG_ANIMS, MG_FONT_FILES, MG_LOOPS, MgS
 import { MG_TEMPLATES } from '@shared/mgTemplates';
 import { apply, preview, select, setPlaying, useEdl } from '../../lib/edlStore';
 import { cx } from '../../ui';
+import { MgLinks } from './MgLinks';
 
 const FONTS = Object.keys(MG_FONT_FILES);
 const fontLoads = new Map<string, Promise<unknown>>();
@@ -222,7 +223,17 @@ export function GraphicsMenu() {
 }
 
 // ── Inspector ────────────────────────────────────────────────────────────────
-const editMg = (id: string, fn: (mg: Mg) => Mg) => (e: Edl) => {
+/** An AI change keeps the graphic's links (beat, follow, counter steps of layers it kept). */
+function keepLinks(old: Mg | undefined, next: Mg): Mg {
+  if (!old) return next;
+  const at = new Map(old.layers.filter((l) => l.count?.at).map((l) => [l.id, l.count!]));
+  return {
+    ...next,
+    link: next.link ?? old.link,
+    layers: next.layers.map((l) => (l.count && at.has(l.id) && !l.count.at ? { ...l, count: { ...l.count, at: at.get(l.id)!.at, by: l.count.by ?? at.get(l.id)!.by, source: at.get(l.id)!.source } } : l)),
+  };
+}
+export const editMg = (id: string, fn: (mg: Mg) => Mg) => (e: Edl) => {
   const c = e.clips.find((x) => x.id === id);
   if (!c?.mg) return e;
   const next = MgSchema.safeParse(fn(c.mg));
@@ -400,7 +411,7 @@ export function MgSection({ c }: { c: Clip }) {
     apply((e) => {
       const cur = e.clips.find((x) => x.id === c.id);
       if (!cur) return e;
-      return updateClip(e, c.id, { mg: { ...g.mg, name: cur.mg?.name ?? g.name }, ...(Math.abs(g.duration - cur.duration) > 0.05 && g.duration !== c.duration ? { duration: g.duration } : {}) });
+      return updateClip(e, c.id, { mg: keepLinks(cur.mg, { ...g.mg, name: cur.mg?.name ?? g.name }), ...(Math.abs(g.duration - cur.duration) > 0.05 && g.duration !== c.duration ? { duration: g.duration } : {}) });
     }, 'Change graphic with AI');
     setChange('');
   });
@@ -432,7 +443,8 @@ export function MgSection({ c }: { c: Clip }) {
           initial={mg.name ?? c.name ?? 'My graphic'}
           testId="mg-save"
           onSave={async (name) => {
-            await api.savePreset({ kind: 'graphic', name, data: { mg: { ...mg, name }, duration: c.duration } });
+            // links are timeline times of this video: a saved graphic goes elsewhere, so it's saved without them
+            await api.savePreset({ kind: 'graphic', name, data: { mg: { ...mg, name, link: undefined, layers: mg.layers.map((l) => (l.count?.at ? { ...l, count: { ...l.count, at: undefined, source: undefined } } : l)) }, duration: c.duration } });
             invalidate('graphic');
           }}
         />
@@ -513,6 +525,7 @@ export function MgSection({ c }: { c: Clip }) {
           </button>
         ))}
       </div>
+      <MgLinks c={c} />
       <p className="text-[10px] leading-snug text-ink-3">Trim the clip to change how long it stays. Transform below moves or scales the whole graphic.</p>
     </div>
   );
