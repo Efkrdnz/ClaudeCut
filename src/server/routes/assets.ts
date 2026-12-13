@@ -1,4 +1,6 @@
 import type { FastifyInstance } from 'fastify';
+import { decodeMono } from '../media/audio';
+import { speechBounds } from '../media/speechBounds';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
@@ -98,7 +100,10 @@ export async function assetRoutes(app: FastifyInstance) {
     if (kind === 'voice' && ['.webm', '.ogg', '.opus', '.wav'].includes(ext)) {
       dest2 = path.join(dir, `${id}.m4a`);
       try {
-        await ffmpeg(['-i', dest, '-vn', '-ac', '1', '-c:a', 'aac', '-b:a', '160k', dest2], 120_000);
+        // cut the dead air before the first word and after the last (from pressing record / stop)
+        const b = await decodeMono(dest, 16000).then((pcm) => speechBounds(pcm, 16000)).catch(() => null);
+        const cut = b ? ['-ss', b.start.toFixed(3), '-to', b.end.toFixed(3)] : [];
+        await ffmpeg(['-i', dest, ...cut, '-vn', '-ac', '1', '-c:a', 'aac', '-b:a', '160k', dest2], 120_000);
         fs.rmSync(dest, { force: true });
       } catch {
         dest2 = dest;

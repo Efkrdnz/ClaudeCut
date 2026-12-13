@@ -415,7 +415,8 @@ how it's narrated (AI voice, your microphone, or none).
 
 - **Microphone:** media bin → **Voice**, or the mic button on a plan section.
   Recordings are saved as `voice` media (m4a) and can go straight onto the
-  Voice track at the playhead.
+  Voice track at the playhead. The dead air before the first word and after
+  the last (from pressing record and stop) is cut automatically.
 - **AI voice (Gemini TTS):** pick one of 30 Gemini voices and a style (hype,
   trailer, friendly, calm). Needs a Gemini API key in Connections → AI
   connections. **Voice it all** on a plan voices every section.
