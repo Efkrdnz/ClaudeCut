@@ -1,6 +1,6 @@
 import * as DM from '@radix-ui/react-dropdown-menu';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ChevronDown, Clapperboard, Folder, Plus, Settings } from 'lucide-react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { ChevronDown, Clapperboard, Folder, Pencil, Plus, Settings, Trash2 } from 'lucide-react';
 import type { Brand, Project } from '@shared/types';
 import { api } from '../lib/api';
 import { useUi } from '../lib/store';
@@ -139,34 +139,78 @@ function AllMark() {
 }
 
 function ProjectMenu({ project, projects }: { project: Project | null; projects: Project[] }) {
-  const { setProject, brandId } = useUi();
+  const { setProject, brandId, selectTimeline } = useUi();
   const qc = useQueryClient();
-  const create = useMutation({
-    mutationFn: () => api.createProject(`${useUi.getState().mode === 'editor' ? 'Edits' : 'Swipe IG'} ${new Date().toISOString().slice(0, 10)}`, brandId),
-    onSuccess: (p) => {
-      qc.invalidateQueries({ queryKey: ['projects'] });
-      setProject(p.id);
-    },
-  });
+  const create = async () => {
+    const editor = useUi.getState().mode === 'editor';
+    const names = new Set(projects.map((p) => p.name));
+    let n = projects.length + 1;
+    while (names.has(`${editor ? 'Project' : 'Swipe IG'} ${n}`)) n++;
+    const name = prompt('Name the new project', `${editor ? 'Project' : 'Swipe IG'} ${n}`)?.trim();
+    if (!name) return;
+    const p = await api.createProject(name, brandId);
+    await qc.invalidateQueries({ queryKey: ['projects'] });
+    selectTimeline(null);
+    setProject(p.id);
+  };
+  const rename = async () => {
+    if (!project) return;
+    const name = prompt('Rename the project', project.name)?.trim();
+    if (!name || name === project.name) return;
+    await api.updateProject(project.id, { name });
+    qc.invalidateQueries({ queryKey: ['projects'] });
+  };
+  const remove = async () => {
+    if (!project) return;
+    const seqs = await api.timelines(project.id).catch(() => []);
+    const ok = confirm(
+      `Delete the project “${project.name}”?\n\nThis deletes its ${seqs.length} sequence${seqs.length === 1 ? '' : 's'}, their exports and the media imported into it (files another project also uses are kept). This can’t be undone.`,
+    );
+    if (!ok) return;
+    await api.deleteProject(project.id);
+    const next = projects.find((p) => p.id !== project.id);
+    selectTimeline(null);
+    setProject(next?.id ?? null);
+    qc.invalidateQueries({ queryKey: ['projects'] });
+    qc.invalidateQueries({ queryKey: ['assets'] });
+  };
   return (
     <DM.Root>
-      <DM.Trigger className="flex h-9 items-center gap-2 rounded-[8px] border border-line bg-panel px-3 text-[13px] font-medium outline-none hover:bg-raised">
+      <DM.Trigger data-testid="project-menu" className="flex h-9 items-center gap-2 rounded-[8px] border border-line bg-panel px-3 text-[13px] font-medium outline-none hover:bg-raised">
         <Folder size={14} className="text-ink-2" />
         <span className="max-w-[200px] truncate">{project?.name ?? 'No project'}</span>
         <ChevronDown size={14} className="text-ink-2" />
       </DM.Trigger>
       <DM.Portal>
-        <DM.Content className={menu} sideOffset={6} align="start">
+        <DM.Content className={cx(menu, 'max-h-[70vh] overflow-y-auto')} sideOffset={6} align="start">
           {projects.map((p) => (
-            <DM.Item key={p.id} className={cx(item, p.id === project?.id && 'text-gold')} onSelect={() => setProject(p.id)}>
+            <DM.Item
+              key={p.id}
+              className={cx(item, p.id === project?.id && 'text-gold')}
+              onSelect={() => {
+                if (p.id === project?.id) return;
+                selectTimeline(null);
+                setProject(p.id);
+              }}
+            >
               <Folder size={14} />
               {p.name}
             </DM.Item>
           ))}
           <DM.Separator className="my-1 h-px bg-line" />
-          <DM.Item className={item} onSelect={() => create.mutate()}>
+          <DM.Item className={item} onSelect={create} data-testid="project-new">
             <Plus size={14} /> New project
           </DM.Item>
+          {project && (
+            <>
+              <DM.Item className={item} onSelect={rename} data-testid="project-rename">
+                <Pencil size={14} /> Rename “{project.name}”
+              </DM.Item>
+              <DM.Item className={cx(item, 'text-rec data-[highlighted]:text-rec')} onSelect={remove} data-testid="project-delete">
+                <Trash2 size={14} /> Delete “{project.name}”…
+              </DM.Item>
+            </>
+          )}
         </DM.Content>
       </DM.Portal>
     </DM.Root>

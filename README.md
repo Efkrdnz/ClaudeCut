@@ -172,8 +172,16 @@ The **Editor / Studio** switch in the top bar sets the mode. Editor is the defau
 - **Editor** shows only the video editor, full window.
 - **Studio** brings back the whole reel workflow: swipe, scripts, filming, HeyGen and publishing.
 
+**Projects, sequences and media** work like Premiere:
+- **Project menu** (top bar): switch, **New project**, **Rename** and **Delete**. Deleting a project removes its sequences, their exports and the media imported into it. A file that another project also uses is kept.
+- A new project opens straight into an empty **Sequence 1**. The left column lists the project's **sequences**: **+** adds one, double-click or ✎ renames, 🗑 deletes.
+- **Media** (under the sequences) is the project's bin. **Import** or drop any number of videos, music, sounds and images; ARK tells what each one is, and you can change it under the name. Media shows only in the project it was imported into; tick **all** to see every project's.
+- **Drag media onto a track** to put it there at that time; a gold line shows where it lands. Dropping a video on **Camera (V1)** brings its sound to A1, linked. A drop onto a spot that's taken, or onto the wrong kind of track, is refused or goes to the usual track. Files dropped straight from Explorer are imported and placed in one go.
+- **Double-click** or **+** adds at the playhead: video on V1 if it's free there (else a 5 s cut-away on V2), music on A2, sounds on A3, overlays on the first free overlay track.
+- The **first video** you add to an empty sequence sets its format from its shape: 16:9, 9:16 or 1:1.
+
 **To edit a video:**
-1. **Start the edit.** Press **New edit from video**, or drop a video file on the list. ARK imports it and picks the format from the video's shape: 16:9, 9:16 or 1:1. It puts the video on the timeline with picture (V1) and sound (A1) linked.
+1. **Start the edit.** Import your files and drag the main video onto Camera (V1), or double-click it.
 2. **Clean it up.** Press **Clean up**, or just type a request, e.g. "remove the silences and the ums", "only keep the talking and add captions", or "make it snappy".
    - A card shows the result before anything changes (e.g. `0:12.0 → 0:07.5 · 4 cuts · 2 pauses, 2 fillers`).
    - You can toggle **Cut dead air**, **Cut um / uh**, **Only keep talking** and **Add captions**, and set how long a pause may be before it's cut.
@@ -355,7 +363,7 @@ Toolbar → **Graphics** opens a gallery of animated templates. Hover a template
 
 ## Overlays and blend modes
 
-- **Importing:** import any video or image as **Overlay** (Media → Import as → Overlay), e.g. stock light leaks, film burns, flares, dust, scratches, bokeh or paper textures. **+** puts it at the playhead, full length, mixed in with **Screen** (black disappears). A transparent PNG is added with Normal blend.
+- **Importing:** import any video or image as **Overlay** (import it, then set its type to **Overlay** under its name), e.g. stock light leaks, film burns, flares, dust, scratches, bokeh or paper textures. **+** puts it at the playhead, full length, mixed in with **Screen** (black disappears). A transparent PNG is added with Normal blend.
 - **Overlay tracks:** **O1–O6** sit above the b-roll, bottom to top, so overlays stack cleanly. An overlay goes on the first track that's free at that time.
   - The timeline shows the tracks in use plus one empty one.
   - **Drag a clip up or down** to move it to another track of the same kind (video ↔ B-roll ↔ overlays, audio ↔ audio). It won't drop onto a track that already has a clip at that time. Inspector → Transform → **Track** does the same.

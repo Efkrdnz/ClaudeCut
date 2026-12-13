@@ -6,6 +6,9 @@ import { api } from '../../lib/api';
 import { FX_LABEL } from '@shared/fx';
 import { apply, cancelPreview, preview, select, setPlayhead, setPlaying, setZoom, useEdl } from '../../lib/edlStore';
 import { cx } from '../../ui';
+import { useQueryClient } from '@tanstack/react-query';
+import { useUi } from '../../lib/store';
+import { ASSET_MIME, importFiles, putOnTimeline } from './ProjectPanel';
 
 const HEADER_W = 150;
 const RULER_H = 24;
@@ -36,6 +39,15 @@ export function Lanes() {
   const playhead = useEdl((s) => s.playhead);
   const scroller = useRef<HTMLDivElement>(null);
   useEdl((s) => s.tool);
+  const [dropAt, setDropAt] = useState<{ lane: LaneId | null; t: number } | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+  const projectId = useUi((s) => s.projectId);
+  const qc = useQueryClient();
+  useEffect(() => {
+    if (!note) return;
+    const id = setTimeout(() => setNote(null), 3500);
+    return () => clearTimeout(id);
+  }, [note]);
   if (!live) return null;
   const dur = edlDuration(live);
   const width = Math.max(800, (dur + 8) * zoom);
@@ -58,6 +70,44 @@ export function Lanes() {
       const r = el.getBoundingClientRect();
       el.scrollLeft = t * nz - (ev.clientX - r.left - HEADER_W);
     });
+  };
+
+  // Media dropped from the bin (or files from the desktop): onto the track and time under the pointer
+  const dropTarget = (ev: React.DragEvent) => {
+    const hit = document.elementsFromPoint(ev.clientX, ev.clientY).find((n) => (n as HTMLElement).dataset?.lane) as HTMLElement | undefined;
+    const ph = useEdl.getState().playhead;
+    return { lane: (hit?.dataset.lane as LaneId | undefined) ?? null, t: snapTime(live, timeAt(ev.clientX), 8 / zoom, undefined, [ph]) };
+  };
+  const dropKinds = (ev: React.DragEvent) => [...ev.dataTransfer.types].some((t) => t === ASSET_MIME || t === 'Files');
+  const onDragOver = (ev: React.DragEvent) => {
+    if (!dropKinds(ev)) return;
+    ev.preventDefault();
+    ev.dataTransfer.dropEffect = 'copy';
+    const d = dropTarget(ev);
+    setDropAt((o) => (o && o.lane === d.lane && Math.abs(o.t - d.t) < 1e-3 ? o : d));
+  };
+  const onDrop = async (ev: React.DragEvent) => {
+    if (!dropKinds(ev)) return;
+    ev.preventDefault();
+    const d = dropTarget(ev);
+    setDropAt(null);
+    const raw = ev.dataTransfer.getData(ASSET_MIME);
+    if (raw) return setNote(putOnTimeline(JSON.parse(raw), d.t, d.lane));
+    const files = [...ev.dataTransfer.files];
+    if (!files.length) return;
+    try {
+      setNote(`Importing ${files.length} file${files.length > 1 ? 's' : ''}…`);
+      const got = await importFiles(files, projectId, qc);
+      let t = d.t;
+      let err: string | null = null;
+      for (const a of got) {
+        err = putOnTimeline(a, t, d.lane) ?? err;
+        t += a.kind === 'image' ? 3 : (a.duration ?? 3);
+      }
+      setNote(err);
+    } catch (x) {
+      setNote((x as Error).message);
+    }
   };
 
   // Hand tool drags the view; zoom tool zooms around the click (Alt = out).
@@ -141,6 +191,12 @@ export function Lanes() {
     <div
       ref={scroller}
       onWheel={onWheel}
+      onDragOver={onDragOver}
+      onDragLeave={(ev) => {
+        if (!scroller.current?.contains(ev.relatedTarget as Node)) setDropAt(null);
+      }}
+      onDrop={onDrop}
+      data-testid="lanes"
       onPointerDownCapture={onDownCapture}
       className={cx('relative min-h-0 flex-1 overflow-auto rounded-[8px] border border-line bg-panel-2 select-none', tool === 'hand' && 'cursor-grab', tool === 'zoom' && 'cursor-zoom-in')}
     >
@@ -155,6 +211,18 @@ export function Lanes() {
             style={{ left: Math.min(band.x0, band.x1), top: Math.min(band.y0, band.y1), width: Math.abs(band.x1 - band.x0), height: Math.abs(band.y1 - band.y0) }}
             data-testid="select-band"
           />
+        )}
+        {dropAt && (
+          <div className="pointer-events-none absolute bottom-0 top-0 z-40 w-0.5 bg-gold" style={{ left: HEADER_W + dropAt.t * zoom }} data-testid="drop-marker">
+            <span className="absolute left-1 top-0.5 whitespace-nowrap rounded-[4px] bg-gold px-1.5 py-0.5 text-[10px] font-bold text-black">
+              {dropAt.lane ? LANE_INFO[dropAt.lane].name : 'Drop on a track'} · {dropAt.t.toFixed(2)} s
+            </span>
+          </div>
+        )}
+        {note && (
+          <div className="sticky left-2 top-8 z-50 w-max max-w-[420px] rounded-[6px] border border-gold/50 bg-panel px-2 py-1 text-[12px] text-ink shadow-lg" data-testid="lanes-note">
+            {note}
+          </div>
         )}
         {/* playhead */}
         <div className="pointer-events-none absolute bottom-0 top-0 z-30 w-px bg-rec" style={{ left: HEADER_W + playhead * zoom }}>

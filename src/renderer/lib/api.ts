@@ -72,6 +72,7 @@ export const api = {
   projects: () => req<Project[]>('GET', '/api/projects'),
   createProject: (name: string, brand_id: string | null) => req<Project>('POST', '/api/projects', { name, brand_id }),
   updateProject: (id: string, p: Partial<Project>) => req<Project>('PUT', `/api/projects/${id}`, p),
+  deleteProject: (id: string) => req<{ ok: boolean; files: number }>('DELETE', `/api/projects/${id}`),
 
   swipes: (brand?: string | null, q?: string) => {
     const p = new URLSearchParams();
@@ -196,12 +197,16 @@ export const api = {
   timelineWords: (edl: unknown) => req<{ words: { w: string; start: number; end: number }[]; source: string }>('POST', '/api/timelines/words', { edl }),
   autocut: (id: string, useClaude = true) => req<{ job: Job }>('POST', `/api/timelines/${id}/autocut`, { useClaude }),
   exportTimeline: (id: string) => req<{ job: Job }>('POST', `/api/timelines/${id}/export`),
-  assets: (kind?: string) => req<Asset[]>('GET', `/api/assets${kind ? `?kind=${kind}` : ''}`),
-  uploadAsset: (file: File, kind?: AssetKind) => {
+  assets: (kind?: string, project?: string | null) => {
+    const q = new URLSearchParams({ ...(kind ? { kind } : {}), ...(project ? { project } : {}) }).toString();
+    return req<Asset[]>('GET', `/api/assets${q ? `?${q}` : ''}`);
+  },
+  /** Leave out the kind to let ARK tell from the file. Give a project to file it in that project's media. */
+  uploadAsset: (file: File, kind?: AssetKind, project?: string | null) => {
     const fd = new FormData();
     if (kind) fd.append('kind', kind);
     fd.append('file', file);
-    return req<Asset>('POST', '/api/assets/upload', fd);
+    return req<Asset>('POST', `/api/assets/upload${project ? `?project=${project}` : ''}`, fd);
   },
   patchAsset: (id: string, p: { name?: string; note?: string; kind?: AssetKind }) => req<Asset>('PATCH', `/api/assets/${id}`, p),
   deleteAsset: (id: string) => req('DELETE', `/api/assets/${id}`),

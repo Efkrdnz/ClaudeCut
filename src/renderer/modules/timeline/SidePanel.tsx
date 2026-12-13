@@ -1,22 +1,19 @@
 import { MgSection } from './Graphics';
-import { useEffect, useRef, useState } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Bot, Film, Image as ImageIcon, Layers, Music, Plus, Trash2, Upload, Wand2 } from 'lucide-react';
-import { addClips, deleteClips, LANE_INFO, newId, updateClip, type Clip } from '@shared/edl';
-import type { Asset, AssetKind } from '@shared/types';
-import { api } from '../../lib/api';
+import { useEffect, useState } from 'react';
+import { Bot, Trash2, Wand2 } from 'lucide-react';
+import { deleteClips, LANE_INFO, updateClip, type Clip } from '@shared/edl';
 import { apply, useEdl } from '../../lib/edlStore';
 import { Button, cx } from '../../ui';
 import { PresetsPanel } from './Presets';
 import { LEAK_IDS, LEAK_PALETTES, VFX, VFX_ANIMS, type VfxKind } from '@shared/vfx';
-import { freeOverlayLane, isPicture } from '@shared/edl';
+import { isPicture } from '@shared/edl';
 import { AudioSection, ColorSection, CropSection, KeySection, MatteSection, CurvesSection, HslSection, LutSection, VignetteSection, WheelsSection, SpeedSection, TextSection, TransformSection, TransitionSection } from './ClipProps';
 
-type PanelTab = 'decisions' | 'media' | 'inspector' | 'presets';
+type PanelTab = 'decisions' | 'inspector' | 'presets';
 
 export function SidePanel({ sessionId, tab: editorTab }: { sessionId: string | null; tab: 'reel' | 'pip' }) {
   const selection = useEdl((s) => s.selection);
-  const [tab, setTab] = useState<PanelTab>('media');
+  const [tab, setTab] = useState<PanelTab>('inspector');
   const first = selection[0];
   useEffect(() => {
     if (first) setTab('inspector');
@@ -28,7 +25,6 @@ export function SidePanel({ sessionId, tab: editorTab }: { sessionId: string | n
       <div className="flex shrink-0 gap-1 border-b border-line p-1">
         {(
           [
-            ['media', 'Media'],
             ['inspector', 'Inspector'],
             ['presets', 'Presets'],
             ['decisions', 'AI log'],
@@ -41,7 +37,6 @@ export function SidePanel({ sessionId, tab: editorTab }: { sessionId: string | n
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto p-2">
         {active === 'decisions' && <Decisions />}
-        {active === 'media' && <MediaBin sessionId={sessionId} />}
         {active === 'inspector' && <Inspector />}
         {active === 'presets' && <PresetsPanel />}
       </div>
@@ -96,173 +91,6 @@ function Decisions() {
           {d.summary}
         </div>
       ))}
-    </div>
-  );
-}
-
-const KIND_ICON: Record<string, React.ReactNode> = { overlay: <Layers size={13} />, screen: <Film size={13} />, broll: <Film size={13} />, image: <ImageIcon size={13} />, music: <Music size={13} />, sfx: <Music size={13} />, take: <Film size={13} /> };
-
-function MediaBin({ sessionId }: { sessionId: string | null }) {
-  const qc = useQueryClient();
-  const assets = useQuery({ queryKey: ['assets'], queryFn: () => api.assets('broll,screen,music,sfx,image,overlay') });
-  const takes = useQuery({ queryKey: ['takes', sessionId], queryFn: () => api.takes(sessionId!), enabled: !!sessionId });
-  const file = useRef<HTMLInputElement>(null);
-  const [kind, setKind] = useState<AssetKind>('screen');
-  const [busy, setBusy] = useState(false);
-  const [drag, setDrag] = useState(false);
-
-  const upload = async (files: FileList | File[]) => {
-    setBusy(true);
-    try {
-      for (const f of Array.from(files)) await api.uploadAsset(f, kind === 'overlay' ? 'overlay' : f.type.startsWith('audio') ? 'music' : f.type.startsWith('image') ? 'image' : kind);
-      qc.invalidateQueries({ queryKey: ['assets'] });
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const addAsset = (a: Asset) => {
-    const t = useEdl.getState().playhead;
-    const still = /\.(png|jpe?g|webp|gif)$/i.test(a.url);
-    const dur = still ? 3 : Math.max(0.1, a.duration ?? 3);
-    // overlays go on the first overlay track that's free there
-    const live = useEdl.getState().live!;
-    const lane = a.kind === 'music' ? 'A2' : a.kind === 'sfx' ? 'A3' : a.kind === 'overlay' ? freeOverlayLane(live, t, dur) : 'V2';
-    // overlays play whole, full frame, mixed in with screen (black disappears)
-    const clip: Clip = { id: newId(), lane, start: t, duration: lane === 'V2' ? Math.min(dur, 5) : dur, src: a.url, in: 0, name: a.name, muted: isPicture(lane) ? true : undefined };
-    if (a.kind === 'overlay') clip.blend = still && a.url.toLowerCase().endsWith('.png') ? 'normal' : 'screen';
-    if (lane === 'A2') Object.assign(clip, { gain: -16, duck: true });
-    if (lane === 'A3') Object.assign(clip, { gain: -10 });
-    apply((e) => addClips(e, [clip]), `Add ${a.name}`);
-  };
-
-  const addMain = (a: Asset) => {
-    const dur = Math.max(0.1, a.duration ?? 3);
-    const t = useEdl.getState().playhead;
-    const link = newId();
-    apply(
-      (e) =>
-        addClips(e, [
-          { id: newId(), lane: 'V1', start: t, duration: dur, src: a.url, in: 0, muted: true, linkId: link, name: a.name },
-          ...(a.hasAudio ? [{ id: newId(), lane: 'A1' as const, start: t, duration: dur, src: a.url, in: 0, linkId: link, name: `${a.name} audio` }] : []),
-        ]),
-      `Add ${a.name} as main video`,
-    );
-  };
-
-  const addTake = (src: string, dur: number, label: string) => {
-    const t = useEdl.getState().playhead;
-    const link = newId();
-    apply(
-      (e) =>
-        addClips(e, [
-          { id: newId(), lane: 'V1', start: t, duration: dur, src, in: 0, muted: true, linkId: link, name: label },
-          { id: newId(), lane: 'A1', start: t, duration: dur, src, in: 0, linkId: link, name: `${label} voice` },
-        ]),
-      `Add ${label}`,
-    );
-  };
-
-  const list = assets.data ?? [];
-  return (
-    <div
-      className={cx('space-y-2 rounded-[6px]', drag && 'outline-dashed outline-2 outline-gold')}
-      onDragOver={(e) => {
-        e.preventDefault();
-        setDrag(true);
-      }}
-      onDragLeave={() => setDrag(false)}
-      onDrop={(e) => {
-        e.preventDefault();
-        setDrag(false);
-        if (e.dataTransfer.files.length) upload(e.dataTransfer.files);
-      }}
-    >
-      <div className="flex gap-1.5">
-        <select value={kind} onChange={(e) => setKind(e.target.value as AssetKind)} className="field h-8 flex-1 px-2 text-[12px]" aria-label="Import as">
-          <option value="screen">Screen recording</option>
-          <option value="broll">B-roll</option>
-          <option value="music">Music</option>
-          <option value="sfx">SFX</option>
-          <option value="image">Image</option>
-          <option value="overlay">Overlay (light leak, burn, dust…)</option>
-        </select>
-        <Button size="sm" className="h-8" onClick={() => file.current?.click()} disabled={busy}>
-          <Upload size={13} /> {busy ? 'Importing…' : 'Import'}
-        </Button>
-        <input ref={file} type="file" multiple hidden accept="video/*,audio/*,image/*" onChange={(e) => e.target.files && upload(e.target.files)} />
-      </div>
-      <p className="text-[11px] text-ink-3">Drop files here. Name them by what they show (e.g. “Calendar app, week view”): Claude matches b-roll to shots by name and note.</p>
-
-      {(takes.data ?? []).filter((t) => t.status === 'ready').length > 0 && <div className="pt-1 text-[11px] font-bold uppercase tracking-wide text-ink-3">Takes</div>}
-      {(takes.data ?? [])
-        .filter((t) => t.status === 'ready')
-        .flatMap((t) => t.files.map((f) => ({ t, f })))
-        .map(({ t, f }) => (
-          <Row key={`${t.id}-${f.cam}`} icon={KIND_ICON.take} name={`Take ${t.idx} · cam ${f.cam}`} sub={`${t.duration.toFixed(1)} s`} onAdd={() => addTake(f.mp4!, t.duration, `Take ${t.idx}`)} />
-        ))}
-
-      {(['screen', 'broll', 'overlay', 'image', 'music', 'sfx'] as const).map((k) => {
-        const items = list.filter((a) => a.kind === k);
-        if (!items.length) return null;
-        return (
-          <div key={k} className="space-y-1">
-            <div className="pt-1 text-[11px] font-bold uppercase tracking-wide text-ink-3">{{ screen: 'Screen recordings', broll: 'B-roll', overlay: 'Overlays', image: 'Images', music: 'Music', sfx: 'SFX' }[k]}</div>
-            {items.map((a) => (
-              <Row
-                key={a.id}
-                icon={KIND_ICON[a.kind]}
-                thumb={a.thumb}
-                name={a.name}
-                sub={`${a.duration ? `${a.duration.toFixed(1)} s` : ''}${a.note ? ` · ${a.note}` : ''}`}
-                onAdd={() => addAsset(a)}
-                onMain={(a.kind === 'broll' || a.kind === 'screen') && a.width ? () => addMain(a) : undefined}
-                onNote={
-                  a.builtin
-                    ? undefined
-                    : () => {
-                        const n = prompt('What does it show? (helps Claude place it)', a.note);
-                        if (n != null) api.patchAsset(a.id, { note: n }).then(() => qc.invalidateQueries({ queryKey: ['assets'] }));
-                      }
-                }
-                onDelete={a.builtin ? undefined : () => confirm(`Delete “${a.name}”?`) && api.deleteAsset(a.id).then(() => qc.invalidateQueries({ queryKey: ['assets'] }))}
-              />
-            ))}
-          </div>
-        );
-      })}
-    </div>
-  );
-}
-
-function Row({ icon, thumb, name, sub, onAdd, onMain, onNote, onDelete }: { icon: React.ReactNode; thumb?: string | null; name: string; sub: string; onAdd(): void; onMain?(): void; onNote?(): void; onDelete?(): void }) {
-  return (
-    <div className="group flex items-center gap-2 rounded-[6px] bg-panel px-1.5 py-1">
-      {thumb ? <img src={thumb} alt="" className="h-9 w-6 rounded-[3px] object-cover" /> : <span className="grid h-9 w-6 place-items-center text-ink-3">{icon}</span>}
-      <div className="min-w-0 flex-1">
-        <div className="truncate text-[12px]" title={name}>
-          {name}
-        </div>
-        <div className="truncate text-[10px] text-ink-3">{sub}</div>
-      </div>
-      {onNote && (
-        <button onClick={onNote} className="hidden text-[10px] text-ink-3 hover:text-gold group-hover:block" title="Describe it">
-          note
-        </button>
-      )}
-      {onDelete && (
-        <button onClick={onDelete} className="hidden text-ink-3 hover:text-rec group-hover:block" title="Delete">
-          <Trash2 size={12} />
-        </button>
-      )}
-      {onMain && (
-        <button onClick={onMain} className="btn-dark h-7 rounded-[6px] px-1.5 text-[10px] font-semibold" title="Add as the main video (V1 picture + A1 sound) at the playhead, e.g. gameplay">
-          main
-        </button>
-      )}
-      <button onClick={onAdd} className="btn-dark grid h-7 w-7 place-items-center rounded-[6px]" title="Add at playhead (V2 overlay)">
-        <Plus size={13} />
-      </button>
     </div>
   );
 }

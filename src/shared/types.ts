@@ -299,6 +299,8 @@ export interface Asset {
   thumb: string | null;
   note: string; // what's in it (helps Claude place it)
   builtin: boolean;
+  /** Project it was imported into; null = shared by every project. */
+  projectId?: string | null;
 }
 
 export interface ExportRow {

@@ -113,7 +113,27 @@ const MIGRATIONS: string[] = [
   );
   CREATE INDEX presets_kind ON presets(kind, created_at);
   `,
+  /* 7 — media belongs to a project (NULL = shared: built-ins, older imports) */ `
+  ALTER TABLE assets ADD COLUMN project_id TEXT;
+  CREATE INDEX assets_project ON assets(project_id);
+  `,
 ];
+
+/** Data fix-ups that go with a migration. */
+const AFTER: Record<number, () => void> = {
+  // Older imports: give each to the project whose edits use it; unused ones stay shared.
+  7: () => {
+    const tls = db.prepare('SELECT project_id, edl_json FROM timelines WHERE project_id IS NOT NULL').all() as { project_id: string; edl_json: string }[];
+    const rows = db.prepare("SELECT id, path, meta_json FROM assets WHERE kind != 'take'").all() as { id: string; path: string; meta_json: string }[];
+    const set = db.prepare('UPDATE assets SET project_id=? WHERE id=?');
+    for (const r of rows) {
+      if (JSON.parse(r.meta_json || '{}').builtin) continue;
+      const name = r.path.split(/[\\/]/).pop()!;
+      const owners = new Set(tls.filter((t) => t.edl_json.includes(name)).map((t) => t.project_id));
+      if (owners.size === 1) set.run([...owners][0], r.id);
+    }
+  },
+};
 
 function migrate() {
   db.exec('CREATE TABLE IF NOT EXISTS _migrations (version INTEGER PRIMARY KEY)');
@@ -123,6 +143,7 @@ function migrate() {
     if (done.has(v)) return;
     tx(() => {
       db.exec(sql);
+      AFTER[v]?.();
       db.prepare('INSERT INTO _migrations (version) VALUES (?)').run(v);
     });
   });

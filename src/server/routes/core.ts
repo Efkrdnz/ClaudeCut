@@ -1,7 +1,11 @@
 import type { FastifyInstance } from 'fastify';
 import { nanoid } from 'nanoid';
 import { z } from 'zod';
-import { db, setSetting } from '../db';
+import fs from 'node:fs';
+import path from 'node:path';
+import { db, setSetting, tx } from '../db';
+import { removeAsset } from './assets';
+import { emptyEdl } from '../../shared/edl';
 import { config } from '../config';
 import { getJob } from '../jobs';
 import { usageSummary } from '../ai/usage';
@@ -52,8 +56,35 @@ export async function coreRoutes(app: FastifyInstance) {
   app.post('/api/projects', (req) => {
     const b = z.object({ name: z.string().min(1).max(120), brand_id: z.string().nullable().optional() }).parse(req.body);
     const id = nanoid(10);
-    db.prepare('INSERT INTO projects (id,name,brand_id,layout_json) VALUES (?,?,?,?)').run(id, b.name, b.brand_id ?? null, JSON.stringify(DEFAULT_LAYOUT));
+    tx(() => {
+      db.prepare('INSERT INTO projects (id,name,brand_id,layout_json) VALUES (?,?,?,?)').run(id, b.name, b.brand_id ?? null, JSON.stringify(DEFAULT_LAYOUT));
+      // opens straight into an empty sequence, like any editor
+      db.prepare('INSERT INTO timelines (id,project_id,session_id,name,edl_json,duration,rec) VALUES (?,?,?,?,?,0,0)').run(nanoid(10), id, null, 'Sequence 1', JSON.stringify(emptyEdl()));
+    });
     return rowToProject(db.prepare('SELECT * FROM projects WHERE id=?').get(id));
+  });
+
+  // Delete a project: its sequences, their exports, and the media imported into it (unless another project uses a file)
+  app.delete<{ Params: { id: string } }>('/api/projects/:id', (req, reply) => {
+    const id = req.params.id;
+    if (!db.prepare('SELECT 1 FROM projects WHERE id=?').get(id)) return reply.code(404).send({ error: 'Not found' });
+    const others = (db.prepare('SELECT edl_json FROM timelines WHERE project_id IS NOT ? ').all(id) as { edl_json: string }[]).map((t) => t.edl_json);
+    const media = db.prepare('SELECT * FROM assets WHERE project_id=?').all(id) as { id: string; path: string }[];
+    const exports = db.prepare('SELECT e.path FROM exports e JOIN timelines t ON t.id = e.timeline_id WHERE t.project_id=?').all(id) as { path: string }[];
+    let files = 0;
+    tx(() => {
+      for (const a of media) {
+        const name = path.basename(a.path);
+        if (others.some((j) => j.includes(name))) db.prepare('UPDATE assets SET project_id=NULL WHERE id=?').run(a.id);
+        else {
+          removeAsset(a);
+          files++;
+        }
+      }
+      db.prepare('DELETE FROM projects WHERE id=?').run(id);
+    });
+    for (const e of exports) fs.rmSync(e.path, { force: true });
+    return { ok: true, files };
   });
 
   app.put<{ Params: { id: string } }>('/api/projects/:id', (req, reply) => {
