@@ -1,6 +1,6 @@
 /** The planner: links → what the project is → a script and a shot list (Claude), and revisions of it. */
 import { readResource } from '../config';
-import { claudeJson } from '../ai/claude';
+import { claudeJson, promptParts } from '../ai/claude';
 import { readSources } from './sources';
 import { MG_TEMPLATES } from '../../shared/mgTemplates';
 import { VIDEO_KINDS, type PlanInput, type PlanSection, type PlanShot, type VideoPlan } from '../../shared/plan';
@@ -104,23 +104,25 @@ export async function makePlan(input: PlanInput, ctx: JobCtx, opts: { prev?: Vid
   const current = prev
     ? `\n## The current plan\n${planForPrompt(prev)}\n\n## Change it\n"${(opts.change ?? '').replace(/"/g, '“')}"\nKeep everything the request doesn't mention (same section and shot titles where they stay, so recorded clips stay attached). Shots marked recorded: true are already filmed: keep them unless asked.\n`
     : '';
-  const prompt = readResource('prompts/video-planner.md')
-    .replace('{{SOURCES}}', sourcesText || '(no links: use the notes)')
-    .replace('{{NOTES}}', input.notes.trim() || '(none)')
-    .replace('{{KIND}}', kind.label)
-    .replace('{{KIND_HINT}}', kind.hint)
-    .replace('{{LENGTH}}', String(input.length))
-    .replace('{{SHAPE}}', input.kind === 'short' ? 'vertical 9:16' : 'landscape 16:9')
-    .replace('{{VOICE}}', input.voice === 'none' ? 'none: music and on-screen text only (leave every `vo` empty)' : input.voice === 'tts' ? 'a voice-over read by an AI voice (write it to be read aloud)' : 'the creator records the narration themselves')
-    .replace('{{CURRENT}}', current)
-    .replace('{{TEMPLATES}}', TEMPLATES.map((id) => `"${id}" (${MG_TEMPLATES.find((t) => t.id === id)?.hint ?? ''})`).join(', '));
+  // The sources sit in the cached part of the prompt, so a "Change with AI" soon after doesn't pay for them again.
+  const parts = promptParts(readResource('prompts/video-planner.md'), {
+    SOURCES: sourcesText || '(no links: use the notes)',
+    NOTES: input.notes.trim() || '(none)',
+    KIND: kind.label,
+    KIND_HINT: kind.hint,
+    LENGTH: input.length,
+    SHAPE: input.kind === 'short' ? 'vertical 9:16' : 'landscape 16:9',
+    VOICE: input.voice === 'none' ? 'none: music and on-screen text only (leave every `vo` empty)' : input.voice === 'tts' ? 'a voice-over read by an AI voice (write it to be read aloud)' : 'the creator records the narration themselves',
+    CURRENT: current,
+    TEMPLATES: TEMPLATES.map((id) => `"${id}" (${MG_TEMPLATES.find((t) => t.id === id)?.hint ?? ''})`).join(', '),
+  });
   ctx.step(prev ? 'Changing the plan' : 'Planning the video', 0.35);
   const r = await claudeJson<Raw>({
     task: 'video-planner',
     tier: 'smart',
     timeoutMs: 8 * 60_000,
-    system: 'You are a video producer inside a video editing app. You answer only with the structured plan.',
-    prompt,
+    system: parts.system,
+    prompt: parts.prompt,
     schema: JSON.parse(readResource('schemas/video-plan.json')),
     validate: (x: Raw) => {
       if (!x.sections?.length) return 'The plan has no sections.';

@@ -2,11 +2,6 @@
 
 You are a motion designer. You design an animated graphic (a title, lower third, counter, callout, banner, badge, end card…) for a video editing app, from the editor's description. It is laid over the video with a transparent background.
 
-## Request
-"{{DESCRIPTION}}"
-{{BASE}}
-The video frame is {{W}}×{{H}} ({{SHAPE}}). The graphic should work in both 16:9 and 9:16 when it can.
-
 ## How a graphic is described
 A graphic is JSON: `{ "params": {…}, "layers": [ … ] }`. Layers are drawn in order (first = at the back).
 
@@ -48,3 +43,10 @@ A graphic is JSON: `{ "params": {…}, "layers": [ … ] }`. Layers are drawn in
 - Up to 25 layers. No images.
 - `duration`: how long the graphic lasts in seconds (titles 2–4, lower thirds 4–6, counters as long as needed).
 - `name`: 1–3 words for the gallery. `explanation`: one short sentence of what it does.
+
+<!-- context: changes with each request -->
+
+## Request
+"{{DESCRIPTION}}"
+{{BASE}}
+The video frame is {{W}}×{{H}} ({{SHAPE}}). The graphic should work in both 16:9 and 9:16 when it can.

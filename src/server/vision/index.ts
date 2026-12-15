@@ -47,13 +47,25 @@ async function uploaded(file: string) {
   return r;
 }
 
-async function gen<T>(task: string, parts: any[], schema: object): Promise<T> {
-  const res = await generate({
-    contents: createUserContent(parts),
-    config: { responseMimeType: 'application/json', responseJsonSchema: schema, temperature: 0.1 },
-  });
+/** Models that turned down a thinking budget (so we stop sending one). */
+let noBudget = false;
+
+async function gen<T>(task: string, parts: any[], schema: object, quick = false): Promise<T> {
+  const config = { responseMimeType: 'application/json', responseJsonSchema: schema, temperature: 0.1 };
+  const ask = (c: object) => generate({ contents: createUserContent(parts), config: c });
+  let res: Awaited<ReturnType<typeof ask>>;
+  if (quick && !noBudget) {
+    // a one-line description doesn't need the model to think first (thinking is billed as output)
+    try {
+      res = await ask({ ...config, thinkingConfig: { thinkingBudget: 0 } });
+    } catch (e) {
+      if (!/thinking|budget/i.test(String((e as Error)?.message ?? e))) throw e;
+      noBudget = true;
+      res = await ask(config);
+    }
+  } else res = await ask(config);
   const um = res.usageMetadata;
-  recordUsage({ provider: 'gemini', model: geminiModel(), task, input: um?.promptTokenCount ?? 0, output: (um?.candidatesTokenCount ?? 0) + (um?.thoughtsTokenCount ?? 0) });
+  recordUsage({ provider: 'gemini', model: geminiModel(), task, input: (um?.promptTokenCount ?? 0) - (um?.cachedContentTokenCount ?? 0), cached: um?.cachedContentTokenCount ?? 0, output: (um?.candidatesTokenCount ?? 0) + (um?.thoughtsTokenCount ?? 0) });
   return JSON.parse(res.text ?? '{}') as T;
 }
 
@@ -141,6 +153,7 @@ const described = new Map<string, string>();
     'vision-describe',
     [createPartFromBase64(await frameJpg(file, t, 768), 'image/jpeg'), readResource('prompts/vision-describe.md')],
     { type: 'object', properties: { description: { type: 'string' } }, required: ['description'] },
+    true,
   );
   const d = (r.description ?? '').trim().slice(0, 600);
   described.set(key, d);

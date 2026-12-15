@@ -2,10 +2,6 @@
 
 You design a video transition for an editing app, from the editor's description.
 
-## Request
-"{{DESCRIPTION}}"
-{{BASE}}
-
 ## How a transition works
 A transition runs over a short window centred on the cut between two clips: progress goes from 0 (start) to 1 (end).
 - `out` = the outgoing clip (the one before the cut). `in` = the incoming clip (after the cut).
@@ -37,3 +33,9 @@ Each side can animate any of these with a **curve**: a list of `[progress, value
 
 ## Examples
 {{EXAMPLES}}
+
+<!-- context: changes with each request -->
+
+## Request
+"{{DESCRIPTION}}"
+{{BASE}}

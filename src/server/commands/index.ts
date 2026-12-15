@@ -6,7 +6,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { db } from '../db';
 import { readResource } from '../config';
-import { claudeJson } from '../ai/claude';
+import { claudeJson, promptParts } from '../ai/claude';
+import { layersContext, planContext, transcriptContext } from './context';
+import type { VideoPlan } from '../../shared/plan';
 import { geminiAvailable, uploadVideo } from '../ai/gemini';
 import { transcribe, whisperAvailable } from '../transcribe';
 import { mediaPath } from '../media/paths';
@@ -87,6 +89,8 @@ export interface CommandInput {
   plan?: EditPlan;
   /** Earlier turns of the chat, oldest first. */
   history?: ChatTurn[];
+  /** The sequence being edited (for its project's media and video plan). */
+  timelineId?: string;
 }
 
 
@@ -258,48 +262,51 @@ export async function runCommand(inp: CommandInput, ctx: JobCtx): Promise<Comman
   const where = inp.plan ? '' : await playheadContext(inp, vision);
   const graphicPresets = (db.prepare("SELECT id, name, data_json FROM presets WHERE kind='graphic' ORDER BY created_at DESC LIMIT 40").all() as any[]).map((r) => ({ id: r.id as string, name: r.name as string, data: JSON.parse(r.data_json) as { mg: Mg; duration: number } }));
   const transPresets = (db.prepare("SELECT id, name, data_json FROM presets WHERE kind='transition' ORDER BY created_at DESC LIMIT 40").all() as any[]).map((r) => ({ id: r.id as string, name: r.name as string, data: JSON.parse(r.data_json) }));
-  // Transcript as short timestamped lines (kept compact).
-  const lines: string[] = [];
-  for (let i = 0; i < words.length; i += 8) lines.push(`[${fmt(words[i].start)}] ${words.slice(i, i + 8).map((w) => w.w).join(' ')}`);
-  let transcript = lines.join('\n');
-  if (transcript.length > 9000) transcript = transcript.slice(0, 9000) + '\n… (truncated)';
-  const images = (db.prepare("SELECT * FROM assets WHERE kind='image' ORDER BY rowid DESC LIMIT 60").all() as any[]).map(rowToAsset);
-  const overlays = (db.prepare("SELECT * FROM assets WHERE kind='overlay' ORDER BY rowid DESC LIMIT 40").all() as any[]).map(rowToAsset);
+  const tl = inp.timelineId ? (db.prepare('SELECT project_id FROM timelines WHERE id=?').get(inp.timelineId) as { project_id: string | null } | undefined) : undefined;
+  const project = tl?.project_id ?? null;
+  // this project's media (and the shared built-ins), not every project's
+  const inProject = project ? ' AND (project_id = ? OR project_id IS NULL)' : '';
+  const assetsOf = (kind: string, n: number) => (db.prepare(`SELECT * FROM assets WHERE kind='${kind}'${inProject} ORDER BY rowid DESC LIMIT ${n}`).all(...(project ? [project] : [])) as any[]).map(rowToAsset);
+  const images = assetsOf('image', 60);
+  const overlays = assetsOf('overlay', 40);
+  const plans = project ? (db.prepare('SELECT plan_json FROM plans WHERE project_id=?').all(project) as { plan_json: string }[]) : [];
+  const videoPlan = plans.map((r) => JSON.parse(r.plan_json) as VideoPlan).find((p) => p.timelineId === inp.timelineId) ?? null;
+  const transcript = transcriptContext(words, inp.playhead);
 
-  const prompt = readResource('prompts/edit-command.md')
-    .replace('{{HISTORY}}', historyText(inp.history))
-    .replace('{{COMMAND}}', inp.command.replace(/"/g, '“'))
-    .replace('{{DURATION}}', duration.toFixed(1))
-    .replace('{{W}}', String(inp.edl.width))
-    .replace('{{H}}', String(inp.edl.height))
-    .replace('{{PLAYHEAD}}', inp.playhead.toFixed(2))
-    .replace('{{SELECTION}}', inp.selection ? ` Selected clip: ${inp.selection.start.toFixed(2)}–${inp.selection.end.toFixed(2)} s.` : '')
-    .replace('{{MARKERS}}', inp.edl.markers.length ? inp.edl.markers.map((m) => `${m.t.toFixed(2)} s${m.label ? ` (${m.label})` : ''}`).join(', ') : 'none')
-    .replace('{{TRANSCRIPT_NOTE}}', words.length ? `${words.length} words (${source})` : 'none available (no transcriber set up, or no speech)')
-    .replace('{{TRANSCRIPT}}', transcript || '(none)')
-    .replace('{{IMAGES}}', images.length ? images.map((a) => `${a.id} = "${a.name}"`).join(', ') : 'none (use an emoji)')
-    .replace('{{SFX}}', SFX_NAMES.join(', '))
-    .replace('{{CLIPS}}', await clipsContext(inp))
-    .replace('{{WHERE}}', where)
-    .replace('{{AUDIO}}', audioSummary(tracks, duration))
-    .replace('{{OVERLAYS}}', overlays.length ? overlays.map((a) => `${a.id} = "${a.name}"${a.note ? ` (${a.note})` : ''}${a.duration ? `, ${a.duration.toFixed(1)} s` : ', image'}`).join('; ') : 'none imported')
-    .replace(
-      '{{GRAPHICS}}',
-      [
-        ...graphicPresets.map((p) => `"${p.name}" (saved; settings: ${Object.keys(p.data.mg.params ?? {}).join(', ') || 'none'})`),
-        ...MG_TEMPLATES.map((t) => `"${t.name}" (${t.hint}; settings: ${Object.keys(t.mg.params ?? {}).join(', ') || 'none'})`),
-      ].join('; '),
-    )
-    .replace('{{TRANS_PRESETS}}', [...transPresets.map((p) => `"${p.name}" (saved)`), ...TRANS_STYLES.map((t) => `"${t.def.name}"`)].join(', '))
-    .replace('{{VISION}}', visionProvider() ? 'ON: you can use `visual` triggers and `target_object`' : 'OFF (no Gemini key): use markers for visual moments and needs_region for on-screen targets');
+  const parts = promptParts(readResource('prompts/edit-command.md'), {
+    HISTORY: historyText(inp.history),
+    COMMAND: inp.command.replace(/"/g, '“'),
+    DURATION: duration.toFixed(1),
+    W: inp.edl.width,
+    H: inp.edl.height,
+    PLAYHEAD: inp.playhead.toFixed(2),
+    SELECTION: inp.selection ? ` Selected clip: ${inp.selection.start.toFixed(2)}–${inp.selection.end.toFixed(2)} s.` : '',
+    MARKERS: inp.edl.markers.length ? inp.edl.markers.map((m) => `${m.t.toFixed(2)} s${m.label ? ` (${m.label})` : ''}`).join(', ') : 'none',
+    TRANSCRIPT_NOTE: words.length ? `${words.length} words (${source})` : 'none available (no transcriber set up, or no speech)',
+    TRANSCRIPT: transcript || '(none)',
+    IMAGES: images.length ? images.map((a) => `${a.id} = "${a.name}"`).join(', ') : 'none (use an emoji)',
+    SFX: SFX_NAMES.join(', '),
+    CLIPS: await clipsContext(inp),
+    WHERE: where,
+    AUDIO: audioSummary(tracks, duration),
+    LAYERS: layersContext(inp.edl),
+    PLAN: planContext(videoPlan),
+    OVERLAYS: overlays.length ? overlays.map((a) => `${a.id} = "${a.name}"${a.note ? ` (${a.note})` : ''}${a.duration ? `, ${a.duration.toFixed(1)} s` : ', image'}`).join('; ') : 'none imported',
+    GRAPHICS: [
+      ...graphicPresets.map((p) => `"${p.name}" (saved; settings: ${Object.keys(p.data.mg.params ?? {}).join(', ') || 'none'})`),
+      ...MG_TEMPLATES.map((t) => `"${t.name}" (${t.hint}; settings: ${Object.keys(t.mg.params ?? {}).join(', ') || 'none'})`),
+    ].join('; '),
+    TRANS_PRESETS: [...transPresets.map((p) => `"${p.name}" (saved)`), ...TRANS_STYLES.map((t) => `"${t.def.name}"`)].join(', '),
+    VISION: vision ? 'ON: you can use `visual` triggers and `target_object`' : 'OFF (no Gemini key): use markers for visual moments and needs_region for on-screen targets',
+  });
 
   ctx.step(inp.plan ? 'Running the recipe' : 'Claude is planning the edit', 0.35);
   const plan: EditPlan = inp.plan ? structuredClone(inp.plan) : await claudeJson<EditPlan>({
     task: 'edit-command',
     tier: 'smart',
     timeoutMs: 4 * 60_000,
-    system: 'You are the effects editor inside a video editing app. You answer only with the structured plan.',
-    prompt,
+    system: parts.system,
+    prompt: parts.prompt,
     schema: JSON.parse(readResource('schemas/edit-command.json')),
     validate: (p: EditPlan) => {
       if (p.ask) return p.reply?.trim() ? null : 'Say something in `reply`.';

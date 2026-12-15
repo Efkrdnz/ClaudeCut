@@ -124,6 +124,9 @@ const MIGRATIONS: string[] = [
   CREATE TABLE plans (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, name TEXT NOT NULL, plan_json TEXT NOT NULL, sources_text TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT (datetime('now')), updated_at TEXT NOT NULL DEFAULT (datetime('now')));
   CREATE INDEX plans_project ON plans(project_id);
   `,
+  /* 10 — prompt-cache reads, counted apart (they cost about a tenth of fresh input) */ `
+  ALTER TABLE usage ADD COLUMN cached_tokens INTEGER NOT NULL DEFAULT 0;
+  `,
 ];
 
 /** Data fix-ups that go with a migration. */

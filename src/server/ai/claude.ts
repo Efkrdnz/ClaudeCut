@@ -9,6 +9,7 @@
  */
 import { spawn, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { config } from '../config';
 import { recordUsage } from './usage';
@@ -17,7 +18,12 @@ export type ClaudeTier = 'fast' | 'smart';
 
 export interface ClaudeJsonRequest {
   task: string; // for the usage log
+  /**
+   * The task's fixed instructions (and anything else that stays the same between calls, e.g. a plan's
+   * sources). Sent as the system prompt, which is cached: repeat calls within a few minutes pay ~10 % for it.
+   */
   system: string;
+  /** What changes per call: the current state, the user's words. */
   prompt: string;
   schema: object;
   tier?: ClaudeTier;
@@ -30,6 +36,29 @@ const workDir = path.join(config.dataDir, 'claude-work');
 fs.mkdirSync(workDir, { recursive: true });
 
 let resolved: { cmd: string; pre: string[] } | null | undefined;
+
+const SYSTEM_PREAMBLE = 'You are a component inside a video-production app. Follow the instructions exactly and answer only through the structured output.';
+
+/** The system prompt as a file (one per distinct text; the command line can't hold long prompts on Windows). */
+function systemFile(system: string): string {
+  const text = `${SYSTEM_PREAMBLE}\n\n${system}`;
+  const file = path.join(workDir, `system-${createHash('sha1').update(text).digest('hex').slice(0, 16)}.md`);
+  if (!fs.existsSync(file)) {
+    fs.writeFileSync(file, text);
+    // keep the folder small: drop prompt files nobody has used for a day
+    const old = Date.now() - 86_400_000;
+    for (const f of fs.readdirSync(workDir)) {
+      if (!f.startsWith('system-')) continue;
+      const fp = path.join(workDir, f);
+      try {
+        if (fs.statSync(fp).atimeMs < old && fs.statSync(fp).mtimeMs < old) fs.rmSync(fp, { force: true });
+      } catch {
+        /* in use */
+      }
+    }
+  }
+  return file;
+}
 
 /** Find the claude executable. On Windows, avoid .cmd shims (they need a shell and break quoting). */
 export function resolveClaudeCli(): { cmd: string; pre: string[] } | null {
@@ -90,22 +119,43 @@ export function claudeStatus(): { available: boolean; via: 'cli' | 'api' | 'none
   return { available: false, via: 'none', detail: 'Install Claude Code and run `claude` once to log in' };
 }
 
+/** The answer came back but was wrong (schema, validation): worth one retry. Timeouts, auth, a missing CLI are not. */
+class BadAnswer extends Error {}
+
 export async function claudeJson<T>(req: ClaudeJsonRequest): Promise<T> {
   const checked = async (r: ClaudeJsonRequest) => {
     const out = await runOnce<T>(r);
     const problem = req.validate?.(out);
-    if (problem) throw new Error(problem);
+    if (problem) throw new BadAnswer(problem);
     return out;
   };
-  // One repair retry, per the build spec.
   try {
     return await checked(req);
   } catch (e) {
+    if (!(e instanceof BadAnswer)) throw e;
+    // the system prompt is unchanged, so the retry reads it from the cache
     return await checked({
       ...req,
-      prompt: `${req.prompt}\n\n(Your previous answer was rejected: ${(e as Error).message}. Fix that and answer again.)`,
+      prompt: `${req.prompt}\n\n(Your previous answer was rejected: ${e.message}. Fix that and answer again.)`,
     });
   }
+}
+
+/** Fill {{NAME}} placeholders (values inserted as-is, never read as replacement patterns). */
+export function fill(template: string, vars: Record<string, string | number>): string {
+  return template.replace(/\{\{([A-Z_]+)\}\}/g, (m, k: string) => (k in vars ? String(vars[k]) : m));
+}
+
+/**
+ * A prompt file split for caching: the part before `<!-- context` is the fixed instructions (system prompt),
+ * the part after is the per-call context. Files without the marker go whole into the message (one-off
+ * calls gain nothing from caching, and writing the cache costs a little extra).
+ */
+export function promptParts(template: string, vars: Record<string, string | number>): { system: string; prompt: string } {
+  const i = template.indexOf('<!-- context');
+  if (i < 0) return { system: '', prompt: fill(template, vars).trim() };
+  const rest = template.slice(i);
+  return { system: fill(template.slice(0, i), vars).trim(), prompt: fill(rest.slice(rest.indexOf('-->') + 3), vars).trim() };
 }
 
 async function runOnce<T>(req: ClaudeJsonRequest): Promise<T> {
@@ -124,8 +174,10 @@ function viaCli<T>(req: ClaudeJsonRequest): Promise<T> {
     '--tools', '',
     '--strict-mcp-config',
     '--no-session-persistence',
-    '--system-prompt', 'You are a component inside a video-production app. Follow the task instructions in the user message exactly and answer only through the structured output.',
+    '--system-prompt-file', systemFile(req.system),
     '--json-schema', JSON.stringify(req.schema),
+    // quick jobs (captions, labels) don't need long thinking
+    ...(req.tier === 'smart' ? [] : ['--effort', 'low']),
   ];
   return new Promise((resolve, reject) => {
     const env = cli.cmd === process.execPath ? { ...process.env, ELECTRON_RUN_AS_NODE: '1' } : process.env;
@@ -151,18 +203,23 @@ function viaCli<T>(req: ClaudeJsonRequest): Promise<T> {
           provider: 'claude',
           model: Object.keys(j.modelUsage ?? {})[0] ?? model,
           task: req.task,
-          input: (u.input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0),
+          input: (u.input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0),
+          cached: u.cache_read_input_tokens ?? 0,
           output: u.output_tokens ?? 0,
           cost: j.total_cost_usd ?? 0,
         });
         if (j.is_error) return reject(new Error(j.result || 'claude returned an error'));
         if (j.structured_output) return resolve(j.structured_output as T);
-        return resolve(JSON.parse(j.result) as T);
+        try {
+          return resolve(JSON.parse(j.result) as T);
+        } catch {
+          return reject(new BadAnswer('Answer only with the structured output.'));
+        }
       } catch {
         reject(new Error(`claude exited ${code}: ${(err || out).slice(0, 500)}`));
       }
     });
-    child.stdin.end(`${req.system}\n\n---\n\n${req.prompt}`);
+    child.stdin.end(req.prompt || 'Answer now.');
   });
 }
 
@@ -178,16 +235,18 @@ async function viaApi<T>(req: ClaudeJsonRequest): Promise<T> {
     body: JSON.stringify({
       model,
       max_tokens: 16000,
-      system: req.system,
-      messages: [{ role: 'user', content: req.prompt }],
+      system: [{ type: 'text', text: `${SYSTEM_PREAMBLE}\n\n${req.system}`, cache_control: { type: 'ephemeral' } }],
+      messages: [{ role: 'user', content: req.prompt || 'Answer now.' }],
       tools: [{ name: 'answer', description: 'Return the answer', input_schema: req.schema }],
       tool_choice: { type: 'tool', name: 'answer' },
     }),
   });
   const j: any = await res.json();
   if (!res.ok) throw new Error(j?.error?.message ?? `Anthropic API ${res.status}`);
-  recordUsage({ provider: 'claude', model, task: req.task, input: j.usage?.input_tokens ?? 0, output: j.usage?.output_tokens ?? 0 });
+  if (j.stop_reason === 'max_tokens') throw new BadAnswer('The answer was cut off: keep it shorter.');
+  const u = j.usage ?? {};
+  recordUsage({ provider: 'claude', model, task: req.task, input: (u.input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0), cached: u.cache_read_input_tokens ?? 0, output: u.output_tokens ?? 0 });
   const block = j.content?.find((c: any) => c.type === 'tool_use');
-  if (!block) throw new Error('No structured answer from Claude');
+  if (!block) throw new BadAnswer('Answer with the tool.');
   return block.input as T;
 }

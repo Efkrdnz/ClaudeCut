@@ -132,7 +132,7 @@ export async function commandRoutes(app: FastifyInstance) {
     const edl = normaliseEdl(b.edl);
     return {
       job: startJob('edit-command', (ctx) =>
-        runCommand({ command: b.command, edl, playhead: b.playhead, selection: b.selection, selectedIds: b.selectedIds, plan: b.plan as unknown as EditPlan | undefined, history: b.history }, ctx),
+        runCommand({ command: b.command, edl, playhead: b.playhead, selection: b.selection, selectedIds: b.selectedIds, plan: b.plan as unknown as EditPlan | undefined, history: b.history, timelineId: req.params.id }, ctx),
       ),
     };
   });

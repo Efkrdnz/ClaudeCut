@@ -304,6 +304,13 @@ The AI editor is a chat docked on the right of the editor. Drag its left edge to
 - **Applied changes** show what they did, with an **Undo** while they're still the latest edit.
 - **It asks when it's unclear.** A vague request gets a sensible default or one short question.
 - **Each sequence keeps its own chat**, saved with it; the eraser clears it, and edits already made stay. **Clean up** (under the box) runs the clean-up without the AI. Saved recipes appear above the box.
+- **What it knows each time:** the picture clips; everything else already on the timeline (graphics with their words, titles, stickers and effects, music, voice-overs and sounds, grouped when they repeat); the video plan the sequence was built from (each section's time, voice-over, on-screen text and shots); what's on screen at the playhead; the beats; and this project's images and overlays. A long transcript keeps the opening and the part around the playhead.
+
+### AI cost
+- **Prompt caching.** Each task's fixed instructions go in a cached system prompt, and only what changes (your message, the timeline) is sent fresh. A second chat message within a few minutes reads the ~5–6k tokens of instructions from the cache at about a tenth of the cost. A video plan's sources are cached the same way, so **Change with AI** right after planning doesn't pay for the mod's code again.
+- **Retries only when they can help.** A wrong-shaped answer is retried once (from the cache); timeouts, login or quota errors are not.
+- **Quick jobs think less.** Captions and shot labels run at low effort; the playhead description from Gemini skips thinking.
+- **Usage** counts cache reads at a tenth against the monthly token budget, as they're billed.
 
 ## AI edit commands (phase A of `docs/AI_EDIT_PLAN.md`)
 

@@ -104,14 +104,21 @@ export async function geminiJson<T>(opts: {
       provider: 'gemini',
       model: geminiModel(),
       task: opts.task,
-      input: um?.promptTokenCount ?? 0,
+      input: (um?.promptTokenCount ?? 0) - (um?.cachedContentTokenCount ?? 0),
+      cached: um?.cachedContentTokenCount ?? 0,
       output: (um?.candidatesTokenCount ?? 0) + (um?.thoughtsTokenCount ?? 0),
     });
-    return JSON.parse(res.text ?? '') as T;
+    try {
+      return JSON.parse(res.text ?? '') as T;
+    } catch {
+      throw new SyntaxError('The answer was not valid JSON');
+    }
   };
+  // the video goes first, so a retry (and the next question about the same video) reuses Google's cache
   try {
     return await attempt();
   } catch (e) {
+    if (!(e instanceof SyntaxError)) throw e; // quota, network, safety: asking again won't help
     return await attempt(`Previous attempt failed (${(e as Error).message}). Return valid JSON only.`);
   }
 }
