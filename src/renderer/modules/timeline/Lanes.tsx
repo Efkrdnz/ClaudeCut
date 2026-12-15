@@ -33,10 +33,22 @@ const getPeaks = (src: string) => {
   return p;
 };
 
+/**
+ * The red playhead line. Its own component so playback (60 playhead updates a second) moves just this line
+ * instead of re-rendering every track and clip.
+ */
+function PlayheadLine({ zoom }: { zoom: number }) {
+  const playhead = useEdl((s) => s.playhead);
+  return (
+    <div className="pointer-events-none absolute bottom-0 top-0 z-30 w-px bg-rec will-change-transform" style={{ left: HEADER_W, transform: `translateX(${playhead * zoom}px)` }}>
+      <div className="absolute -left-[5px] top-0 h-0 w-0 border-x-[5px] border-t-[8px] border-x-transparent border-t-rec" />
+    </div>
+  );
+}
+
 export function Lanes() {
   const live = useEdl((s) => s.live);
   const zoom = useEdl((s) => s.zoom);
-  const playhead = useEdl((s) => s.playhead);
   const scroller = useRef<HTMLDivElement>(null);
   useEdl((s) => s.tool);
   const [dropAt, setDropAt] = useState<{ lane: LaneId | null; t: number } | null>(null);
@@ -225,9 +237,7 @@ export function Lanes() {
           </div>
         )}
         {/* playhead */}
-        <div className="pointer-events-none absolute bottom-0 top-0 z-30 w-px bg-rec" style={{ left: HEADER_W + playhead * zoom }}>
-          <div className="absolute -left-[5px] top-0 h-0 w-0 border-x-[5px] border-t-[8px] border-x-transparent border-t-rec" />
-        </div>
+        <PlayheadLine zoom={zoom} />
       </div>
     </div>
   );

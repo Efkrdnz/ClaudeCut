@@ -1,8 +1,8 @@
 import { defineConfig } from 'tsup';
 
-// Bundles the Electron main + preload. The Fastify server is bundled into main.
+// Bundles the Electron main + preload, and the backend (server.ts), which runs in its own process.
 export default defineConfig({
-  entry: { main: 'src/electron/main.ts', preload: 'src/electron/preload.ts' },
+  entry: { main: 'src/electron/main.ts', preload: 'src/electron/preload.ts', server: 'src/electron/server.ts', audioWorker: 'src/server/media/audioWorker.ts' },
   outDir: 'dist-electron',
   format: ['cjs'],
   outExtension: () => ({ js: '.cjs' }),

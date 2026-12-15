@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { Suspense, useEffect, useState } from 'react';
 import { Maximize2, Minimize2 } from 'lucide-react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import type { ModuleId, PaneLayout, Project } from '@shared/types';
@@ -85,7 +85,9 @@ export function Workspace({ project }: { project: Project }) {
               </button>
             </div>
             <div className="min-h-0 flex-1 overflow-hidden">
-              <Comp />
+              <Suspense fallback={<div className="grid h-full place-items-center text-[12px] text-ink-3">Loading…</div>}>
+                <Comp />
+              </Suspense>
             </div>
           </section>
         );

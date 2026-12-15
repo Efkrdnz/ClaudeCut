@@ -518,6 +518,24 @@ Everything reusable lives in **Presets** (side panel tab), saved in the app (not
 - **Text styles.** Text → **Save style**: font, colour, outline, background and alignment.
 - **AI recipes.** After any AI command, **Save as recipe**. Recipes appear above the chat box and run the same plan again on the current timeline without asking Claude: beats, on-screen objects and markers are found again in the new footage.
 
+## Performance
+
+- **The backend runs in its own process.** Electron's main process also runs the window (input, resizing), so
+  the Fastify backend (analysis, graphics rendering for export, ffmpeg, the database) now runs separately
+  (`src/electron/server.ts`, started with `utilityProcess`). Heavy work there no longer freezes the window:
+  while 8 minutes of music was analysed, the main process's longest stall went from 991 ms to 6 ms. If the
+  backend crashes it restarts and the window reconnects; if its process can't start at all, it runs inside
+  the main process as before (`ARK_BACKEND_INPROCESS=1` forces that). Its output goes to `ark.log` with a `[server]` prefix.
+- **Audio analysis on a worker thread** (`audioWorker.cjs`), so the backend keeps answering the preview and
+  the chat meanwhile (a small request went from up to 1 s to under 40 ms).
+- **The preview only redraws when something changed** while paused (the edit, the playhead, a video frame
+  arriving, an image or font loading), not 60 times a second: about 5× less CPU sitting idle. During playback
+  the timeline moves just the playhead line, and the Inspector follows the playhead 4 times a second instead
+  of every frame.
+- **Faster start:** the window opens straight away while the backend starts; the backend keeps one port
+  (47815, or a free one if taken), so Chromium reuses its cache and compiled code between launches and the
+  page's saved settings stay; Studio-mode modules load when first opened.
+
 ## Updates
 
 The installed app (**ARK-VIDEO-Setup**) updates itself from this repo's GitHub Releases.

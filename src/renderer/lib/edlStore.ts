@@ -3,6 +3,7 @@
  * Drags update a transient copy (`live`) and commit once on release, so one drag = one undo step.
  */
 import { create } from 'zustand';
+import { useEffect, useRef, useState } from 'react';
 import type { Edl } from '@shared/edl';
 import { api } from './api';
 
@@ -123,3 +124,42 @@ export async function flushSave() {
   }
 }
 if (typeof window !== 'undefined') window.addEventListener('beforeunload', () => void flushSave());
+
+/**
+ * The playhead for panels that only need to be roughly current (the Inspector's values at the playhead):
+ * exact while paused or scrubbing, but at most `ms` apart during playback, so a big panel doesn't
+ * re-render 60 times a second while the video plays.
+ */
+export function useCalmPlayhead(ms = 250): number {
+  const [t, setT] = useState(() => useEdl.getState().playhead);
+  const shown = useRef(t);
+  useEffect(() => {
+    let last = 0;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const show = (v: number) => {
+      shown.current = v;
+      last = performance.now();
+      setT(v);
+    };
+    const unsub = useEdl.subscribe((s) => {
+      if (s.playhead === shown.current) return;
+      if (!s.playing) {
+        if (timer) clearTimeout(timer);
+        timer = null;
+        return show(s.playhead);
+      }
+      const wait = ms - (performance.now() - last);
+      if (wait <= 0) show(s.playhead);
+      else
+        timer ??= setTimeout(() => {
+          timer = null;
+          show(useEdl.getState().playhead);
+        }, wait);
+    });
+    return () => {
+      unsub();
+      if (timer) clearTimeout(timer);
+    };
+  }, [ms]);
+  return t;
+}

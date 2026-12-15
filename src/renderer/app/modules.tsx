@@ -1,16 +1,19 @@
 import type { ModuleId } from '@shared/types';
-import type { ComponentType } from 'react';
-import { SwipeModule } from '../modules/swipe/SwipeModule';
-import { SwipeLibrary } from '../modules/library/SwipeLibrary';
-import { BrandModule } from '../modules/brand/BrandModule';
+import { lazy, type ComponentType } from 'react';
 import { Placeholder } from '../modules/Placeholder';
-import { ScriptLibrary } from '../modules/scripts/ScriptLibrary';
-import { ScriptEditor } from '../modules/scripts/ScriptEditor';
 import { FilmQueue, TimelineModule } from '../modules/timeline/TimelineList';
-import { StudioModule } from '../modules/studio/StudioModule';
-import { TeleprompterModule } from '../modules/teleprompter/TeleprompterModule';
-import { AvatarModule } from '../modules/avatar/HeyGen';
-import { DeliverModule } from '../modules/deliver/DeliverModule';
+
+// Studio-mode modules load when first opened (the editor, which most sessions use, doesn't pay for them)
+const later = <K extends string>(load: () => Promise<Record<K, ComponentType>>, name: K) => lazy(() => load().then((m) => ({ default: m[name] })));
+const SwipeLibrary = later(() => import('../modules/library/SwipeLibrary'), 'SwipeLibrary');
+const SwipeModule = later(() => import('../modules/swipe/SwipeModule'), 'SwipeModule');
+const BrandModule = later(() => import('../modules/brand/BrandModule'), 'BrandModule');
+const ScriptLibrary = later(() => import('../modules/scripts/ScriptLibrary'), 'ScriptLibrary');
+const ScriptEditor = later(() => import('../modules/scripts/ScriptEditor'), 'ScriptEditor');
+const StudioModule = later(() => import('../modules/studio/StudioModule'), 'StudioModule');
+const TeleprompterModule = later(() => import('../modules/teleprompter/TeleprompterModule'), 'TeleprompterModule');
+const AvatarModule = later(() => import('../modules/avatar/HeyGen'), 'AvatarModule');
+const DeliverModule = later(() => import('../modules/deliver/DeliverModule'), 'DeliverModule');
 
 export interface ModuleDef {
   id: ModuleId;

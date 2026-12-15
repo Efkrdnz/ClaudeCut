@@ -42,6 +42,16 @@ const IMAGE = /\.(png|jpe?g|webp)(\?|$)/i;
 
 const videos = new Map<string, HTMLVideoElement>();
 const audios = new Map<string, HTMLAudioElement>();
+
+/**
+ * Redraw-on-change: while paused the preview is drawn again only when something it shows may have changed
+ * (the edit, the playhead, a video frame arriving after a seek, an image or font loading), not 60 times a
+ * second. Anything that changes what the preview shows outside those can call invalidatePreview().
+ */
+let dirtyFrames = 2;
+export function invalidatePreview() {
+  dirtyFrames = Math.max(dirtyFrames, 3); // a few frames: some drawing finishes asynchronously (LUTs, masks)
+}
 const images = new Map<string, HTMLImageElement>();
 
 function videoFor(src: string, slot = 0) {
@@ -49,6 +59,7 @@ function videoFor(src: string, slot = 0) {
   let v = videos.get(key);
   if (!v) {
     v = document.createElement('video');
+    for (const ev of ['loadeddata', 'seeked', 'canplay']) v.addEventListener(ev, invalidatePreview);
     v.src = src;
     v.muted = true;
     v.preload = 'auto';
@@ -71,6 +82,7 @@ function imageFor(src: string) {
   let i = images.get(src);
   if (!i) {
     i = new Image();
+    i.onload = invalidatePreview;
     i.src = src;
     images.set(src, i);
   }
@@ -121,7 +133,10 @@ function lut3dFor(gr: Grade, n = BAKE_N): { key: string; data: Float32Array; n: 
       cubes.set(gr.lut.src, 'loading');
       fetch(gr.lut.src)
         .then((r) => r.text())
-        .then((txt) => cubes.set(gr.lut!.src, parseCube(txt)))
+        .then((txt) => {
+          cubes.set(gr.lut!.src, parseCube(txt));
+          invalidatePreview();
+        })
         .catch(() => cubes.set(gr.lut!.src, 'error'));
       return null;
     }
@@ -1041,10 +1056,21 @@ export function Preview() {
     const g = canvas.current!.getContext('2d')!;
     let raf = 0;
     let lastNow = performance.now();
+    let lastDraw = 0;
+    // anything the preview reads that can change while paused
+    const unsubs = [useEdl.subscribe(invalidatePreview), useCropUi.subscribe(invalidatePreview), useFxUi.subscribe(invalidatePreview)];
+    document.fonts?.addEventListener?.('loadingdone', invalidatePreview);
     const tick = (now: number) => {
       raf = requestAnimationFrame(tick);
       const s = useEdl.getState();
       if (!s.live) return;
+      // paused and nothing changed: skip (a slow redraw twice a second catches anything not hooked up)
+      if (!s.playing && dirtyFrames <= 0 && now - lastDraw < 500) {
+        lastNow = now;
+        return;
+      }
+      if (dirtyFrames > 0) dirtyFrames--;
+      lastDraw = now;
       let t = s.playhead;
       if (s.playing) {
         t += (now - lastNow) / 1000;
@@ -1061,6 +1087,8 @@ export function Preview() {
     raf = requestAnimationFrame(tick);
     return () => {
       cancelAnimationFrame(raf);
+      unsubs.forEach((u) => u());
+      document.fonts?.removeEventListener?.('loadingdone', invalidatePreview);
       stopAllMedia();
     };
   }, []);

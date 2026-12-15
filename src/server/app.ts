@@ -67,10 +67,18 @@ export async function buildServer(opts: { rendererDir?: string } = {}) {
 
   // Caption fonts, so the preview canvas draws with the same font the export burns in.
   const fonts = [path.join(config.resourcesDir, 'resources', 'fonts'), path.join(config.resourcesDir, 'fonts')].find((d) => fs.existsSync(d));
-  if (fonts) await app.register(fastifyStatic, { root: fonts, prefix: '/fonts/', decorateReply: false });
+  if (fonts) await app.register(fastifyStatic, { root: fonts, prefix: '/fonts/', decorateReply: false, maxAge: '30d' }); // bundled fonts never change
 
   if (opts.rendererDir && fs.existsSync(opts.rendererDir)) {
-    await app.register(fastifyStatic, { root: opts.rendererDir, prefix: '/', decorateReply: false });
+    await app.register(fastifyStatic, {
+      root: opts.rendererDir,
+      prefix: '/',
+      decorateReply: false,
+      cacheControl: false, // set below instead
+      // Vite's assets/ files have a content hash in their name: cache them for good (no revalidation, and
+      // Chromium keeps their compiled code); index.html is checked each time so an update shows at once.
+      setHeaders: (res, file) => res.header('cache-control', /[\\/]assets[\\/]/.test(file) ? 'public, max-age=31536000, immutable' : 'no-cache'),
+    });
   }
   return app;
 }

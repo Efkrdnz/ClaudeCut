@@ -17,7 +17,7 @@ import { mediaSize } from './Preview';
 import { prevOnLane, TRANSITIONS } from '@shared/transitions';
 import { LookPresets, TextPresets, TransitionLibrary, TransThumb } from './Presets';
 import { COLOR_INFO, COLOR_KEYS, COLOR_PRESETS, CURVE_CHANNELS, CURVE_PRESETS, curveFn, curvesNeutral, isNeutral, VIGNETTE_DEFAULT, vignetteOn, type ColorAdjust, type ColorKey, type CurveChannel, type Curves, type Vignette } from '@shared/color';
-import { apply, preview, setPlayhead, setPlaying, useEdl } from '../../lib/edlStore';
+import { apply, preview, setPlayhead, setPlaying, useCalmPlayhead, useEdl } from '../../lib/edlStore';
 import { shapeAt, shapeBox, shapeKeyAt, toggleShapeKey, trackFromBoxes } from '@shared/matte';
 import { Button, cx } from '../../ui';
 
@@ -62,7 +62,7 @@ function Section({ title, children, right }: { title: string; children: React.Re
 }
 
 function PropRow({ c, p, target }: { c: Clip; p: Prop; target?: Clip }) {
-  const playhead = useEdl((s) => s.playhead);
+  const playhead = useCalmPlayhead();
   const clip = target ?? c; // volume of a video lives on its linked audio clip
   const inside = playhead >= clip.start - 1e-3 && playhead <= clip.start + clip.duration + 1e-3;
   const rel = Math.max(0, Math.min(clip.duration, playhead - clip.start));
@@ -674,7 +674,7 @@ export function MatteSection({ c }: { c: Clip }) {
   const [tracking, setTracking] = useState<{ i: number; step: string; p: number } | null>(null);
   const [trackErr, setTrackErr] = useState<string | null>(null);
   const [followSize, setFollowSize] = useState(false);
-  const playhead = useEdl((s) => s.playhead);
+  const playhead = useCalmPlayhead();
   const rel = Math.max(0, Math.min(c.duration, playhead - c.start));
   const editing = ui.editing === c.id;
   // roto = cut the object out on every frame and keyframe the shape to its outline
@@ -1090,7 +1090,7 @@ export function CurvesSection({ ids }: { ids: string[] }) {
   const live = useEdl((s) => s.live)!;
   const [ch, setCh] = useState<CurveChannel>('master');
   const box = useRef<SVGSVGElement>(null);
-  const playhead = useEdl((s) => s.playhead);
+  const playhead = useCalmPlayhead();
   const first = live.clips.find((c) => ids.includes(c.id));
   if (!first) return null;
   const cv = curvesAt(first, Math.max(0, Math.min(first.duration, playhead - first.start))) ?? {};
@@ -1321,7 +1321,7 @@ function WheelPad({ w, label, onLive, onCommit }: { w: Wheel; label: string; onL
 
 export function WheelsSection({ ids }: { ids: string[] }) {
   const live = useEdl((s) => s.live)!;
-  const playhead = useEdl((s) => s.playhead);
+  const playhead = useCalmPlayhead();
   const first = live.clips.find((c) => ids.includes(c.id));
   if (!first) return null;
   const relOf = (c: Clip) => Math.max(0, Math.min(c.duration, playhead - c.start));
@@ -1394,7 +1394,7 @@ export function HslSection({ ids }: { ids: string[] }) {
   const live = useEdl((s) => s.live)!;
   const [band, setBand] = useState<HslBand>('red');
   const drag = useRef<HslShift | null>(null);
-  const playhead = useEdl((s) => s.playhead);
+  const playhead = useCalmPlayhead();
   const first = live.clips.find((c) => ids.includes(c.id));
   if (!first) return null;
   const hsl = hslAt(first, Math.max(0, Math.min(first.duration, playhead - first.start))) ?? {};
@@ -1547,7 +1547,7 @@ export function LutSection({ ids }: { ids: string[] }) {
 
 /** ◀ ◆ ▶ for snapshot keyframes (curves / HSL) of one clip at the playhead. */
 function SnapKeys({ c, kind }: { c: Clip; kind: SnapKind }) {
-  const playhead = useEdl((s) => s.playhead);
+  const playhead = useCalmPlayhead();
   const inside = playhead >= c.start - 1e-3 && playhead <= c.start + c.duration + 1e-3;
   const rel = Math.max(0, Math.min(c.duration, playhead - c.start));
   const on = !!snapAt(c, kind, rel);

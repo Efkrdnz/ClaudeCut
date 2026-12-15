@@ -1,8 +1,9 @@
 /**
- * Electron main: starts the Fastify backend in-process on a random localhost port with a
- * per-launch token, then opens the UI from that same origin.
+ * Electron main: opens the window at once, starts the backend in its own process (server.ts, via
+ * utilityProcess) on a localhost port with a per-launch token, then loads the UI from that origin.
+ * The main process only looks after windows, so backend work can't freeze the UI.
  */
-import { app, BrowserWindow, ipcMain, session, shell } from 'electron';
+import { app, BrowserWindow, ipcMain, session, shell, utilityProcess, type UtilityProcess } from 'electron';
 import { setupUpdater } from './updater';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -59,14 +60,7 @@ async function boot() {
   process.env.ARK_RESOURCES_DIR ||= app.isPackaged ? process.resourcesPath : app.getAppPath();
   process.env.ARK_TOKEN = token;
 
-  // Import after env is set: config reads it at load time.
-  const { buildServer } = await import('../server/app');
-  const rendererDir = path.join(app.getAppPath(), 'dist', 'renderer');
-  const server = await buildServer({ rendererDir });
-  await server.listen({ port: Number(process.env.ARK_ELECTRON_PORT ?? 0), host: '127.0.0.1' });
-  const addr = server.server.address();
-  const port = typeof addr === 'object' && addr ? addr.port : 0;
-
+  process.env.ARK_RENDERER_DIR = path.join(app.getAppPath(), 'dist', 'renderer');
   // Only files inside the app's media folder can be revealed.
   ipcMain.handle('show-item', (_e, p: string) => {
     const media = path.resolve(path.join(process.env.ARK_DATA_DIR!, 'media'));
@@ -89,20 +83,34 @@ async function boot() {
     backgroundColor: '#1b1f24',
     title: 'ARK VIDEO',
     autoHideMenuBar: true,
+    show: false,
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
       sandbox: false,
       additionalArguments: [`--ark-token=${token}`],
+      spellcheck: false, // no red squiggles in titles and scripts, and less work while typing
     },
   });
+  win.once('ready-to-show', () => win.show());
+  // a dark "starting" page while the backend comes up, instead of a blank window
+  win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent('<body style="margin:0;background:#1b1f24;color:#8a94a3;font:14px system-ui;display:grid;place-items:center;height:100vh">Starting ARK VIDEO…</body>')}`).catch(() => {});
 
+  const port = await startServer().catch(async (e) => {
+    // the separate process couldn't start: run the backend in this process, as before (slower, but it works)
+    log('backend process failed, running it in the main process instead:', e as Error);
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const b = await (require(path.join(__dirname, 'server.cjs')) as typeof import('./server')).startBackend();
+    inProcess = b;
+    return b.port;
+  });
+  serverPort = port;
   const origin = `http://127.0.0.1:${port}`;
   const devUrlOrigin = process.env.VITE_DEV_SERVER_URL ? new URL(process.env.VITE_DEV_SERVER_URL).origin : null;
   const isOwn = (url: string) => {
     try {
       const o = new URL(url).origin;
-      return o === origin || o === devUrlOrigin;
+      return o === `http://127.0.0.1:${serverPort}` || o === devUrlOrigin; // the port can change if the backend restarts
     } catch {
       return false;
     }
@@ -143,12 +151,72 @@ async function boot() {
   log(`server on ${origin}`);
   win.webContents.on('render-process-gone', (_e, d) => log('renderer gone', d));
   win.webContents.on('did-fail-load', (_e, code, desc, url) => log('did-fail-load', { code, desc, url }));
-  setupUpdater(log, async () => {
-    await server.close();
-  });
+  setupUpdater(log, stopServer);
   await loadWithRetry(win, devUrl ?? `${origin}/index.html`);
 
-  app.on('before-quit', () => server.close());
+  app.on('before-quit', () => void stopServer());
+}
+
+// ── the backend process ──────────────────────────────────────────────────────
+
+let child: UtilityProcess | null = null;
+let inProcess: { close(): Promise<void> } | null = null;
+let serverPort = 0;
+let quitting = false;
+
+/** Start server.ts in its own process; resolves with its port. */
+function startServer(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    if (process.env.ARK_BACKEND_INPROCESS) return reject(new Error('ARK_BACKEND_INPROCESS is set'));
+    const p = utilityProcess.fork(path.join(__dirname, 'server.cjs'), [], {
+      serviceName: 'ARK VIDEO backend',
+      env: process.env as Record<string, string>,
+      stdio: 'pipe',
+    });
+    child = p;
+    p.stdout?.on('data', (d: Buffer) => log(`[server] ${String(d).trimEnd()}`));
+    p.stderr?.on('data', (d: Buffer) => log(`[server] ${String(d).trimEnd()}`));
+    let ready = false;
+    p.on('message', (m: { type?: string; port?: number }) => {
+      if (m?.type === 'ready' && m.port) {
+        ready = true;
+        resolve(m.port);
+      }
+    });
+    p.on('exit', (code) => {
+      if (child === p) child = null;
+      if (!ready) return reject(new Error(`The backend stopped while starting (code ${code}). See ${logFile}.`));
+      if (quitting) return;
+      // it crashed: start it again and reload the window on the new address
+      log(`backend exited (code ${code}); restarting`);
+      startServer()
+        .then((port) => {
+          serverPort = port;
+          for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) void loadWithRetry(w, process.env.VITE_DEV_SERVER_URL ?? `http://127.0.0.1:${port}/index.html`);
+        })
+        .catch((e) => log('backend restart failed', e));
+    });
+  });
+}
+
+/** Ask the backend to close (finishing its database writes), then make sure it's gone. */
+function stopServer(): Promise<void> {
+  quitting = true;
+  if (inProcess) return inProcess.close().catch(() => {});
+  const p = child;
+  if (!p) return Promise.resolve();
+  return new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      p.kill();
+      done();
+    }, 3000);
+    p.once('exit', done);
+    p.postMessage({ type: 'close' });
+  });
 }
 
 app.on('child-process-gone', (_e, d) => log('child process gone', d));
