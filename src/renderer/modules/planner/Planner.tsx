@@ -146,7 +146,7 @@ function InputForm({ value, onChange }: { value: PlanInput; onChange: (v: PlanIn
         </div>
         {value.voice === 'tts' && (
           <div className="mt-1.5">
-            <TtsVoicePicker voice={value.ttsVoice} style={value.ttsStyle} onChange={(v) => set({ ttsVoice: v.voice, ttsStyle: v.style })} />
+            <TtsVoicePicker voice={value.ttsVoice} style={value.ttsStyle} onChange={(v) => set({ ttsVoice: v.voice, ttsStyle: v.style })} project={useUi.getState().projectId} />
           </div>
         )}
       </div>
@@ -262,7 +262,7 @@ function PlanEditor({ planId }: { planId: string }) {
   const voiceSection = async (s: PlanSection) => {
     setVoicing(s.id);
     try {
-      const { job } = await api.tts({ text: s.vo, voice: plan.input.ttsVoice, style: plan.input.ttsStyle, project: projectId, name: `VO ${plan.sections.indexOf(s) + 1} · ${s.heading}` });
+      const { job } = await api.tts({ text: s.vo, voice: plan.input.ttsVoice, style: plan.input.ttsStyle, fishModel: ttsPrefs().fishModel, project: projectId, name: `VO ${plan.sections.indexOf(s) + 1} · ${s.heading}` });
       const r = await waitJob<{ asset: Asset; duration: number }>(job);
       setSection(s.id, { voice: { assetId: r.asset.id, url: r.asset.url, duration: r.duration, source: 'tts', text: s.vo } });
     } finally {

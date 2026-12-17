@@ -8,7 +8,9 @@ import { nanoid } from 'nanoid';
 import { ai } from './gemini';
 import { recordUsage } from './usage';
 import { config } from '../config';
-import { TTS_STYLES, TTS_VOICES } from '../../shared/tts';
+import { TTS_STYLES, TTS_VOICES, fishIdOf, isFishVoice, type FishModel } from '../../shared/tts';
+import { fishSpeak } from './fish';
+import { probeMedia } from '../media/ffmpeg';
 
 let ttsModel: string | null = null;
 /** The best TTS model this key can use: newest version, Flash (fast, cheap) before Pro. */
@@ -50,10 +52,20 @@ export interface Speech {
   duration: number;
   voice: string;
   model: string;
+  /** Something worth telling the editor (e.g. the free tier was used). */
+  note?: string;
 }
 
-/** Speak `text` with a prebuilt voice; `style` is a preset id or free direction. */
-export async function speak(text: string, voice: string, style?: string): Promise<Speech> {
+/**
+ * Speak `text`. `voice` is a Gemini voice name, or "fish:<id>" for a Fish Audio voice (your clones
+ * included); `style` is a preset id or (Gemini only) free direction.
+ */
+export async function speak(text: string, voice: string, style?: string, opts: { fishModel?: FishModel } = {}): Promise<Speech> {
+  if (isFishVoice(voice)) {
+    const r = await fishSpeak(text, fishIdOf(voice), style, opts.fishModel);
+    const duration = await probeMedia(r.file).then((m) => m.duration).catch(() => 0);
+    return { file: r.file, duration, voice, model: `fish ${r.model}`, note: r.note };
+  }
   const v = TTS_VOICES.find((x) => x.id.toLowerCase() === voice.toLowerCase())?.id ?? 'Puck';
   const direction = TTS_STYLES.find((s) => s.id === style)?.prompt ?? (style?.trim() ? style.trim() : '');
   const model = await pickTtsModel();

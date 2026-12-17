@@ -2,7 +2,7 @@ import { db, getSetting } from '../db';
 import type { UsageSummary } from '../../shared/types';
 
 export function recordUsage(u: {
-  provider: 'claude' | 'gemini';
+  provider: 'claude' | 'gemini' | 'fish'; // fish: input = characters spoken (not tokens)
   model?: string;
   task: string;
   /** Fresh input (including what was written to the prompt cache). */
@@ -28,7 +28,7 @@ export function usageSummary(): UsageSummary {
   const rows = db
     .prepare(
       `SELECT provider, SUM(input_tokens + output_tokens + cached_tokens / 10) t FROM usage
-       WHERE ts >= date('now','start of month') GROUP BY provider`,
+       WHERE ts >= date('now','start of month') AND provider IN ('claude','gemini') GROUP BY provider`,
     )
     .all() as { provider: string; t: number }[];
   const byProvider: Record<string, number> = {};

@@ -3,10 +3,14 @@ import type { FastifyInstance } from 'fastify';
 import { nanoid } from 'nanoid';
 import path from 'node:path';
 import { z } from 'zod';
+import fs from 'node:fs';
 import { db } from '../db';
+import { config } from '../config';
+import { ffmpeg } from '../media/ffmpeg';
 import { startJob } from '../jobs';
 import { makePlan } from '../planner/plan';
 import { speak } from '../ai/tts';
+import { fishAvailable, fishClone, fishCredit, fishDelete, fishVoice, fishVoiceId, fishVoices } from '../ai/fish';
 import { addAssetFile } from './assets';
 import { buildPlanEdl, planLength, VIDEO_KINDS, type VideoPlan } from '../../shared/plan';
 import { edlDuration } from '../../shared/edl';
@@ -98,15 +102,84 @@ export async function planRoutes(app: FastifyInstance) {
 
   // Text to speech (Gemini) → a Voice asset in the project
   app.post('/api/tts', (req) => {
-    const b = z.object({ text: z.string().min(1).max(5000), voice: z.string().max(40), style: z.string().max(300).optional(), project: z.string().nullable().optional(), name: z.string().max(120).optional() }).parse(req.body);
+    const b = z
+      .object({
+        text: z.string().min(1).max(5000),
+        voice: z.string().max(60),
+        style: z.string().max(300).optional(),
+        fishModel: z.enum(['auto', 's3-pro', 's3-pro-free', 's2.1-pro']).optional(),
+        project: z.string().nullable().optional(),
+        name: z.string().max(120).optional(),
+      })
+      .parse(req.body);
     return {
       job: startJob('tts', async (ctx) => {
         ctx.step('Speaking', 0.2);
-        const s = await speak(b.text, b.voice, b.style);
+        const s = await speak(b.text, b.voice, b.style, { fishModel: b.fishModel });
         const name = b.name?.trim() || `VO · ${b.text.slice(0, 40)}${b.text.length > 40 ? '…' : ''}`;
         const asset = await addAssetFile(s.file, 'voice', b.project ?? null, { name, tts: { voice: s.voice, style: b.style ?? '', model: s.model }, text: b.text });
-        return { asset, duration: s.duration, file: path.basename(s.file) };
+        return { asset, duration: s.duration, file: path.basename(s.file), note: s.note };
       }),
     };
+  });
+
+  // ── Fish Audio voices ──
+  app.get<{ Querystring: { mine?: string; q?: string; lang?: string } }>('/api/tts/fish/voices', async (req, reply) => {
+    try {
+      return { voices: await fishVoices({ mine: req.query.mine === '1', query: req.query.q, language: req.query.lang }) };
+    } catch (e) {
+      return reply.code(400).send({ error: (e as Error).message });
+    }
+  });
+  // a pasted fish.audio link or id → the voice
+  app.get<{ Querystring: { ref: string } }>('/api/tts/fish/voice', async (req, reply) => {
+    const id = fishVoiceId(req.query.ref ?? '');
+    if (!id) return reply.code(400).send({ error: 'Paste a fish.audio voice link or its 32-character id.' });
+    try {
+      return { voice: await fishVoice(id) };
+    } catch (e) {
+      return reply.code(400).send({ error: (e as Error).message });
+    }
+  });
+  app.delete<{ Params: { id: string } }>('/api/tts/fish/voice/:id', async (req, reply) => {
+    try {
+      await fishDelete(req.params.id);
+      return { ok: true };
+    } catch (e) {
+      return reply.code(400).send({ error: (e as Error).message });
+    }
+  });
+  // clone a voice from recordings in the media bin (voice / music / video files)
+  app.post('/api/tts/fish/clone', (req) => {
+    const b = z.object({ title: z.string().min(1).max(80), assetIds: z.array(z.string()).min(1).max(10), texts: z.array(z.string().max(4000)).max(10).optional() }).parse(req.body);
+    return {
+      job: startJob('fish-clone', async (ctx) => {
+        ctx.step('Preparing the recordings', 0.15);
+        const files: string[] = [];
+        for (const id of b.assetIds) {
+          const r = db.prepare('SELECT path FROM assets WHERE id=?').get(id) as { path: string } | undefined;
+          if (!r || !fs.existsSync(r.path)) throw new Error('A recording is missing from the media folder.');
+          // sound only, as a compact mp3 (a video's picture isn't needed)
+          const out = path.join(config.dataDir, 'cache', `clone-${id}.mp3`);
+          fs.mkdirSync(path.dirname(out), { recursive: true });
+          await ffmpeg(['-i', r.path, '-vn', '-ac', '1', '-ar', '44100', '-c:a', 'libmp3lame', '-b:a', '192k', out], 120_000);
+          files.push(out);
+        }
+        ctx.step('Cloning the voice on Fish Audio', 0.5);
+        try {
+          return { voice: await fishClone({ title: b.title, files, texts: b.texts }) };
+        } finally {
+          for (const f of files) fs.rmSync(f, { force: true });
+        }
+      }),
+    };
+  });
+  app.get('/api/tts/fish/status', async () => {
+    if (!fishAvailable()) return { key: false };
+    try {
+      return { key: true, ...(await fishCredit()) };
+    } catch (e) {
+      return { key: true, error: (e as Error).message };
+    }
   });
 }

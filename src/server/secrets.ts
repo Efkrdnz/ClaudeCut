@@ -10,6 +10,7 @@ import { db } from './db';
 export const SECRET_NAMES = [
   'HEYGEN_API_KEY',
   'GEMINI_API_KEY',
+  'FISH_API_KEY',
   'GITHUB_TOKEN',
   'ANTHROPIC_API_KEY',
   'YOUTUBE_CLIENT_ID',

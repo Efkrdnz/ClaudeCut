@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Bot, CheckCircle2, KeyRound, Loader2, Sparkles, XCircle } from 'lucide-react';
+import { AudioLines, Bot, CheckCircle2, KeyRound, Loader2, Sparkles, XCircle } from 'lucide-react';
 import { api } from '../lib/api';
 import { Button, cx } from '../ui';
 
@@ -20,11 +20,11 @@ function TestResult({ t }: { t: Test }) {
 export function AiConnections() {
   const qc = useQueryClient();
   const q = useQuery({ queryKey: ['ai'], queryFn: api.ai });
-  const [testing, setTesting] = useState<'claude' | 'gemini' | null>(null);
+  const [testing, setTesting] = useState<'claude' | 'gemini' | 'fish' | null>(null);
   const [res, setRes] = useState<Record<string, Test>>({});
   const [key, setKey] = useState('');
   const [err, setErr] = useState<string | null>(null);
-  const test = async (p: 'claude' | 'gemini') => {
+  const test = async (p: 'claude' | 'gemini' | 'fish') => {
     setTesting(p);
     setRes((r) => ({ ...r, [p]: null }));
     try {
@@ -147,6 +147,76 @@ export function AiConnections() {
         </div>
         <TestResult t={res.gemini ?? null} />
       </div>
+
+      <FishCard canStore={!!d?.canStore} keySource={d?.fish.key} testing={testing === 'fish'} result={res.fish ?? null} onTest={() => test('fish')} onChanged={() => (setRes((r) => ({ ...r, fish: null })), qc.invalidateQueries({ queryKey: ['ai'] }), qc.invalidateQueries({ queryKey: ['fish-voices'] }))} />
+    </div>
+  );
+}
+
+/** Fish Audio (API key): AI voices, including your own cloned voice. */
+function FishCard({ canStore, keySource, testing, result, onTest, onChanged }: { canStore: boolean; keySource?: 'env' | 'stored' | 'missing'; testing: boolean; result: Test; onTest: () => void; onChanged: () => void }) {
+  const [key, setKey] = useState('');
+  const [err, setErr] = useState<string | null>(null);
+  const save = async () => {
+    setErr(null);
+    try {
+      await api.saveSecret('FISH_API_KEY', key.trim());
+      setKey('');
+      onChanged();
+      onTest();
+    } catch (e) {
+      setErr((e as Error).message);
+    }
+  };
+  const remove = async () => {
+    if (!confirm('Remove the saved Fish Audio key?')) return;
+    await api.deleteSecret('FISH_API_KEY');
+    onChanged();
+  };
+  return (
+    <div className="rounded-[8px] border border-line bg-panel-2 p-3 text-[12px]" data-testid="fish-connection">
+      <div className="flex items-center gap-2">
+        <span className="grid h-7 w-7 place-items-center rounded-[6px] bg-[#2bb3a3] text-white">
+          <AudioLines size={15} />
+        </span>
+        <div className="flex-1">
+          <div className="text-[13px] font-semibold text-ink">Fish Audio</div>
+          <div className="text-[11px] text-ink-3">AI voice-overs with thousands of voices, or your own cloned voice. Needs an API key (fish.audio → API keys).</div>
+        </div>
+        <span className={cx('rounded-[5px] px-1.5 py-0.5 text-[11px] font-semibold', keySource && keySource !== 'missing' ? 'bg-payoff/15 text-payoff' : 'bg-raised text-ink-3')} data-testid="fish-status">
+          {keySource ? (keySource === 'env' ? 'Key from .env' : keySource === 'stored' ? 'Key saved' : 'Optional') : '…'}
+        </span>
+      </div>
+      {keySource !== 'env' && (
+        <div className="mt-2 flex gap-1.5">
+          <input
+            type="password"
+            value={key}
+            onChange={(e) => setKey(e.target.value)}
+            onKeyDown={(e) => e.stopPropagation()}
+            placeholder={keySource === 'stored' ? 'Paste a new key to replace the saved one' : 'Paste your Fish Audio API key'}
+            className="field h-8 flex-1 px-2 font-mono text-[12px]"
+            aria-label="Fish Audio API key"
+          />
+          <Button size="sm" variant="gold" disabled={key.trim().length < 16} onClick={save}>
+            Save
+          </Button>
+        </div>
+      )}
+      {!canStore && <p className="mt-1 text-[11px] text-ink-3">Saving keys works in the desktop app; here, put FISH_API_KEY in .env.</p>}
+      {err && <p className="mt-1 text-[11px] text-rec">{err}</p>}
+      <div className="mt-2 flex items-center gap-2">
+        <Button size="sm" disabled={testing || !keySource || keySource === 'missing'} onClick={onTest}>
+          {testing ? <Loader2 size={12} className="animate-spin" /> : <Sparkles size={12} />} {testing ? 'Checking…' : 'Test'}
+        </Button>
+        {keySource === 'stored' && (
+          <button onClick={remove} className="text-[11px] text-ink-3 underline hover:text-rec">
+            remove key
+          </button>
+        )}
+        <span className="text-[11px] text-ink-3">Stored encrypted; only sent to Fish Audio. Pick Fish voices wherever you choose an AI voice.</span>
+      </div>
+      <TestResult t={result} />
     </div>
   );
 }

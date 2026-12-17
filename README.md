@@ -427,6 +427,24 @@ how it's narrated (AI voice, your microphone, or none).
 - **AI voice (Gemini TTS):** pick one of 30 Gemini voices and a style (hype,
   trailer, friendly, calm). Needs a Gemini API key in Connections → AI
   connections. **Voice it all** on a plan voices every section.
+- **AI voice (Fish Audio):** switch the voice picker to **Fish Audio**. Needs a
+  Fish Audio API key in Connections → AI connections (`FISH_API_KEY` in `.env`
+  also works). **Voices** opens:
+  - **My voices:** the voices on your Fish account, with a sample to play and
+    a delete button.
+  - **Library:** search Fish's public voices ("energetic gamer", "narrator").
+    Or paste any fish.audio voice link.
+  - **Clone voice:** record yourself reading the script shown (about 40 s, in a
+    quiet room), or pick voice recordings from the media, name it, confirm
+    it's your voice (or you have permission), and **Clone my voice**. The
+    clone is private to your Fish account, is ready in seconds, and is then
+    selected.
+  - **Model:** *Best available* uses S3 Pro, and falls back to the free
+    **S3 Pro Free** when the account has no API credit. You can also pick a
+    model yourself.
+  - With Fish voices the style only sets the pace; the tone comes from the
+    voice. Fish voices work everywhere Gemini voices do, including plans and
+    **Voice it all**.
 
 ## Overlays and blend modes
 

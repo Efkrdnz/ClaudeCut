@@ -38,3 +38,36 @@ export const TTS_STYLES = [
   { id: 'calm', label: 'Calm', prompt: 'Calm and natural.' },
 ] as const;
 export type TtsStyle = (typeof TTS_STYLES)[number]['id'];
+
+// ── Fish Audio ───────────────────────────────────────────────────────────────
+
+/** "auto" = S3 Pro, or its free tier when the account has no credit. */
+export type FishModel = 'auto' | 's3-pro' | 's3-pro-free' | 's2.1-pro';
+export const FISH_MODELS: { id: FishModel; label: string }[] = [
+  { id: 'auto', label: 'Best available' },
+  { id: 's3-pro', label: 'S3 Pro (paid)' },
+  { id: 's3-pro-free', label: 'S3 Pro Free (free)' },
+  { id: 's2.1-pro', label: 'S2.1 Pro (paid, older)' },
+];
+export interface FishVoice {
+  id: string;
+  title: string;
+  description: string;
+  state?: string; // created / training / trained / failed
+  languages: string[];
+  tags: string[];
+  sample: string | null; // audio URL of a sample
+  mine: boolean;
+  visibility?: string;
+}
+/** A voice setting is a Gemini voice name, or "fish:<id>" for a Fish Audio voice. */
+export const isFishVoice = (v: string | undefined) => !!v?.startsWith('fish:');
+export const fishIdOf = (v: string) => v.slice(5);
+
+/** What to read when cloning a voice: varied sounds and a natural, expressive delivery (about 40 s). */
+export const CLONE_SCRIPT =
+  'Hey everyone, welcome back to the channel! Today I’m showing you something I’ve been working on for weeks, and honestly, I think you’re going to love it. ' +
+  'Wait, did that really just happen? No way! Okay, okay, let me slow down and explain how it works. ' +
+  'First, you grab the item from your inventory. Then you hold right-click, and boom: there it is. ' +
+  'Quick question for you: what would you build with this? Let me know in the comments below. ' +
+  'And if you enjoyed this, you know what to do. Thanks for watching, and I’ll see you in the next one.';
